@@ -1,0 +1,546 @@
+using Altlas.Tools;
+using Xunit;
+
+namespace Altlas.Tests;
+
+public class ReadFileToolTests
+{
+    private readonly string _testDir;
+
+    public ReadFileToolTests()
+    {
+        _testDir = Path.Combine(Path.GetTempPath(), "altlas_tests_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(_testDir);
+    }
+
+    [Fact]
+    public async Task Read_ExistingFile_ReturnsContentWithLineNumbers()
+    {
+        var filePath = Path.Combine(_testDir, "test.txt");
+        await File.WriteAllLinesAsync(filePath, new[] { "line1", "line2", "line3" });
+
+        var tool = new ReadFileTool(_testDir);
+        var result = await tool.Read("test.txt");
+
+        Assert.Contains("1 | line1", result);
+        Assert.Contains("2 | line2", result);
+        Assert.Contains("3 | line3", result);
+        Assert.Contains("total 3 lines", result);
+    }
+
+    [Fact]
+    public async Task Read_NonExistentFile_ReturnsError()
+    {
+        var tool = new ReadFileTool(_testDir);
+        var result = await tool.Read("nonexistent.txt");
+
+        Assert.Contains("ERROR", result);
+        Assert.Contains("File not found", result);
+    }
+
+    [Fact]
+    public async Task Read_AbsolutePath_Works()
+    {
+        var filePath = Path.Combine(_testDir, "abs.txt");
+        await File.WriteAllTextAsync(filePath, "absolute path content");
+
+        var tool = new ReadFileTool(_testDir);
+        var result = await tool.Read(filePath);
+
+        Assert.Contains("absolute path content", result);
+    }
+
+    [Fact]
+    public async Task Read_WithOffset_ReturnsFromLine()
+    {
+        var filePath = Path.Combine(_testDir, "lines.txt");
+        await File.WriteAllLinesAsync(filePath, new[] { "a", "b", "c", "d", "e" });
+
+        var tool = new ReadFileTool(_testDir);
+        var result = await tool.Read("lines.txt", offset: 2, limit: 2);
+
+        Assert.Contains("3 | c", result);
+        Assert.Contains("4 | d", result);
+        Assert.DoesNotContain("a", result.Split('\n').Where(l => l.Contains('|')).ToList());
+        Assert.Contains("total 5 lines", result);
+    }
+
+    [Fact]
+    public async Task Read_WithLimit_ReturnsPartialFile()
+    {
+        var filePath = Path.Combine(_testDir, "partial.txt");
+        await File.WriteAllLinesAsync(filePath, new[] { "1", "2", "3", "4", "5" });
+
+        var tool = new ReadFileTool(_testDir);
+        var result = await tool.Read("partial.txt", limit: 3);
+
+        Assert.Contains("1 | 1", result);
+        Assert.Contains("2 | 2", result);
+        Assert.Contains("3 | 3", result);
+        Assert.DoesNotContain("4 |", result);
+        Assert.Contains("3 lines shown, total 5 lines", result);
+    }
+
+    [Fact]
+    public async Task Read_OffsetBeyondEnd_ReturnsEmpty()
+    {
+        var filePath = Path.Combine(_testDir, "short.txt");
+        await File.WriteAllLinesAsync(filePath, new[] { "only line" });
+
+        var tool = new ReadFileTool(_testDir);
+        var result = await tool.Read("short.txt", offset: 10);
+
+        Assert.Contains("empty", result);
+        Assert.Contains("Total lines: 1", result);
+    }
+
+    [Fact]
+    public async Task Read_LargeFile_ReturnsAllLines()
+    {
+        var filePath = Path.Combine(_testDir, "large.txt");
+        var lines = Enumerable.Range(0, 1000).Select(i => $"line{i}").ToArray();
+        await File.WriteAllLinesAsync(filePath, lines);
+
+        var tool = new ReadFileTool(_testDir);
+        var result = await tool.Read("large.txt");
+
+        Assert.Contains("1000 | line999", result);
+        Assert.Contains("total 1000 lines", result);
+    }
+
+    internal void Dispose()
+    {
+        if (Directory.Exists(_testDir))
+            Directory.Delete(_testDir, true);
+    }
+}
+
+public class WriteFileToolTests
+{
+    private readonly string _testDir;
+
+    public WriteFileToolTests()
+    {
+        _testDir = Path.Combine(Path.GetTempPath(), "altlas_tests_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(_testDir);
+    }
+
+    [Fact]
+    public async Task Write_CreatesFileWithContent()
+    {
+        var tool = new WriteFileTool(_testDir);
+        await tool.Write("output.txt", "Hello, World!");
+
+        var filePath = Path.Combine(_testDir, "output.txt");
+        Assert.True(File.Exists(filePath));
+        Assert.Equal("Hello, World!", await File.ReadAllTextAsync(filePath));
+    }
+
+    [Fact]
+    public async Task Write_CreatesParentDirectories()
+    {
+        var tool = new WriteFileTool(_testDir);
+        await tool.Write("subdir/nested/file.txt", "nested content");
+
+        var filePath = Path.Combine(_testDir, "subdir", "nested", "file.txt");
+        Assert.True(File.Exists(filePath));
+    }
+
+    [Fact]
+    public async Task Write_EmptyContent_CreatesEmptyFile()
+    {
+        var tool = new WriteFileTool(_testDir);
+        await tool.Write("empty.txt", "");
+
+        Assert.True(File.Exists(Path.Combine(_testDir, "empty.txt")));
+    }
+
+    [Fact]
+    public async Task Write_AbsolutePath_Works()
+    {
+        var filePath = Path.Combine(_testDir, "abs.txt");
+        var tool = new WriteFileTool(_testDir);
+        await tool.Write(filePath, "absolute content");
+
+        Assert.True(File.Exists(filePath));
+    }
+
+    internal void Dispose()
+    {
+        if (Directory.Exists(_testDir))
+            Directory.Delete(_testDir, true);
+    }
+}
+
+public class EditFileToolTests
+{
+    private readonly string _testDir;
+
+    public EditFileToolTests()
+    {
+        _testDir = Path.Combine(Path.GetTempPath(), "altlas_tests_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(_testDir);
+    }
+
+    [Fact]
+    public async Task Edit_ReplacesFirstOccurrence_WhenUnique()
+    {
+        var filePath = Path.Combine(_testDir, "test.txt");
+        await File.WriteAllTextAsync(filePath, "hello world unique hello");
+
+        var tool = new EditFileTool(_testDir);
+        var result = await tool.Edit("test.txt", "unique hello", "UNIQUE");
+
+        var content = await File.ReadAllTextAsync(filePath);
+        Assert.Equal("hello world UNIQUE", content);
+        Assert.Contains("1 occurrence", result);
+    }
+
+    [Fact]
+    public async Task Edit_MultipleMatches_ReturnsError_WhenReplaceAllFalse()
+    {
+        var filePath = Path.Combine(_testDir, "test.txt");
+        await File.WriteAllTextAsync(filePath, "hello world hello world");
+
+        var tool = new EditFileTool(_testDir);
+        var result = await tool.Edit("test.txt", "hello", "hi");
+
+        Assert.Contains("ERROR", result);
+        Assert.Contains("2 occurrences", result);
+        Assert.Contains("replaceAll=true", result);
+    }
+
+    [Fact]
+    public async Task Edit_MultipleMatches_ReplacesAll_WhenReplaceAllTrue()
+    {
+        var filePath = Path.Combine(_testDir, "test.txt");
+        await File.WriteAllTextAsync(filePath, "hello world hello world");
+
+        var tool = new EditFileTool(_testDir);
+        var result = await tool.Edit("test.txt", "hello", "hi", replaceAll: true);
+
+        var content = await File.ReadAllTextAsync(filePath);
+        Assert.Equal("hi world hi world", content);
+        Assert.Contains("2 occurrence", result);
+    }
+
+    [Fact]
+    public async Task Edit_ThreeMatches_ReportsCorrectCount_WhenReplaceAllTrue()
+    {
+        var filePath = Path.Combine(_testDir, "test.txt");
+        await File.WriteAllTextAsync(filePath, "hello hello hello");
+
+        var tool = new EditFileTool(_testDir);
+        var result = await tool.Edit("test.txt", "hello", "hi", replaceAll: true);
+
+        var content = await File.ReadAllTextAsync(filePath);
+        Assert.Equal("hi hi hi", content);
+        Assert.Contains("3 occurrence", result);
+    }
+
+    [Fact]
+    public async Task Edit_StringNotFound_ReturnsError()
+    {
+        var filePath = Path.Combine(_testDir, "test.txt");
+        await File.WriteAllTextAsync(filePath, "hello world");
+
+        var tool = new EditFileTool(_testDir);
+        var result = await tool.Edit("test.txt", "nonexistent", "replacement");
+
+        Assert.Contains("ERROR", result);
+        Assert.Contains("String not found", result);
+    }
+
+    [Fact]
+    public async Task Edit_FileNotFound_ReturnsError()
+    {
+        var tool = new EditFileTool(_testDir);
+        var result = await tool.Edit("nonexistent.txt", "old", "new");
+
+        Assert.Contains("ERROR", result);
+        Assert.Contains("File not found", result);
+    }
+
+    [Fact]
+    public async Task Edit_MultilineString_Works()
+    {
+        var filePath = Path.Combine(_testDir, "test.txt");
+        await File.WriteAllTextAsync(filePath, "line1\nline2\nline3");
+
+        var tool = new EditFileTool(_testDir);
+        await tool.Edit("test.txt", "line2", "LINE2");
+
+        var content = await File.ReadAllTextAsync(filePath);
+        Assert.Equal("line1\nLINE2\nline3", content);
+    }
+
+    internal void Dispose()
+    {
+        if (Directory.Exists(_testDir))
+            Directory.Delete(_testDir, true);
+    }
+}
+
+public class FilePatchToolTests
+{
+    private readonly string _testDir;
+
+    public FilePatchToolTests()
+    {
+        _testDir = Path.Combine(Path.GetTempPath(), "altlas_tests_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(_testDir);
+    }
+
+    [Fact]
+    public async Task Patch_ReplacesLineRange()
+    {
+        var filePath = Path.Combine(_testDir, "test.txt");
+        await File.WriteAllLinesAsync(filePath, new[] { "line1", "line2", "line3", "line4", "line5" });
+
+        var tool = new FilePatchTool(_testDir);
+        var result = await tool.Patch("test.txt", startLine: 2, endLine: 4, "replacement");
+
+        var lines = await File.ReadAllLinesAsync(filePath);
+        Assert.Equal(new[] { "line1", "replacement", "line5" }, lines);
+        Assert.Contains("lines 2-4", result);
+    }
+
+    [Fact]
+    public async Task Patch_ReplacesSingleLine()
+    {
+        var filePath = Path.Combine(_testDir, "test.txt");
+        await File.WriteAllLinesAsync(filePath, new[] { "line1", "line2", "line3" });
+
+        var tool = new FilePatchTool(_testDir);
+        await tool.Patch("test.txt", startLine: 2, endLine: 2, "newline2");
+
+        var lines = await File.ReadAllLinesAsync(filePath);
+        Assert.Equal(new[] { "line1", "newline2", "line3" }, lines);
+    }
+
+    [Fact]
+    public async Task Patch_ReplacesWithMultipleLines()
+    {
+        var filePath = Path.Combine(_testDir, "test.txt");
+        await File.WriteAllLinesAsync(filePath, new[] { "a", "b", "c" });
+
+        var tool = new FilePatchTool(_testDir);
+        await tool.Patch("test.txt", startLine: 2, endLine: 2, "x\ny\nz");
+
+        var lines = await File.ReadAllLinesAsync(filePath);
+        Assert.Equal(new[] { "a", "x", "y", "z", "c" }, lines);
+    }
+
+    [Fact]
+    public async Task Patch_InvalidRange_ReturnsError()
+    {
+        var filePath = Path.Combine(_testDir, "test.txt");
+        await File.WriteAllLinesAsync(filePath, new[] { "a", "b" });
+
+        var tool = new FilePatchTool(_testDir);
+        var result = await tool.Patch("test.txt", startLine: 3, endLine: 2, "x");
+
+        Assert.Contains("ERROR", result);
+    }
+
+    [Fact]
+    public async Task Patch_EndBeyondFile_ReturnsError()
+    {
+        var filePath = Path.Combine(_testDir, "test.txt");
+        await File.WriteAllLinesAsync(filePath, new[] { "a", "b" });
+
+        var tool = new FilePatchTool(_testDir);
+        var result = await tool.Patch("test.txt", startLine: 1, endLine: 10, "x");
+
+        Assert.Contains("ERROR", result);
+        Assert.Contains("exceeds file length", result);
+    }
+
+    [Fact]
+    public async Task Patch_FileNotFound_ReturnsError()
+    {
+        var tool = new FilePatchTool(_testDir);
+        var result = await tool.Patch("nonexistent.txt", 1, 1, "x");
+
+        Assert.Contains("ERROR", result);
+        Assert.Contains("File not found", result);
+    }
+
+    [Fact]
+    public async Task Patch_PreservesLinesOutsideRange()
+    {
+        var filePath = Path.Combine(_testDir, "test.txt");
+        await File.WriteAllLinesAsync(filePath, new[] { "keep_a", "replace_me", "keep_b" });
+
+        var tool = new FilePatchTool(_testDir);
+        await tool.Patch("test.txt", startLine: 2, endLine: 2, "replaced");
+
+        var lines = await File.ReadAllLinesAsync(filePath);
+        Assert.Equal(new[] { "keep_a", "replaced", "keep_b" }, lines);
+    }
+
+    internal void Dispose()
+    {
+        if (Directory.Exists(_testDir))
+            Directory.Delete(_testDir, true);
+    }
+}
+
+public class GrepToolTests
+{
+    private readonly string _testDir;
+
+    public GrepToolTests()
+    {
+        _testDir = Path.Combine(Path.GetTempPath(), "altlas_tests_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(_testDir);
+    }
+
+    [Fact]
+    public async Task Search_FindsMatchingLines_WithLineNumbers()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "test.cs"), """
+            line 1
+            hello world
+            line 3
+            hello again
+            """);
+
+        var tool = new GrepTool(_testDir);
+        var result = await tool.Search("hello");
+
+        Assert.Contains("test.cs:2: hello world", result);
+        Assert.Contains("test.cs:4: hello again", result);
+    }
+
+    [Fact]
+    public async Task Search_WithoutLineNumbers()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "test.cs"), """
+            line 1
+            hello world
+            line 3
+            """);
+
+        var tool = new GrepTool(_testDir);
+        var result = await tool.Search("hello", showLineNumbers: false);
+
+        Assert.Contains("test.cs: hello world", result);
+        Assert.DoesNotContain("test.cs:2:", result);
+    }
+
+    [Fact]
+    public async Task Search_NoMatches_ReturnsMessage()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "test.cs"), "line 1\nline 2\n");
+
+        var tool = new GrepTool(_testDir);
+        var result = await tool.Search("nonexistent");
+
+        Assert.Contains("No matches", result);
+    }
+
+    [Fact]
+    public async Task Search_RespectsMaxResults()
+    {
+        var path = Path.Combine(_testDir, "many.txt");
+        var lines = string.Join("\n", Enumerable.Range(0, 100).Select(i => $"match line {i}"));
+        await File.WriteAllTextAsync(path, lines);
+
+        var tool = new GrepTool(_testDir);
+        var result = await tool.Search("match", maxResults: 5);
+
+        Assert.Equal(5, result.Split('\n').Length);
+    }
+
+    [Fact]
+    public async Task Search_Subdirectory_Recurses()
+    {
+        var subDir = Path.Combine(_testDir, "sub");
+        Directory.CreateDirectory(subDir);
+        await File.WriteAllTextAsync(Path.Combine(subDir, "nested.cs"), "findme\n");
+
+        var tool = new GrepTool(_testDir);
+        var result = await tool.Search("findme");
+
+        Assert.Contains("findme", result);
+        Assert.Contains("nested.cs", result);
+    }
+
+    [Fact]
+    public async Task Search_NonExistentDirectory_ReturnsError()
+    {
+        var tool = new GrepTool(_testDir);
+        var result = await tool.Search("test", path: "nonexistent");
+
+        Assert.Contains("ERROR", result);
+    }
+
+    [Fact]
+    public async Task Search_RegexPattern_Works()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "test.txt"), """
+            hello123
+            hello
+            world456
+            """);
+
+        var tool = new GrepTool(_testDir);
+        var result = await tool.Search(@"hello\d+");
+
+        Assert.Contains("hello123", result);
+        Assert.Single(result.Split('\n'));
+    }
+
+    internal void Dispose()
+    {
+        if (Directory.Exists(_testDir))
+            Directory.Delete(_testDir, true);
+    }
+}
+
+public class ExecuteCommandToolTests
+{
+    private readonly string _testDir;
+
+    public ExecuteCommandToolTests()
+    {
+        _testDir = Path.Combine(Path.GetTempPath(), "altlas_tests_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(_testDir);
+    }
+
+    [Fact]
+    public async Task Execute_EchoCommand_ReturnsOutput()
+    {
+        var tool = new ExecuteCommandTool(_testDir);
+        var result = await tool.Execute("echo hello");
+
+        Assert.Contains("hello", result);
+        Assert.Contains("ExitCode: 0", result);
+    }
+
+    [Fact]
+    public async Task Execute_ExitCode_NonZero_ReturnsCode()
+    {
+        var tool = new ExecuteCommandTool(_testDir);
+        var result = await tool.Execute("python nonexistent_script.py");
+
+        Assert.Contains("ExitCode:", result);
+    }
+
+    [Fact]
+    public async Task Execute_WritesToStderr_CapturesError()
+    {
+        var tool = new ExecuteCommandTool(_testDir);
+        var result = await tool.Execute("Write-Error 'error message'; exit 1");
+
+        Assert.Contains("STDERR", result);
+        Assert.Contains("error message", result);
+    }
+
+    internal void Dispose()
+    {
+        if (Directory.Exists(_testDir))
+            Directory.Delete(_testDir, true);
+    }
+}

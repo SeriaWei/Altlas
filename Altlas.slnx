@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="Altlas.Cli/Altlas.Cli.csproj" />
+  <Project Path="Altlas.Core/Altlas.Core.csproj" />
+  <Project Path="Altlas.Tests/Altlas.Tests.csproj" />
+  <Project Path="Altlas.Tools/Altlas.Tools.csproj" />
+</Solution>
