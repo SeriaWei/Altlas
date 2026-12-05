@@ -64,10 +64,12 @@ public static class ChatClientFactory
 
         if (headers.Count > 0)
         {
-            return new HeaderInjectingChatClient(msChatClient, headers);
+            msChatClient = new HeaderInjectingChatClient(msChatClient, headers);
         }
 
-        return msChatClient;
+        // Providers occasionally answer 429 (rate limited); retry those with a delay
+        // before surfacing the failure to the agent loop.
+        return new RetryingChatClient(msChatClient);
     }
 
     /// <summary>
