@@ -6,6 +6,7 @@ A general-purpose AI Agent CLI built on .NET 10, C#, and Microsoft Agent Framewo
 
 - **File I/O** — Read, write, precise-edit (exact string / line range) files with automatic directory creation
 - **Command Execution** — Run shell commands (PowerShell on Windows, bash on Unix), with timeout and cancellation that never orphan a process
+- **Background Commands** — Long-running work (builds, test suites, dev servers) runs detached and is polled by task id, so it never blocks the conversation
 - **Code Search** — Grep-like regex search and glob-based file discovery across file trees
 - **Multi-Model** — Configure multiple models in `appsettings.json`, switch at runtime
 - **Secret Safety** — `${VAR}` environment expansion plus a user-level `~/.altlas/auth.json`, so keys never need to be committed
@@ -251,12 +252,13 @@ the LLM knows which shell it is running in:
 - OS: Microsoft Windows 11.0.22631 (X64)
 - Shell: PowerShell
 - Commands run in PowerShell. Use PowerShell syntax (Get-ChildItem, $env:VAR, |, -and, -not). Avoid bash syntax (ls, $VAR, &&, ;).
+- ExecuteCommand blocks the turn and is killed after 60s by default. For work that runs longer (builds, test suites, dev servers, watchers) use StartBackgroundCommand and read results with GetBackgroundCommandOutput.
 - .NET runtime: .NET 10.0.0
 - Working directory: C:\Projects\my-app
 ```
 
 This prevents the LLM from using bash syntax on Windows (or vice versa) when invoking
-the ExecuteCommand tool.
+the ExecuteCommand tool, and tells it when to hand long work to a background task.
 
 Example `AGENTS.md`:
 
@@ -350,6 +352,7 @@ What keeps a run safe instead:
 - Every file a mutating tool touches is snapshotted **before** it changes.
 - `/undo` restores the files from the last turn (up to 10 turns, 4 MB per turn).
 - `ExecuteCommand` kills its whole process tree on timeout or Ctrl+C.
+- Background commands keep running across turns, but Altlas kills them when it exits.
 - Tool lines show exactly what ran and what came back, so you can audit after the fact.
 
 ```
@@ -357,6 +360,10 @@ What keeps a run safe instead:
 ✓ ExecuteCommand: [ExitCode: 0] 42 passed  (11.3s)
 → WriteFile content=<1.2 KB>, path=src/a.cs
 ✓ WriteFile
+→ StartBackgroundCommand command=dotnet run --project Altlas.Ui
+✓ StartBackgroundCommand: [Started: cmd-001 | pid 8124] dotnet run --project Altlas.Ui
+→ GetBackgroundCommandOutput id=cmd-001, waitSeconds=30
+✓ GetBackgroundCommandOutput: [Task: cmd-001 | exit 0 | elapsed: 12.4s] Now listening on localhost:5000
 ```
 
 > Because nothing asks, a piped run (`altlas -p "..."`) can modify your workspace.
@@ -387,6 +394,11 @@ Resume with `/resume <id>` inside Altlas, `--resume <id>`, or `--continue` for t
 | `EditFile` | Replace an exact string in a file (`path`, `oldString`, `newString`, optional `replaceAll`) |
 | `FilePatch` | Replace a 1-based inclusive line range (`path`, `startLine`, `endLine`, `newContent`) |
 | `ExecuteCommand` | Run shell commands; `timeoutSeconds` (default 60) |
+| `StartBackgroundCommand` | Start a command detached from the turn; returns a task id immediately |
+| `GetBackgroundCommandOutput` | Read a task's state and stdout/stderr; `tail` and `waitSeconds` narrow/block |
+| `ListBackgroundCommands` | List tracked tasks, newest first, with state and elapsed time |
+| `KillBackgroundCommand` | Terminate a running task's whole process tree |
+| `CleanupBackgroundCommands` | Forget finished tasks; running ones are untouched |
 | `Grep` | Search file contents by regex; supports `include` glob, `-i`, `-C`, `-l` |
 | `Glob` | Find files by glob pattern (`**`, `*`, `?`, `{a,b}`) |
 
@@ -419,6 +431,8 @@ Altlas/
 │   ├── EditFileTool.cs
 │   ├── FilePatchTool.cs
 │   ├── ExecuteCommandTool.cs  # EncodedCommand on Windows; kills the tree on timeout
+│   ├── BackgroundCommandTool.cs  # Tool surface: start / poll / list / kill / cleanup
+│   ├── BackgroundCommandManager.cs # Process lifetime, output pumping, tree-kill
 │   ├── GrepTool.cs
 │   ├── GlobTool.cs
 │   └── ToolRegistry.cs
@@ -439,10 +453,11 @@ Altlas/
 │   ├── CommandRegistry.cs     # Commands, aliases, typo suggestions
 │   └── ToolPresentation.cs    # Renderer bridge for tool traffic
 │   └── appsettings.json
-└── Altlas.Tests/         # Unit tests (263 tests)
+└── Altlas.Tests/         # Unit tests (294 tests)
     ├── AgentEngineTests.cs
     ├── AgentStreamingTests.cs
     ├── AgentsMdLoaderTests.cs
+    ├── BackgroundCommandTests.cs
     ├── CliTests.cs
     ├── CredentialTests.cs
     ├── EnvironmentInfoBuilderTests.cs
@@ -486,7 +501,7 @@ var myTool = AIFunctionFactory.Create(
 dotnet test
 ```
 
-263 tests cover the engine, tools, configuration, session persistence, the renderer,
+294 tests cover the engine, tools, configuration, session persistence, the renderer,
 Markdown streaming, the line editor, snapshots and CLI parsing.
 
 See `docs/ux-research-and-plan.md` for the UX audit that motivated these changes.

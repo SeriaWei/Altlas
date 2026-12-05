@@ -104,6 +104,67 @@ public class ToolFormatterTests
         Assert.StartsWith("[ERROR]", formatted);
     }
 
+    [Fact]
+    public void BackgroundCommand_ShowsTaskHeaderAndCommand_OnOneLine()
+    {
+        using var manager = new BackgroundCommandManager(_testDir);
+        var tool = new BackgroundCommandTool(manager);
+        var formatted = tool.FormatResult(
+            "[Started: cmd-001 | pid 4242] dotnet build\nWorking directory: D:\\repo\nThe command is running in the background.");
+
+        Assert.DoesNotContain("\n", formatted);
+        Assert.Equal("[Started: cmd-001 | pid 4242] dotnet build", formatted);
+    }
+
+    [Fact]
+    public void BackgroundCommand_Output_CollapsesStdoutPreview()
+    {
+        using var manager = new BackgroundCommandManager(_testDir);
+        var tool = new BackgroundCommandTool(manager);
+        var raw = "[Task: cmd-001 | exit 0 | elapsed: 1.4s] dotnet test\n"
+                + "--- STDOUT ---\nalpha\nbeta\ngamma\n--- STDERR ---\nwarn";
+
+        var formatted = tool.FormatResult(raw);
+
+        Assert.DoesNotContain("\n", formatted);
+        Assert.Contains("[Task: cmd-001 | exit 0", formatted);
+        Assert.Contains("dotnet test", formatted);
+        Assert.Contains("alpha | beta | gamma", formatted);
+        Assert.Contains("stderr: warn", formatted);
+    }
+
+    [Fact]
+    public void BackgroundCommand_List_CapsTheEntries()
+    {
+        using var manager = new BackgroundCommandManager(_testDir);
+        var tool = new BackgroundCommandTool(manager);
+        var raw = string.Join("\n", new[]
+        {
+            "[Background commands: 4]",
+            "- cmd-001 [running | 0.4s] first",
+            "- cmd-002 [exit 0 | 1.0s] second",
+            "- cmd-003 [exit 1 | 2.0s] third",
+            "- cmd-004 [running | 3.0s] fourth",
+        });
+
+        var formatted = tool.FormatResult(raw);
+
+        Assert.DoesNotContain("\n", formatted);
+        Assert.Contains("[Background commands: 4]", formatted);
+        Assert.Contains("cmd-003", formatted);
+        Assert.DoesNotContain("cmd-004", formatted);
+        Assert.Contains("(+1 more)", formatted);
+    }
+
+    [Fact]
+    public void BackgroundCommand_PassesThroughErrors()
+    {
+        using var manager = new BackgroundCommandManager(_testDir);
+        var tool = new BackgroundCommandTool(manager);
+
+        Assert.StartsWith("[ERROR]", tool.FormatResult("[ERROR] No background command with id 'cmd-999'."));
+    }
+
     internal void Dispose()
     {
         if (Directory.Exists(_testDir))

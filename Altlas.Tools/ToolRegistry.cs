@@ -13,7 +13,14 @@ public static class ToolRegistry
     /// <summary>
     /// Creates all built-in tools for the given working directory.
     /// </summary>
-    public static IList<ToolRegistration> CreateTools(string workingDirectory)
+    /// <param name="workingDirectory">Directory the file and shell tools operate in.</param>
+    /// <param name="backgroundManager">
+    /// Background command manager to register with. When null one is created and owned by
+    /// nobody, so callers that must stop stray processes on shutdown should pass their own.
+    /// </param>
+    public static IList<ToolRegistration> CreateTools(
+        string workingDirectory,
+        BackgroundCommandManager? backgroundManager = null)
     {
         var readFileTool = new ReadFileTool(workingDirectory);
         var writeFileTool = new WriteFileTool(workingDirectory);
@@ -53,6 +60,39 @@ public static class ToolRegistry
             name: "ExecuteCommand",
             description: "Execute a shell command and return stdout/stderr output.");
 
+        var background = backgroundManager ?? new BackgroundCommandManager(workingDirectory);
+        var backgroundCommandTool = new BackgroundCommandTool(background);
+
+        var backgroundStart = AIFunctionFactory.Create(
+            typeof(BackgroundCommandTool).GetMethod(nameof(BackgroundCommandTool.StartBackground))!,
+            backgroundCommandTool,
+            name: "StartBackgroundCommand",
+            description: "Start a shell command in the background so long-running work (builds, tests, dev servers) does not block the conversation. Returns immediately with a task id; read results later with GetBackgroundCommandOutput.");
+
+        var backgroundOutput = AIFunctionFactory.Create(
+            typeof(BackgroundCommandTool).GetMethod(nameof(BackgroundCommandTool.Output))!,
+            backgroundCommandTool,
+            name: "GetBackgroundCommandOutput",
+            description: "Read the current state and accumulated stdout/stderr of a background command by id. Pass tail>0 for only the last N characters, or waitSeconds>0 to block until the command exits (bounded, returns early when it finishes).");
+
+        var backgroundList = AIFunctionFactory.Create(
+            typeof(BackgroundCommandTool).GetMethod(nameof(BackgroundCommandTool.List))!,
+            backgroundCommandTool,
+            name: "ListBackgroundCommands",
+            description: "List all tracked background commands, newest first, with their state and elapsed time.");
+
+        var backgroundKill = AIFunctionFactory.Create(
+            typeof(BackgroundCommandTool).GetMethod(nameof(BackgroundCommandTool.Kill))!,
+            backgroundCommandTool,
+            name: "KillBackgroundCommand",
+            description: "Kill a running background command by id, terminating its whole process tree.");
+
+        var backgroundCleanup = AIFunctionFactory.Create(
+            typeof(BackgroundCommandTool).GetMethod(nameof(BackgroundCommandTool.Cleanup))!,
+            backgroundCommandTool,
+            name: "CleanupBackgroundCommands",
+            description: "Remove finished background commands from tracking. Running tasks are unaffected.");
+
         var grep = AIFunctionFactory.Create(
             typeof(GrepTool).GetMethod(nameof(GrepTool.Search))!,
             grepTool,
@@ -72,6 +112,11 @@ public static class ToolRegistry
             new(editFile, editFileTool),
             new(filePatch, filePatchTool),
             new(executeCommand, executeCommandTool),
+            new(backgroundStart, backgroundCommandTool),
+            new(backgroundOutput, backgroundCommandTool),
+            new(backgroundList, backgroundCommandTool),
+            new(backgroundKill, backgroundCommandTool),
+            new(backgroundCleanup, backgroundCommandTool),
             new(grep, grepTool),
             new(glob, globTool),
         };

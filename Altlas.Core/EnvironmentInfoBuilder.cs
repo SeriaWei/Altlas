@@ -6,7 +6,7 @@ namespace Altlas.Core;
 /// <summary>
 /// Builds a runtime environment block (OS, shell type, working directory) appended
 /// to the agent's instructions, so the LLM knows which shell syntax to use with
-/// ExecuteCommand (PowerShell vs bash).
+/// ExecuteCommand (PowerShell vs bash) and when to reach for a background command.
 /// </summary>
 public static class EnvironmentInfoBuilder
 {
@@ -26,6 +26,7 @@ public static class EnvironmentInfoBuilder
         sb.AppendLine(isWindows
             ? "- Commands run in PowerShell. Use PowerShell syntax (Get-ChildItem, $env:VAR, |, -and, -not). Avoid bash syntax (ls, $VAR, &&, ;)."
             : "- Commands run in bash. Use bash syntax (ls, $VAR, &&, ;). PowerShell cmdlets are not available.");
+        sb.AppendLine("- ExecuteCommand blocks the turn and is killed after 60s by default. For work that runs longer (builds, test suites, dev servers, watchers) use StartBackgroundCommand and read results with GetBackgroundCommandOutput.");
         sb.AppendLine($"- .NET runtime: {RuntimeInformation.FrameworkDescription}");
         sb.AppendLine($"- Working directory: {GetFullPathSafe(workingDirectory)}");
         sb.AppendLine();

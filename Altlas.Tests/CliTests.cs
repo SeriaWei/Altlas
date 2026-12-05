@@ -230,6 +230,7 @@ public class ExecuteCommandTests
 
         Assert.StartsWith("[ERROR]", result);
         Assert.Contains("timed out", result);
+        Assert.Contains("StartBackgroundCommand", result);
     }
 
     [Fact]

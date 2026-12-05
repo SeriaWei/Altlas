@@ -168,7 +168,7 @@ public sealed class ExecuteCommandTool : IToolFormatter
             if (!string.IsNullOrWhiteSpace(stderr))
                 sb.AppendLine($"--- STDERR (partial) ---\n{Truncate(stderr)}");
 
-            sb.Append("Shorten the command or raise timeoutSeconds if it legitimately needs longer.");
+            sb.Append("Shorten the command, raise timeoutSeconds, or use StartBackgroundCommand for long-running work.");
             return sb.ToString();
         }
 
@@ -267,7 +267,7 @@ public sealed class ExecuteCommandTool : IToolFormatter
     {
         if (OperatingSystem.IsWindows())
         {
-            psi.FileName = ResolvePowerShell();
+            psi.FileName = ResolveShell();
 
             // EncodedCommand carries the command as base64 UTF-16LE, which sidesteps
             // every quoting problem (nested quotes, $variables, backticks).
@@ -289,9 +289,10 @@ public sealed class ExecuteCommandTool : IToolFormatter
 
     /// <summary>
     /// Resolves the PowerShell executable once per process: prefers PowerShell 7 (pwsh)
-    /// when it is installed, otherwise falls back to Windows PowerShell.
+    /// when it is installed, otherwise falls back to Windows PowerShell. Shared with the
+    /// background command manager so both launch the same shell.
     /// </summary>
-    private static string ResolvePowerShell()
+    internal static string ResolveShell()
     {
         if (_cachedShell is not null)
             return _cachedShell;

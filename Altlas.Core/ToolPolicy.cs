@@ -16,6 +16,8 @@ public static class ToolPolicy
         "EditFile",
         "FilePatch",
         "ExecuteCommand",
+        "StartBackgroundCommand",
+        "KillBackgroundCommand",
     };
 
     /// <summary>True when the tool can change files or run processes.</summary>

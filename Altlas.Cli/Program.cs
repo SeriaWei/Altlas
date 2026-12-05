@@ -144,6 +144,10 @@ static async Task<int> RunAsync(ConsoleCapabilities capabilities, CliOptions opt
         return 1;
     }
 
+    // Disposing the runtime terminates every background command it started, so a
+    // detached dev server cannot outlive the CLI.
+    using var runtimeLease = runtime;
+
     if (options.NoThinking)
     {
         runtime.ShowReasoning = false;

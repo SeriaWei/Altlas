@@ -29,7 +29,10 @@ public sealed class AgentRuntime : IDisposable
         WorkingDirectory = workingDirectory;
         _toolObserver = toolObserver;
 
-        Tools = ToolRegistry.CreateTools(workingDirectory);
+        // Owned here so Dispose can stop background tasks when the CLI exits.
+        Background = new BackgroundCommandManager(workingDirectory);
+
+        Tools = ToolRegistry.CreateTools(workingDirectory, Background);
         Snapshots = new FileSnapshotStore();
         Store = new SessionStore();
 
@@ -61,6 +64,9 @@ public sealed class AgentRuntime : IDisposable
     public FileSnapshotStore Snapshots { get; }
     public SessionStore Store { get; }
     public ToolGuard Guard { get; }
+
+    /// <summary>Tracks commands started with StartBackgroundCommand; killed on dispose.</summary>
+    public BackgroundCommandManager Background { get; }
 
     public ModelEntry Model { get; private set; }
     public ProviderConfig Provider { get; private set; }
@@ -219,5 +225,9 @@ public sealed class AgentRuntime : IDisposable
     {
         (Engine as IDisposable)?.Dispose();
         (ChatClient as IDisposable)?.Dispose();
+
+        // Nothing should outlive the CLI: a detached dev server left behind by a
+        // background command would keep running after the process is gone.
+        Background.Dispose();
     }
 }

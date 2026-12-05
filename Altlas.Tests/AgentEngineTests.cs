@@ -9,19 +9,35 @@ namespace Altlas.Tests;
 public class ToolRegistryTests
 {
     [Fact]
-    public void CreateTools_ReturnsAllSevenTools()
+    public void CreateTools_ReturnsEveryBuiltInTool()
     {
         var tools = ToolRegistry.CreateTools("/tmp");
 
-        Assert.Equal(7, tools.Count);
+        Assert.Equal(12, tools.Count);
         var names = tools.Select(t => t.Tool.Name).ToList();
         Assert.Contains("ReadFile", names);
         Assert.Contains("WriteFile", names);
         Assert.Contains("EditFile", names);
         Assert.Contains("FilePatch", names);
         Assert.Contains("ExecuteCommand", names);
+        Assert.Contains("StartBackgroundCommand", names);
+        Assert.Contains("GetBackgroundCommandOutput", names);
+        Assert.Contains("ListBackgroundCommands", names);
+        Assert.Contains("KillBackgroundCommand", names);
+        Assert.Contains("CleanupBackgroundCommands", names);
         Assert.Contains("Grep", names);
         Assert.Contains("Glob", names);
+    }
+
+    [Fact]
+    public void CreateTools_UsesCallerOwnedBackgroundManager()
+    {
+        using var manager = new BackgroundCommandManager("/tmp");
+
+        var tools = ToolRegistry.CreateTools("/tmp", manager);
+
+        Assert.Contains("StartBackgroundCommand", tools.Select(t => t.Tool.Name));
+        Assert.Single(tools, t => t.Tool.Name == "StartBackgroundCommand");
     }
 
     [Fact]

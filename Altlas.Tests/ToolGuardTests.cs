@@ -16,9 +16,13 @@ public class ToolPolicyTests
     [InlineData("EditFile", true)]
     [InlineData("FilePatch", true)]
     [InlineData("ExecuteCommand", true)]
+    [InlineData("StartBackgroundCommand", true)]
+    [InlineData("KillBackgroundCommand", true)]
     [InlineData("ReadFile", false)]
     [InlineData("Grep", false)]
     [InlineData("Glob", false)]
+    [InlineData("GetBackgroundCommandOutput", false)]
+    [InlineData("ListBackgroundCommands", false)]
     public void Policy_ClassifiesMutatingTools(string tool, bool expected)
     {
         Assert.Equal(expected, ToolPolicy.IsMutating(tool));
@@ -28,7 +32,7 @@ public class ToolPolicyTests
     public void Policy_ExposesTheMutatingSet()
     {
         Assert.Contains("ExecuteCommand", ToolPolicy.MutatingTools);
-        Assert.Equal(4, ToolPolicy.MutatingTools.Count);
+        Assert.Equal(6, ToolPolicy.MutatingTools.Count);
     }
 }
 

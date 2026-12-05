@@ -43,6 +43,15 @@ public class EnvironmentInfoBuilderTests
     }
 
     [Fact]
+    public void Build_PointsLongRunsAtBackgroundCommands()
+    {
+        var block = EnvironmentInfoBuilder.Build(Environment.CurrentDirectory);
+
+        Assert.Contains("StartBackgroundCommand", block);
+        Assert.Contains("GetBackgroundCommandOutput", block);
+    }
+
+    [Fact]
     public void Build_NeverThrowsOnBadDirectory()
     {
         // Should not throw even for an unusable path; falls back gracefully.
