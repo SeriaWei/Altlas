@@ -1,12 +1,14 @@
 using System.Text;
 
+using Altlas.Core;
+
 namespace Altlas.Tools;
 
 /// <summary>
 /// Reads a file and returns its content with line numbers.
 /// Supports reading a range of lines for large files.
 /// </summary>
-public sealed class ReadFileTool
+public sealed class ReadFileTool : IToolFormatter
 {
     private readonly string _workingDirectory;
 
@@ -66,5 +68,13 @@ public sealed class ReadFileTool
         sb.AppendLine($"[{endIndex - startIndex} lines shown, total {totalLines} lines]");
 
         return Task.FromResult(sb.ToString());
+    }
+
+    /// <inheritdoc/>
+    public string FormatResult(object? result)
+    {
+        // Show errors, suppress successful reads (the model already has the content)
+        var str = result?.ToString() ?? "";
+        return str.StartsWith("[ERROR]") ? str : "";
     }
 }

@@ -1,3 +1,4 @@
+using System.Text;
 using Microsoft.Extensions.AI;
 using Microsoft.Agents.AI;
 using Altlas.Core.Configuration;
@@ -15,6 +16,11 @@ public class AgentEngine
     private readonly ChatClientAgent _agent;
 
     public SessionManager Session => _session;
+
+    /// <summary>
+    /// System instructions (e.g. loaded from AGENTS.md) that guide the agent's behavior.
+    /// </summary>
+    public string Instructions => _agent.Instructions ?? string.Empty;
 
     /// <summary>
     /// Current thinking effort level ("minimal", "low", "medium", "high", "xhigh", "max"),
@@ -35,16 +41,38 @@ public class AgentEngine
     public AgentEngine(
         IChatClient chatClient,
         SessionManager session,
-        IList<AITool> tools)
+        IList<ToolRegistration> tools,
+        Action<string>? onToolCall = null,
+        Action<string>? onToolResult = null,
+        Action<string>? onThinking = null,
+        string instructions = "")
     {
-        _chatClient = chatClient;
+        _chatClient = onThinking is null ? chatClient
+            : new ThinkingRevealChatClient(chatClient, onThinking);
         _session = session;
+
+        // Wrap tools with the call logger, passing each tool's formatter
+        var wrappedTools = tools
+            .Select(r => (AITool)new ToolCallLogger(
+                (AIFunction)r.Tool,
+                onToolCall,
+                onToolResult,
+                r.Formatter))
+            .ToList();
+
+        // Keep any non-AIFunction tools unwrapped
+        foreach (var r in tools)
+        {
+            if (r.Tool is not AIFunction && !wrappedTools.Contains(r.Tool))
+                wrappedTools.Add(r.Tool);
+        }
 
         _agent = new ChatClientAgent(
             chatClient: _chatClient,
+            instructions: instructions,
             name: "Altlas",
             description: "A general-purpose AI agent with file, command, and search tools.",
-            tools: tools);
+            tools: wrappedTools);
     }
 
     /// <summary>
@@ -83,31 +111,47 @@ public class AgentEngine
             runOptions.ChatOptions.MaxOutputTokens = MaxTokens.Value;
         }
 
-        // Run the agent
-        var response = await _agent.RunAsync(
-            messages: messages,
-            options: runOptions,
-            cancellationToken: ct);
+        // Run the agent (streaming for real-time thinking output)
+        var session = await _agent.CreateSessionAsync("", ct);
+        var responseUpdates = _agent.RunStreamingAsync(
+            messages,
+            session,
+            runOptions,
+            ct);
 
-        var responseText = response.Text;
+        var responseText = new StringBuilder();
+        var toolCalls = new List<FunctionCallContent>();
 
-        // Add assistant response to both histories
-        _session.AddAssistantMessage(responseText);
-
-        // Collect tool call results from response messages
-        foreach (var msg in response.Messages)
+        await foreach (var update in responseUpdates)
         {
-            foreach (var content in msg.Contents)
+            // Collect text content
+            if (!string.IsNullOrEmpty(update.Text))
+                responseText.Append(update.Text);
+
+            // Collect tool calls
+            if (update.Contents is not null)
             {
-                if (content is FunctionCallContent fnCall)
+                foreach (var content in update.Contents)
                 {
-                    var args = fnCall.Arguments?.ToString() ?? "{}";
-                    _session.AddToolMessage(fnCall.Name, args);
+                    if (content is FunctionCallContent fnCall)
+                        toolCalls.Add(fnCall);
                 }
             }
         }
 
-        return responseText;
+        var finalText = responseText.ToString();
+
+        // Add assistant response to both histories
+        _session.AddAssistantMessage(finalText);
+
+        // Collect tool call results
+        foreach (var fnCall in toolCalls)
+        {
+            var args = fnCall.Arguments?.ToString() ?? "{}";
+            _session.AddToolMessage(fnCall.Name, args);
+        }
+
+        return finalText;
     }
 
     /// <summary>

@@ -4,13 +4,17 @@ A general-purpose AI Agent CLI built on .NET 10, C#, and Microsoft Agent Framewo
 
 ## Features
 
-- **File I/O** — Read and write files with automatic directory creation
+- **File I/O** — Read, write, precise-edit (exact string / line range) files with automatic directory creation
 - **Command Execution** — Run shell commands (PowerShell on Windows, bash on Unix)
-- **Code Search** — Grep-like regex search across file trees
+- **Code Search** — Grep-like regex search and glob-based file discovery across file trees
 - **Multi-Model** — Configure multiple models in `appsettings.json`, switch at runtime
+- **Secret Safety** — `${VAR}` environment expansion plus a user-level `~/.altlas/auth.json`, so keys never need to be committed
 - **OpenAI-Compatible** — Works with any OpenAI-compatible API (OpenAI, DeepSeek, local models, etc.)
 - **Custom Headers** — Inject arbitrary HTTP headers per model (for proxies, auth, etc.)
+- **Streaming Thinking** — Reasoning output is streamed to the console in real time
 - **Session Compression** — Dual-history system: original history for display, compressed summary for LLM context
+- **AGENTS.md** — Project-level instructions loaded automatically and injected as the agent's system prompt
+- **Environment Awareness** — Auto-detects OS and shell (PowerShell vs bash), appended to the system prompt so the LLM never uses wrong-shell syntax
 - **Extensible** — Tool registry pattern makes it easy to add new tools
 
 ## Quick Start
@@ -47,6 +51,57 @@ Edit `Altlas.Cli/appsettings.json`:
     }
   }
 }
+```
+
+### Secrets: environment variables and the user auth file
+
+Never commit a real API key. Altlas resolves each provider's key from three sources,
+in this order (highest first):
+
+1. **Literal key in `appsettings.json`** — works, but gets committed. Avoid.
+2. **Environment variable** — write a placeholder in `appsettings.json`:
+
+```json
+{ "teleai": { "BaseUrl": "https://api-maas.teleai.com.cn/v1", "ApiKey": "${TELEAI_API_KEY}" } }
+```
+
+Then `export TELEAI_API_KEY=sk-...` (bash) or `$env:TELEAI_API_KEY="sk-..."` (PowerShell).
+
+3. **User-level auth file** — `~/.altlas/auth.json` (`%USERPROFILE%\.altlas\auth.json` on Windows).
+   Used automatically when the provider's key is unset or still a placeholder such as
+   `YOUR_API_KEY_HERE`:
+
+```json
+{
+  "modelscope": { "type": "api_key", "key": "ms-..." },
+  "foundry":    { "type": "api_key", "key": "fo-..." },
+  "sensenova":  { "type": "api_key", "key": "sk-..." },
+  "teleai":     { "type": "api_key", "key": "sk-..." }
+}
+```
+
+Keys are matched against the provider id from `appsettings.json`, case-insensitively.
+The file lives outside the repo, so it is never committed.
+
+| Auth file detail | Behavior |
+|---|---|
+| `type` | Only `api_key` is supported; anything else is skipped with a `[WARN]` |
+| Empty `key` | Skipped with a `[WARN]` |
+| `${VAR}` in `key` | Expanded from the environment, same syntax as above |
+| Missing file | Not an error — providers fall back to `appsettings.json` alone |
+| Malformed JSON | `[WARN]` and an empty store; startup continues |
+| Location override | Set `ALTLAS_AUTH_PATH` to point at a different file |
+
+Expansion also applies to `BaseUrl` and to provider/model `Headers`, and supports a
+fallback form: `"${MY_KEY:-default}"`.
+
+Run `model` (with no argument) to see where each provider's key came from:
+
+```
+> model
+[Available models: foundry:gpt-6-luna, teleai:Xing4.1-Preview]
+  foundry      key: ~/.altlas/auth.json
+  teleai       key: env:$TELEAI_API_KEY
 ```
 
 ### API types
@@ -145,6 +200,54 @@ Models under the same provider only need their `Id` — no duplication.
 [Available models: openai:gpt-4o, openai:gpt-4o-mini, deepseek:deepseek-chat]
 ```
 
+## AGENTS.md
+
+Altlas reads project-level instructions from `AGENTS.md` files and injects them as the
+agent's system prompt — the same convention used by Claude Code, Codex CLI, and other
+agentic tools.
+
+**Discovery:** starting from `WorkingDirectory` (in `appsettings.json`), Altlas walks up the
+directory tree to the drive root and collects every `AGENTS.md` it finds. Files closer to
+the working directory are appended last, so nested instructions override ancestor ones.
+
+```
+C:\Projects\my-app\AGENTS.md          ← loaded first
+C:\Projects\my-app\src\AGENTS.md       ← loaded last (takes precedence)
+```
+
+- Empty directories or missing files are silently skipped (no system prompt is added).
+- Single file limit: 32 KB; total instructions limit: 64 KB (oversized files are truncated).
+- Instructions are loaded at startup and re-applied when switching models.
+- Use the `agents` command to reload after editing the file (no restart needed).
+
+### Runtime environment block (auto-appended)
+
+After the AGENTS.md content, Altlas appends an auto-generated environment block so
+the LLM knows which shell it is running in:
+
+```
+## Runtime Environment (auto-generated)
+
+- OS: Microsoft Windows 11.0.22631 (X64)
+- Shell: PowerShell
+- Commands run in PowerShell. Use PowerShell syntax (Get-ChildItem, $env:VAR, |, -and, -not). Avoid bash syntax (ls, $VAR, &&, ;).
+- .NET runtime: .NET 10.0.0
+- Working directory: C:\Projects\my-app
+```
+
+This prevents the LLM from using bash syntax on Windows (or vice versa) when invoking
+the ExecuteCommand tool.
+
+Example `AGENTS.md`:
+
+```markdown
+# My Project Conventions
+
+- Use C# nullable reference types everywhere.
+- Prefer `Microsoft.Extensions.AI` abstractions over vendor SDKs.
+- Tests live in Altlas.Tests — run them with `dotnet test` before committing.
+```
+
 ## CLI Commands
 
 | Command | Description |
@@ -152,7 +255,8 @@ Models under the same provider only need their `Id` — no duplication.
 | `help` | Show available commands |
 | `history` | Show original conversation history |
 | `clear` | Clear conversation history |
-| `model [ref]` | Show or switch model (`provider:model`) |
+| `agents` | Reload instructions from AGENTS.md |
+| `model [ref]` | Show or switch model (`provider:model`). Listing also shows each provider's key source |
 | `thinking [lvl]` | Show or set thinking effort (off/minimal/low/medium/high/xhigh/max) |
 | `exit` / `quit` | Exit Altlas |
 
@@ -160,32 +264,53 @@ Models under the same provider only need their `Id` — no duplication.
 
 | Tool | Description |
 |------|-------------|
-| `ReadFile` | Read file contents |
-| `WriteFile` | Write content to a file |
-| `ExecuteCommand` | Run shell commands |
-| `Grep` | Search file contents by regex pattern |
+| `ReadFile` | Read file contents with line numbers; supports `offset`/`limit` for large files |
+| `WriteFile` | Write content to a file (creates parent directories if needed) |
+| `EditFile` | Replace an exact string in a file (`path`, `oldString`, `newString`, optional `replaceAll`) |
+| `FilePatch` | Replace a 1-based inclusive line range (`path`, `startLine`, `endLine`, `newContent`) |
+| `ExecuteCommand` | Run shell commands, returns stdout/stderr |
+| `Grep` | Search file contents by regex; supports `include` glob, `-i`, `-C`, `-l` |
+| `Glob` | Find files by glob pattern (`**`, `*`, `?`, `{a,b}`) |
 
 ## Project Structure
 
 ```
 Altlas/
 ├── Altlas.Core/          # Agent engine, session management, config
-│   ├── AgentEngine.cs    # Core agent loop
-│   ├── SessionManager.cs # Dual-history compression
-│   ├── ChatClientFactory.cs # OpenAI client factory
-│   └── Configuration/    # Config models
+│   ├── AgentEngine.cs         # Core agent loop (streaming, thinking effort, tool wiring)
+│   ├── SessionManager.cs      # Dual-history compression
+│   ├── ChatClientFactory.cs   # OpenAI-compatible client factory
+│   ├── Configuration/
+│   │   ├── ModelConfig.cs        # Provider/model config models
+│   │   ├── SecretResolver.cs     # ${VAR} / ${VAR:-default} expansion
+│   │   ├── UserAuthStore.cs      # ~/.altlas/auth.json loader
+│   │   └── CredentialResolver.cs # Key precedence: literal → env → auth file
+│   ├── AgentsMdLoader.cs      # AGENTS.md discovery & loading
+│   ├── EnvironmentInfoBuilder.cs # OS/shell detection for the system prompt
+│   ├── ThinkingRevealChatClient.cs # Streams reasoning content to the UI
+│   ├── ToolCallLogger.cs      # Wraps tools, reports calls/results
+│   ├── ToolResultFormatter.cs # IToolFormatter + ToolRegistration record
 ├── Altlas.Tools/         # Built-in tools
 │   ├── ReadFileTool.cs
 │   ├── WriteFileTool.cs
+│   ├── EditFileTool.cs
+│   ├── FilePatchTool.cs
 │   ├── ExecuteCommandTool.cs
 │   ├── GrepTool.cs
+│   ├── GlobTool.cs
 │   └── ToolRegistry.cs
 ├── Altlas.Cli/           # CLI entry point
-│   └── Program.cs
-└── Altlas.Tests/         # Unit tests
+│   ├── Program.cs
+│   └── appsettings.json
+└── Altlas.Tests/         # Unit tests (155 tests)
+    ├── AgentEngineTests.cs
+    ├── AgentsMdLoaderTests.cs
+    ├── CredentialTests.cs
+    ├── EnvironmentInfoBuilderTests.cs
     ├── ModelConfigTests.cs
     ├── SessionManagerTests.cs
-    ├── AgentEngineTests.cs
+    ├── ToolCallLoggerTests.cs
+    ├── ToolFormatterTests.cs
     └── ToolTests.cs
 ```
 

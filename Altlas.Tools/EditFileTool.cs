@@ -1,9 +1,11 @@
+using Altlas.Core;
+
 namespace Altlas.Tools;
 
 /// <summary>
 /// Edits a file by replacing an exact string match.
 /// </summary>
-public sealed class EditFileTool
+public sealed class EditFileTool : IToolFormatter
 {
     private readonly string _workingDirectory;
 
@@ -58,6 +60,13 @@ public sealed class EditFileTool
         File.WriteAllText(fullPath, result);
 
         return Task.FromResult($"[OK] Replaced {matchCount} occurrence(s) in {fullPath}");
+    }
+
+    /// <inheritdoc/>
+    public string FormatResult(object? result)
+    {
+        // Always show: success or error, the user needs to know what changed
+        return result?.ToString() ?? "";
     }
 
     private static string ReplaceFirst(string content, string oldValue, string newValue)

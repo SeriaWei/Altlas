@@ -12,6 +12,11 @@ namespace Altlas.Core;
 public static class ChatClientFactory
 {
     /// <summary>
+    /// Placeholder credential sent to local OpenAI-compatible servers that ignore auth.
+    /// </summary>
+    public const string DummyApiKey = "not-needed";
+
+    /// <summary>
     /// Creates an IChatClient from a provider and model configuration.
     /// </summary>
     public static IChatClient CreateChatClient(ProviderConfig provider, ModelEntry model)
@@ -28,13 +33,18 @@ public static class ChatClientFactory
 
         OpenAIClient openAIClient;
 
+        // The SDK rejects an empty credential, but local servers (Ollama, vLLM) accept
+        // anything, so substitute a dummy key when none is configured.
+        var credential = new ApiKeyCredential(
+            string.IsNullOrWhiteSpace(provider.ApiKey) ? DummyApiKey : provider.ApiKey);
+
         if (options != null)
         {
-            openAIClient = new OpenAIClient(new ApiKeyCredential(provider.ApiKey), options);
+            openAIClient = new OpenAIClient(credential, options);
         }
         else
         {
-            openAIClient = new OpenAIClient(new ApiKeyCredential(provider.ApiKey));
+            openAIClient = new OpenAIClient(credential);
         }
 
         IChatClient msChatClient = provider.Api switch

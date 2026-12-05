@@ -1,9 +1,11 @@
+using Altlas.Core;
+
 namespace Altlas.Tools;
 
 /// <summary>
 /// Writes content to a file, creating directories as needed.
 /// </summary>
-public sealed class WriteFileTool
+public sealed class WriteFileTool : IToolFormatter
 {
     private readonly string _workingDirectory;
 
@@ -24,5 +26,13 @@ public sealed class WriteFileTool
 
         File.WriteAllText(fullPath, content);
         return Task.FromResult($"[OK] Written {content.Length} chars to {fullPath}");
+    }
+
+    /// <inheritdoc/>
+    public string FormatResult(object? result)
+    {
+        // Show errors, suppress successful writes
+        var str = result?.ToString() ?? "";
+        return str.StartsWith("[ERROR]") ? str : "";
     }
 }

@@ -492,6 +492,244 @@ public class GrepToolTests
         Assert.Single(result.Split('\n'));
     }
 
+    [Fact]
+    public async Task Search_IncludeGlobRecursive_DoesNotThrow()
+    {
+        var sub = Path.Combine(_testDir, "src");
+        Directory.CreateDirectory(sub);
+        await File.WriteAllTextAsync(Path.Combine(sub, "a.cs"), "class A {}");
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "b.txt"), "class B {}");
+
+        var tool = new GrepTool(_testDir);
+        var result = await tool.Search("class", include: "**/*.cs");
+
+        // The bug: "**/*.cs" passed to Directory.EnumerateFiles threw IOException
+        Assert.Contains("src/a.cs", result.Replace('\\', '/'));
+        Assert.DoesNotContain("b.txt", result);
+    }
+
+    [Fact]
+    public async Task Search_IgnoreCase_MatchesRegardlessOfCase()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "t.txt"), "Hello WORLD");
+
+        var tool = new GrepTool(_testDir);
+
+        var sensitive = await tool.Search("hello");
+        Assert.Contains("No matches", sensitive);
+
+        var insensitive = await tool.Search("hello", ignoreCase: true);
+        Assert.Contains("Hello WORLD", insensitive);
+    }
+
+    [Fact]
+    public async Task Search_Context_ShowsSurroundingLines()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "t.txt"), """
+            one
+            two TARGET
+            three
+            """);
+
+        var tool = new GrepTool(_testDir);
+        var result = await tool.Search("TARGET", context: 1);
+
+        Assert.Contains("t.txt:1- one", result);
+        Assert.Contains("t.txt:2: two TARGET", result);
+        Assert.Contains("t.txt:3+ three", result);
+    }
+
+    [Fact]
+    public async Task Search_FilesOnly_ListsFileNames()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "a.txt"), "match here");
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "b.txt"), "nothing here");
+
+        var tool = new GrepTool(_testDir);
+        var result = await tool.Search("match", filesOnly: true);
+
+        Assert.Contains("a.txt", result);
+        Assert.DoesNotContain("b.txt", result);
+        // No line numbers or content in files-only mode
+        Assert.DoesNotContain(":1:", result);
+    }
+
+    [Fact]
+    public async Task Search_InvalidRegex_ReturnsError()
+    {
+        var tool = new GrepTool(_testDir);
+        var result = await tool.Search("[invalid(");
+
+        Assert.Contains("[ERROR]", result);
+        Assert.Contains("Invalid regex", result);
+    }
+
+    [Fact]
+    public async Task Search_BinaryFile_IsSkipped()
+    {
+        var binaryPath = Path.Combine(_testDir, "data.bin");
+        await File.WriteAllBytesAsync(binaryPath, new byte[] { 0x41, 0x00, 0x42 });
+
+        var tool = new GrepTool(_testDir);
+        var result = await tool.Search("A");
+
+        Assert.Contains("No matches", result);
+    }
+
+    internal void Dispose()
+    {
+        if (Directory.Exists(_testDir))
+            Directory.Delete(_testDir, true);
+    }
+}
+
+public class GlobToolTests
+{
+    private readonly string _testDir;
+
+    public GlobToolTests()
+    {
+        _testDir = Path.Combine(Path.GetTempPath(), "altlas_tests_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(_testDir);
+    }
+
+    [Fact]
+    public async Task Search_FindsMatchingFiles()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "test.cs"), "content");
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "other.txt"), "content");
+
+        var tool = new GlobTool(_testDir);
+        var result = await tool.Search("*.cs");
+
+        Assert.Contains("test.cs", result);
+        Assert.DoesNotContain("other.txt", result);
+    }
+
+    [Fact]
+    public async Task Search_Recursive_GlobPattern()
+    {
+        var subDir = Path.Combine(_testDir, "src");
+        Directory.CreateDirectory(subDir);
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "test.cs"), "content");
+        await File.WriteAllTextAsync(Path.Combine(subDir, "nested.cs"), "content");
+
+        var tool = new GlobTool(_testDir);
+        var result = await tool.Search("**/*.cs");
+
+        Assert.Contains("nested.cs", result);
+        Assert.Contains("test.cs", result);
+    }
+
+    [Fact]
+    public async Task Search_RespectsMaxResults()
+    {
+        for (int i = 0; i < 10; i++)
+            await File.WriteAllTextAsync(Path.Combine(_testDir, $"file{i}.txt"), "content");
+
+        var tool = new GlobTool(_testDir);
+        var result = await tool.Search("*.txt", maxResults: 3);
+
+        Assert.Equal(3, result.Split('\n').Length);
+    }
+
+    [Fact]
+    public async Task Search_NoMatches_ReturnsMessage()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "test.txt"), "content");
+
+        var tool = new GlobTool(_testDir);
+        var result = await tool.Search("*.py");
+
+        Assert.Contains("No files matching", result);
+    }
+
+    [Fact]
+    public async Task Search_NonExistentDirectory_ReturnsError()
+    {
+        var tool = new GlobTool(_testDir);
+        var result = await tool.Search("*.cs", path: "nonexistent");
+
+        Assert.Contains("ERROR", result);
+    }
+
+    [Fact]
+    public async Task Search_RelativePath_Works()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "test.cs"), "content");
+
+        var tool = new GlobTool(_testDir);
+        var result = await tool.Search("*.cs", path: ".");
+
+        Assert.Contains("test.cs", result);
+    }
+
+    [Fact]
+    public async Task Search_BraceExpansion_MatchesMultipleExtensions()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "a.md"), "a");
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "b.txt"), "b");
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "c.cs"), "c");
+
+        var tool = new GlobTool(_testDir);
+        var result = await tool.Search("**/*.{md,txt}");
+
+        // The exact pattern from the bug report must not throw IOException
+        var lines = result.Split('\n');
+        Assert.Contains(lines, l => l.EndsWith("a.md"));
+        Assert.Contains(lines, l => l.EndsWith("b.txt"));
+        Assert.DoesNotContain(lines, l => l.EndsWith("c.cs"));
+    }
+
+    [Fact]
+    public async Task Search_DoubleStarMidPattern_MatchesNestedFiles()
+    {
+        var sub = Path.Combine(_testDir, "src", "lib");
+        Directory.CreateDirectory(sub);
+        await File.WriteAllTextAsync(Path.Combine(sub, "util.cs"), "// util");
+
+        var tool = new GlobTool(_testDir);
+        var result = await tool.Search("src/**/*.cs");
+
+        Assert.Contains("src/lib/util.cs", result.Replace('\\', '/'));
+    }
+
+    [Fact]
+    public async Task Search_StarQuestionMark_StayWithinSegment()
+    {
+        var sub = Path.Combine(_testDir, "dir");
+        Directory.CreateDirectory(sub);
+        await File.WriteAllTextAsync(Path.Combine(sub, "one.txt"), "1");
+        await File.WriteAllTextAsync(Path.Combine(sub, "two.txt"), "2");
+
+        var tool = new GlobTool(_testDir);
+        var result = await tool.Search("dir/*.t?t");
+
+        Assert.Contains("dir/one.txt", result.Replace('\\', '/'));
+        Assert.Contains("dir/two.txt", result.Replace('\\', '/'));
+    }
+
+    [Fact]
+    public async Task Search_CharacterClass_AndNegation()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "util.cs"), "u");
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "helper.hs"), "h");
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "notes.txt"), "n");
+        await File.WriteAllTextAsync(Path.Combine(_testDir, ".hidden"), "x");
+
+        var tool = new GlobTool(_testDir);
+
+        var cs = await tool.Search("*.[ch]s");
+        Assert.Contains("util.cs", cs);
+        Assert.Contains("helper.hs", cs);
+        Assert.DoesNotContain("notes.txt", cs);
+
+        // Negated class: match files not starting with '.'
+        var visible = await tool.Search("[!.]*");
+        Assert.Contains("util.cs", visible);
+        Assert.DoesNotContain(".hidden", visible);
+    }
+
     internal void Dispose()
     {
         if (Directory.Exists(_testDir))

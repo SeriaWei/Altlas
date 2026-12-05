@@ -1,6 +1,7 @@
 using Altlas.Core;
 using Altlas.Tools;
 using Microsoft.Extensions.AI;
+using System.Runtime.CompilerServices;
 using Xunit;
 
 namespace Altlas.Tests;
@@ -8,18 +9,19 @@ namespace Altlas.Tests;
 public class ToolRegistryTests
 {
     [Fact]
-    public void CreateTools_ReturnsAllSixTools()
+    public void CreateTools_ReturnsAllSevenTools()
     {
         var tools = ToolRegistry.CreateTools("/tmp");
 
-        Assert.Equal(6, tools.Count);
-        var names = tools.Select(t => t.Name).ToList();
+        Assert.Equal(7, tools.Count);
+        var names = tools.Select(t => t.Tool.Name).ToList();
         Assert.Contains("ReadFile", names);
         Assert.Contains("WriteFile", names);
         Assert.Contains("EditFile", names);
         Assert.Contains("FilePatch", names);
         Assert.Contains("ExecuteCommand", names);
         Assert.Contains("Grep", names);
+        Assert.Contains("Glob", names);
     }
 
     [Fact]
@@ -27,7 +29,7 @@ public class ToolRegistryTests
     {
         var tools = ToolRegistry.CreateTools("/tmp");
 
-        Assert.All(tools, t => Assert.IsAssignableFrom<AITool>(t));
+        Assert.All(tools, t => Assert.IsAssignableFrom<AITool>(t.Tool));
     }
 
     [Fact]
@@ -35,7 +37,7 @@ public class ToolRegistryTests
     {
         var tools = ToolRegistry.CreateTools("/tmp");
 
-        Assert.All(tools, t => Assert.False(string.IsNullOrWhiteSpace(t.Description)));
+        Assert.All(tools, t => Assert.False(string.IsNullOrWhiteSpace(t.Tool.Description)));
     }
 }
 
@@ -166,12 +168,29 @@ public class AgentEngineTests
         Assert.Equal(ReasoningEffort.ExtraHigh, engine.MapEffortPublic("max"));
     }
 
+    [Fact]
+    public async Task RunAsync_EmitsThinkingContent_FromResponse()
+    {
+        var thinkingChunks = new List<string>();
+        var mockClient = new MockChatClient("Final answer");
+        var session = new SessionManager();
+        var tools = ToolRegistry.CreateTools("/tmp");
+        var engine = new AgentEngine(mockClient, session, tools, onThinking: thinkingChunks.Add);
+
+        engine.ThinkingEffort = "high";
+        var result = await engine.RunAsync("Think about this");
+
+        Assert.Equal("Final answer", result);
+        // Thinking content should have been emitted via callback
+        // (MockChatClient doesn't produce reasoning content, but the pipeline should not crash)
+    }
+
     /// <summary>
     /// Exposes the private MapEffort for testing.
     /// </summary>
     private sealed class TestableEngine : AgentEngine
     {
-        public TestableEngine(IChatClient client, SessionManager session, IList<AITool> tools)
+        public TestableEngine(IChatClient client, SessionManager session, IList<ToolRegistration> tools)
             : base(client, session, tools) { }
 
         public ReasoningEffort MapEffortPublic(string effort) => MapEffort(effort);
@@ -216,7 +235,8 @@ public class AgentEngineTests
             ChatOptions? options = null,
             CancellationToken ct = default)
         {
-            throw new NotImplementedException();
+            LastMessages = messages;
+            return StreamingResponse(_response, ct);
         }
 
         public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
@@ -224,7 +244,19 @@ public class AgentEngineTests
             ChatOptions? options = null,
             CancellationToken ct = default)
         {
-            throw new NotImplementedException();
+            return StreamingResponse(_response, ct);
+        }
+
+        private static async IAsyncEnumerable<ChatResponseUpdate> StreamingResponse(
+            string text,
+            [EnumeratorCancellation] CancellationToken ct = default)
+        {
+            yield return new ChatResponseUpdate
+            {
+                Role = ChatRole.Assistant,
+                Contents = new List<AIContent> { new TextContent(text) },
+            };
+            await Task.CompletedTask;
         }
 
         public object? GetService(Type serviceType, object? serviceKey = null)

@@ -1,11 +1,14 @@
 using System.Diagnostics;
 
+using System.Text;
+using Altlas.Core;
+
 namespace Altlas.Tools;
 
 /// <summary>
 /// Executes a shell command and returns stdout/stderr.
 /// </summary>
-public sealed class ExecuteCommandTool
+public sealed class ExecuteCommandTool : IToolFormatter
 {
     private readonly string _workingDirectory;
 
@@ -45,6 +48,39 @@ public sealed class ExecuteCommandTool
             result += $"\n--- STDERR ---\n{stderr}";
 
         return result;
+    }
+
+    /// <inheritdoc/>
+    public string FormatResult(object? result)
+    {
+        // Show the command output in a structured way:
+        // exit code + stdout preview + stderr if present
+        var str = result?.ToString() ?? "";
+        var lines = str.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var exitCode = lines.FirstOrDefault(l => l.StartsWith("[ExitCode:")) ?? "[ExitCode: ?]";
+
+        var stdoutLine = lines.FirstOrDefault(l => l.StartsWith("--- STDOUT ---"));
+        var stderrLine = lines.FirstOrDefault(l => l.StartsWith("--- STDERR ---"));
+
+        var sb = new StringBuilder();
+        sb.AppendLine(exitCode);
+
+        if (stdoutLine != null)
+        {
+            var stdoutIdx = Array.IndexOf(lines, stdoutLine);
+            var stdoutLines = lines.Skip(stdoutIdx + 1).TakeWhile(l => !l.StartsWith("---"));
+            sb.AppendLine("stdout: " + string.Join(" | ", stdoutLines.Take(5)));
+            if (stdoutLines.Count() > 5) sb.AppendLine($"... (+{stdoutLines.Count() - 5} more lines)");
+        }
+
+        if (stderrLine != null)
+        {
+            var stderrIdx = Array.IndexOf(lines, stderrLine);
+            var stderrLines = lines.Skip(stderrIdx + 1);
+            sb.AppendLine("stderr: " + string.Join(" | ", stderrLines.Take(3)));
+        }
+
+        return sb.ToString().TrimEnd();
     }
 
     private static string GetShell() => OperatingSystem.IsWindows()

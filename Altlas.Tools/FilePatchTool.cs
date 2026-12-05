@@ -1,10 +1,12 @@
+using Altlas.Core;
+
 namespace Altlas.Tools;
 
 /// <summary>
 /// Patches a file by replacing a range of lines with new content.
 /// Line numbers are 1-based.
 /// </summary>
-public sealed class FilePatchTool
+public sealed class FilePatchTool : IToolFormatter
 {
     private readonly string _workingDirectory;
 
@@ -53,5 +55,12 @@ public sealed class FilePatchTool
         return Task.FromResult(
             $"[OK] Replaced lines {startLine}-{endLine} ({endLine - startLine + 1} lines) " +
             $"with {newLines.Length} lines in {fullPath}. New total: {result.Length} lines");
+    }
+
+    /// <inheritdoc/>
+    public string FormatResult(object? result)
+    {
+        // Always show: the user needs to know what was patched
+        return result?.ToString() ?? "";
     }
 }

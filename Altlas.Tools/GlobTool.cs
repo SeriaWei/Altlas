@@ -1,0 +1,221 @@
+using System.Text;
+using Altlas.Core;
+
+namespace Altlas.Tools;
+
+/// <summary>
+/// Searches for files matching a glob pattern.
+/// </summary>
+public sealed class GlobTool : IToolFormatter
+{
+    private readonly string _workingDirectory;
+
+    public GlobTool(string workingDirectory)
+    {
+        _workingDirectory = workingDirectory;
+    }
+
+    /// <summary>
+    /// Searches for files matching a glob pattern.
+    /// </summary>
+    /// <param name="pattern">Glob pattern (e.g. "**/*.cs", "*.txt", "{src,tests}/**/*.cs", "*.[ch]s").
+    /// Supports ** (recursive), *, ?, {a,b} brace expansion, and [abc]/[a-z]/[!abc] character classes.</param>
+    /// <param name="path">Directory to search in. Default: "." (working directory).</param>
+    /// <param name="maxResults">Maximum number of results. Default: 50.</param>
+    public Task<string> Search(
+        string pattern,
+        string path = ".",
+        int maxResults = 50)
+    {
+        var searchPath = Path.IsPathRooted(path)
+            ? path
+            : Path.Combine(_workingDirectory, path);
+
+        if (!Directory.Exists(searchPath))
+            return Task.FromResult($"[ERROR] Directory not found: {searchPath}");
+
+        try
+        {
+            // Match with our own glob→regex converter instead of passing the
+            // pattern to Directory.EnumerateFiles: patterns like "**/*.{a,b}"
+            // contain characters that are invalid in Windows search paths
+            // ("**" is parsed as a subdirectory name, "{" is literal), which
+            // throws IOException before any file is ever looked at.
+            var regex = new System.Text.RegularExpressions.Regex(
+                GlobToRegex(pattern),
+                System.Text.RegularExpressions.RegexOptions.Compiled);
+
+            var results = new List<string>();
+            var options = new EnumerationOptions
+            {
+                RecurseSubdirectories = true,
+                IgnoreInaccessible = true,
+                MatchType = MatchType.Simple,
+            };
+
+            foreach (var file in Directory.EnumerateFiles(searchPath, "*", options))
+            {
+                if (results.Count >= maxResults) break;
+
+                var relativePath = Path.GetRelativePath(_workingDirectory, file)
+                    .Replace('\\', '/');
+                if (regex.IsMatch(relativePath))
+                    results.Add(relativePath);
+            }
+
+            if (results.Count == 0)
+                return Task.FromResult($"[No files matching '{pattern}' in {searchPath}]");
+
+            return Task.FromResult(string.Join("\n", results));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return Task.FromResult($"[ERROR] Glob failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Converts a glob pattern to an anchored regex.
+    /// ** matches across path separators; * and ? stay within one segment.
+    /// {a,b} expands to (a|b); [abc]/[a-z]/[!abc] are character classes.
+    /// Backslashes in the pattern are normalized to '/'.
+    /// </summary>
+    internal static string GlobToRegex(string pattern, bool anchor = true)
+    {
+        pattern = pattern.Replace('\\', '/');
+
+        var sb = new StringBuilder();
+        if (anchor) sb.Append('^');
+        var i = 0;
+        while (i < pattern.Length)
+        {
+            var c = pattern[i];
+            if (c == '{')
+            {
+                // Find the matching close brace, accounting for nesting.
+                var depth = 1;
+                var j = i + 1;
+                while (j < pattern.Length && depth > 0)
+                {
+                    if (pattern[j] == '{') depth++;
+                    else if (pattern[j] == '}') depth--;
+                    if (depth > 0) j++;
+                }
+
+                if (depth != 0)
+                {
+                    // Unbalanced brace — treat literally.
+                    sb.Append(System.Text.RegularExpressions.Regex.Escape(c.ToString()));
+                    i++;
+                    continue;
+                }
+
+                var alternatives = SplitTopLevel(pattern.Substring(i + 1, j - i - 1));
+                sb.Append("(?:");
+                var first = true;
+                foreach (var alt in alternatives)
+                {
+                    if (!first) sb.Append('|');
+                    // Alternatives must stay unanchored — anchoring them
+                    // (^...$) would make the group never match.
+                    sb.Append(GlobToRegex(alt, anchor: false));
+                    first = false;
+                }
+                sb.Append(')');
+                i = j + 1;
+            }
+            else if (c == '[')
+            {
+                // Character class: [abc], [a-z], [!abc] (negated).
+                var j = i + 1;
+                if (j < pattern.Length && pattern[j] == ']') j++; // literal ']' as first char
+                while (j < pattern.Length && pattern[j] != ']') j++;
+
+                if (j >= pattern.Length)
+                {
+                    // Unterminated class — treat literally.
+                    sb.Append(System.Text.RegularExpressions.Regex.Escape("["));
+                    i++;
+                    continue;
+                }
+
+                var inner = pattern.Substring(i + 1, j - i - 1);
+                var negated = inner.StartsWith('!');
+                if (negated) inner = inner[1..];
+
+                sb.Append('[');
+                if (negated) sb.Append('^');
+                foreach (var ch in inner)
+                {
+                    if (ch is '\\' or ']' or '^' or '-') sb.Append('\\');
+                    sb.Append(ch);
+                }
+                sb.Append(']');
+                i = j + 1;
+            }
+            else if (c == '*' && i + 1 < pattern.Length && pattern[i + 1] == '*')
+            {
+                sb.Append(".*");
+                i += 2;
+                // Consume one following separator so "**/" matches "x/" too.
+                if (i < pattern.Length && IsSeparator(pattern[i])) i++;
+            }
+            else if (c == '*')
+            {
+                sb.Append("[^/\\\\]*");
+                i++;
+            }
+            else if (c == '?')
+            {
+                sb.Append("[^/\\\\]");
+                i++;
+            }
+            else
+            {
+                sb.Append(System.Text.RegularExpressions.Regex.Escape(c.ToString()));
+                i++;
+            }
+        }
+
+        if (anchor) sb.Append('$');
+        return sb.ToString();
+    }
+
+    /// <summary>Splits a brace group's content on top-level commas.</summary>
+    private static IEnumerable<string> SplitTopLevel(string inner)
+    {
+        var depth = 0;
+        var start = 0;
+        for (var i = 0; i < inner.Length; i++)
+        {
+            if (inner[i] == '{') depth++;
+            else if (inner[i] == '}') depth--;
+            else if (inner[i] == ',' && depth == 0)
+            {
+                yield return inner.Substring(start, i - start);
+                start = i + 1;
+            }
+        }
+        yield return inner.Substring(start);
+    }
+
+    private static bool IsSeparator(char c) => c == '/' || c == '\\';
+
+    /// <inheritdoc/>
+    public string FormatResult(object? result)
+    {
+        // Compact display: show first 20 results, then a summary count
+        var str = result?.ToString() ?? "";
+        if (str.StartsWith("[ERROR]") || str.StartsWith("[No files"))
+            return str;
+
+        var lines = str.Split('\n');
+        var preview = lines.Take(20);
+        var sb = new StringBuilder();
+        foreach (var line in preview)
+            sb.AppendLine(line);
+        if (lines.Length > 20)
+            sb.AppendLine($"... (+{lines.Length - 20} more files)");
+        return sb.ToString().TrimEnd();
+    }
+}

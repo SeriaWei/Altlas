@@ -11,6 +11,17 @@ var config = new ConfigurationBuilder()
     .Build()
     .Get<AppConfig>() ?? throw new InvalidOperationException("Failed to load configuration.");
 
+// --- Resolve credentials ---
+// Expands ${VAR} references from the environment, then falls back to the
+// user-level auth file (~/.altlas/auth.json) for any provider left unset.
+var credentials = CredentialResolver.Resolve(config);
+foreach (var warning in credentials.Warnings)
+    Console.WriteLine($"[WARN] {warning}");
+if (credentials.AuthStore.IsLoaded)
+{
+    Console.WriteLine($"[Auth] Loaded {credentials.AuthStore.Credentials.Count} credential(s) from {credentials.AuthStore.SourcePath}");
+}
+
 var resolved = config.ResolveModelWithProvider(config.DefaultModel)
     ?? throw new InvalidOperationException(
         $"Default model '{config.DefaultModel}' not found. Available: {string.Join(", ", config.GetAllModelRefs())}");
@@ -25,13 +36,43 @@ var session = new SessionManager(
 
 var tools = ToolRegistry.CreateTools(config.WorkingDirectory);
 
-IChatClient chatClient = ChatClientFactory.CreateChatClient(providerConfig, modelEntry);
-var engine = new AgentEngine(chatClient, session, tools);
+bool _thinkingActive = false;
 
-// Apply the model's default thinking effort
-engine.ThinkingEffort = modelEntry.ThinkingEffort;
-engine.ThinkingLevelMap = modelEntry.ThinkingLevelMap;
-engine.MaxTokens = modelEntry.MaxTokens;
+IChatClient chatClient = ChatClientFactory.CreateChatClient(providerConfig, modelEntry);
+
+// Load project-level instructions (AGENTS.md) plus the runtime environment block.
+string instructions = ComposeInstructions();
+
+var engine = CreateEngine();
+
+// Loads AGENTS.md instructions and appends the runtime environment
+// (OS, shell type) so the LLM knows which shell syntax to use.
+string ComposeInstructions()
+{
+    var agentsMd = AgentsMdLoader.LoadInstructions(config.WorkingDirectory);
+    var env = EnvironmentInfoBuilder.Build(config.WorkingDirectory);
+    return string.IsNullOrEmpty(agentsMd) ? env : agentsMd + "\n\n" + env;
+}
+
+// Rebuilds the agent engine, preserving the current conversation session.
+// Used at startup and when reloading instructions or switching models.
+AgentEngine CreateEngine()
+{
+    var eng = new AgentEngine(
+        chatClient,
+        session,
+        tools,
+        onToolCall: ConsoleToolLine,
+        onToolResult: ConsoleToolLine,
+        onThinking: PrintThinkingChunk,
+        instructions: instructions);
+
+    eng.ThinkingEffort = modelEntry.ThinkingEffort;
+    eng.ThinkingLevelMap = modelEntry.ThinkingLevelMap;
+    eng.MaxTokens = modelEntry.MaxTokens;
+
+    return eng;
+}
 
 // --- Interactive REPL ---
 Console.WriteLine($"╔══════════════════════════════════════╗");
@@ -39,7 +80,8 @@ Console.WriteLine($"║         Altlas Agent v0.1.0          ║");
 Console.WriteLine($"╠══════════════════════════════════════╣");
 Console.WriteLine($"║ Model: {modelEntry.DisplayName,-24} ║");
 Console.WriteLine($"║ Tools: ReadFile, WriteFile, EditFile,  ║");
-Console.WriteLine($"║        FilePatch, ExecuteCommand, Grep ║");
+Console.WriteLine($"║        FilePatch, ExecuteCommand, Grep  ║");
+Console.WriteLine($"║        Glob                            ║");
 Console.WriteLine($"╠══════════════════════════════════════╣");
 Console.WriteLine($"║ Type 'help' for commands.            ║");
 Console.WriteLine($"║ Type 'exit' or 'quit' to quit.       ║");
@@ -49,7 +91,16 @@ Console.WriteLine();
 while (true)
 {
     Console.Write("> ");
-    var input = Console.ReadLine()?.Trim();
+    var line = Console.ReadLine();
+
+    // EOF (piped input, redirected stdin, Ctrl+Z): stop instead of spinning forever.
+    if (line is null)
+    {
+        Console.WriteLine();
+        break;
+    }
+
+    var input = line.Trim();
 
     if (string.IsNullOrEmpty(input)) continue;
 
@@ -78,6 +129,18 @@ while (true)
         continue;
     }
 
+    if (input.Equals("agents", StringComparison.OrdinalIgnoreCase))
+    {
+        // Reload instructions from AGENTS.md (e.g. after editing the file)
+        var agentsMd = AgentsMdLoader.LoadInstructions(config.WorkingDirectory);
+        instructions = ComposeInstructions();
+        engine = CreateEngine();
+        Console.WriteLine(agentsMd.Length == 0
+            ? "[No AGENTS.md found — instructions now contain only the runtime environment]"
+            : $"[Instructions reloaded from AGENTS.md ({agentsMd.Length} chars)]");
+        continue;
+    }
+
     if (input.Equals("model", StringComparison.OrdinalIgnoreCase))
     {
         var parts = input.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
@@ -101,10 +164,7 @@ while (true)
 
                 chatClient = ChatClientFactory.CreateChatClient(newProviderConfig, newModelEntry);
                 session = newSession;
-                engine = new AgentEngine(chatClient, session, tools);
-                engine.ThinkingEffort = newModelEntry.ThinkingEffort;
-                engine.ThinkingLevelMap = newModelEntry.ThinkingLevelMap;
-                engine.MaxTokens = newModelEntry.MaxTokens;
+                engine = CreateEngine();
 
                 modelEntry = newModelEntry;
                 providerConfig = newProviderConfig;
@@ -120,6 +180,17 @@ while (true)
         else
         {
             Console.WriteLine($"[Available models: {string.Join(", ", config.GetAllModelRefs())}]");
+            foreach (var report in credentials.Reports)
+            {
+                var origin = report.Source switch
+                {
+                    ApiKeySource.Environment => $"env:${report.VariableName}",
+                    ApiKeySource.UserAuth => "~/.altlas/auth.json",
+                    ApiKeySource.AppSettings => "appsettings.json",
+                    _ => "(none)",
+                };
+                Console.WriteLine($"  {report.ProviderId,-12} key: {origin}");
+            }
         }
         continue;
     }
@@ -149,18 +220,54 @@ while (true)
 
     try
     {
+        Console.WriteLine();
         var response = await engine.RunAsync(input);
+        EndThinkingBlock();
+        Console.WriteLine();
         Console.WriteLine(response);
         Console.WriteLine();
     }
     catch (Exception ex)
     {
+        EndThinkingBlock();
         Console.WriteLine($"[ERROR] {ex.Message}");
         Console.WriteLine();
     }
 }
 
 Console.WriteLine("Goodbye!");
+
+/// <summary>
+/// Prints a tool call/result line in a muted style.
+/// </summary>
+void ConsoleToolLine(string line)
+{
+    Console.WriteLine($"  {line}");
+}
+
+/// <summary>
+/// Prints a chunk of reasoning/thinking text emitted by the model.
+/// </summary>
+void PrintThinkingChunk(string chunk)
+{
+    if (!_thinkingActive)
+    {
+        _thinkingActive = true;
+        Console.WriteLine("  ── Thinking ──");
+    }
+    // Use Write (not WriteLine) so chunks flow continuously.
+    // The chunk content itself may contain newlines which are preserved.
+    Console.Write($"\x1b[2m{chunk}\x1b[0m");
+}
+
+void EndThinkingBlock()
+{
+    if (_thinkingActive)
+    {
+        _thinkingActive = false;
+        Console.WriteLine("  ── End Thinking ──");
+    }
+}
 
 void PrintHelp()
 {
@@ -169,7 +276,9 @@ void PrintHelp()
           help            Show this help
           history         Show original conversation history
           clear           Clear conversation history
+          agents          Reload instructions from AGENTS.md
           model [ref]     Show or switch model (format: provider:model)
+                  Listing also shows where each provider's API key comes from
           thinking [lvl]  Show or set thinking effort (off/minimal/low/medium/high/xhigh/max)
           exit / quit     Exit Altlas
 
@@ -180,6 +289,7 @@ void PrintHelp()
           FilePatch       - Replace line range with new content
           ExecuteCommand  - Run shell commands
           Grep            - Search file contents by regex pattern
+          Glob            - Find files by glob pattern (**, *, ?, {a,b})
         """);
 }
 
