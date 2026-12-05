@@ -21,6 +21,8 @@
   <ItemGroup>
     <ProjectReference Include="..\Altlas.Core\Altlas.Core.csproj" />
     <ProjectReference Include="..\Altlas.Tools\Altlas.Tools.csproj" />
+    <ProjectReference Include="..\Altlas.Ui\Altlas.Ui.csproj" />
+    <ProjectReference Include="..\Altlas.Cli\Altlas.Cli.csproj" />
   </ItemGroup>
 
 </Project>

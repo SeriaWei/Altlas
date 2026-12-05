@@ -1,0 +1,97 @@
+using Altlas.Core;
+
+namespace Altlas.Ui;
+
+/// <summary>Everything the welcome banner needs to know about the running session.</summary>
+/// <param name="Title">Product name.</param>
+/// <param name="Version">Version string.</param>
+/// <param name="Model">Display name of the active model.</param>
+/// <param name="ModelRef">Full <c>provider:model</c> reference.</param>
+/// <param name="Thinking">Active thinking effort, or "off".</param>
+/// <param name="WorkingDirectory">Absolute working directory.</param>
+/// <param name="Tools">Tool names available to the agent.</param>
+/// <param name="Instructions">Where the system instructions came from (e.g. "AGENTS.md (3 files)").</param>
+/// <param name="ConfigPath">Config file actually loaded.</param>
+public sealed record BannerInfo(
+    string Title,
+    string Version,
+    string Model,
+    string ModelRef,
+    string Thinking,
+    string WorkingDirectory,
+    IReadOnlyList<string> Tools,
+    string Instructions,
+    string ConfigPath);
+
+/// <summary>
+/// The console UI contract. The REPL talks only to this interface, which makes the
+/// whole presentation layer swappable and testable (see <see cref="SpectreRenderer"/>
+/// for the terminal implementation).
+/// </summary>
+public interface IRenderer : IDisposable
+{
+    /// <summary>True when a real terminal is attached (input can be read).</summary>
+    bool Interactive { get; }
+
+    ConsoleCapabilities Capabilities { get; }
+
+    Theme Theme { get; }
+
+    // --- Layout ---
+
+    /// <summary>Prints the welcome banner.</summary>
+    void Banner(BannerInfo info);
+
+    /// <summary>Prints a titled horizontal rule.</summary>
+    void Rule(string title);
+
+    /// <summary>Prints a simple table.</summary>
+    void Table(string? title, IReadOnlyList<string> headers, IReadOnlyList<IReadOnlyList<string>> rows);
+
+    // --- Turn lifecycle ---
+
+    /// <summary>Called before a turn starts; enables the idle spinner.</summary>
+    void TurnStarted();
+
+    /// <summary>Called after a turn ends; stops the spinner.</summary>
+    void TurnEnded();
+
+    /// <summary>Opens the reasoning block.</summary>
+    void ThinkingStarted();
+
+    /// <summary>Streams one chunk of reasoning text.</summary>
+    void ThinkingChunk(string chunk);
+
+    /// <summary>Closes the reasoning block.</summary>
+    void ThinkingEnded();
+
+    /// <summary>Streams one chunk of answer text (rendered as Markdown incrementally).</summary>
+    void AnswerChunk(string chunk);
+
+    /// <summary>Flushes any buffered answer output.</summary>
+    void AnswerEnded();
+
+    // --- Tools ---
+
+    /// <summary>Announces a tool invocation.</summary>
+    void ToolCall(string toolName, string argumentSummary);
+
+    /// <summary>Reports a tool result.</summary>
+    void ToolResult(string toolName, string summary, TimeSpan elapsed, ToolOutcome outcome);
+
+    // --- Messages ---
+
+    void Info(string message);
+    void Success(string message);
+    void Warn(string message);
+    void Error(string message);
+
+    /// <summary>Writes raw text without decoration (no trailing newline).</summary>
+    void Write(string text);
+
+    /// <summary>Writes a line of plain text.</summary>
+    void WriteLine(string text = "");
+
+    /// <summary>Flushes buffered output.</summary>
+    void Flush();
+}

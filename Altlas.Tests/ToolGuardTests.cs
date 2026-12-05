@@ -1,0 +1,162 @@
+using Altlas.Core;
+using Microsoft.Extensions.AI;
+using Xunit;
+
+namespace Altlas.Tests;
+
+/// <summary>
+/// Tool classification and the guard that snapshots files before they are touched.
+/// Tools run without confirmation, so these tests focus on classification, observer
+/// notification and reversibility.
+/// </summary>
+public class ToolPolicyTests
+{
+    [Theory]
+    [InlineData("WriteFile", true)]
+    [InlineData("EditFile", true)]
+    [InlineData("FilePatch", true)]
+    [InlineData("ExecuteCommand", true)]
+    [InlineData("ReadFile", false)]
+    [InlineData("Grep", false)]
+    [InlineData("Glob", false)]
+    public void Policy_ClassifiesMutatingTools(string tool, bool expected)
+    {
+        Assert.Equal(expected, ToolPolicy.IsMutating(tool));
+    }
+
+    [Fact]
+    public void Policy_ExposesTheMutatingSet()
+    {
+        Assert.Contains("ExecuteCommand", ToolPolicy.MutatingTools);
+        Assert.Equal(4, ToolPolicy.MutatingTools.Count);
+    }
+}
+
+public class ToolGuardTests
+{
+    [Fact]
+    public async Task Guard_NotifiesObserversAboutCalls()
+    {
+        var guard = new ToolGuard();
+        var observer = new RecordingObserver();
+        guard.AddObserver(observer);
+
+        await guard.BeforeInvokeAsync("Glob", new AIFunctionArguments { ["pattern"] = "**/*.cs" });
+
+        Assert.Single(observer.Calls);
+        Assert.Equal("Glob", observer.Calls[0].ToolName);
+        Assert.Contains("pattern", observer.Calls[0].ArgumentSummary);
+        Assert.Empty(observer.Results);
+    }
+
+    [Fact]
+    public async Task Guard_NotifiesObserversAboutResults()
+    {
+        var guard = new ToolGuard();
+        var observer = new RecordingObserver();
+        guard.AddObserver(observer);
+
+        await guard.BeforeInvokeAsync("Glob", new AIFunctionArguments { ["pattern"] = "*" });
+        guard.AfterInvoke("Glob", "a.cs", "a.cs", TimeSpan.FromMilliseconds(5), ToolOutcome.Success);
+
+        Assert.Single(observer.Results);
+        Assert.Equal(ToolOutcome.Success, observer.Results[0].Outcome);
+        Assert.Equal("a.cs", observer.Results[0].RawResult);
+    }
+
+    [Fact]
+    public async Task Guard_SnapshotsFilesBeforeMutation()
+    {
+        using var directory = TempDirectory.Create();
+        var path = System.IO.Path.Combine(directory.Path, "target.txt");
+        await File.WriteAllTextAsync(path, "original");
+
+        var snapshots = new FileSnapshotStore();
+        var guard = new ToolGuard(snapshots, pathResolver: _ => path);
+
+        await guard.BeforeInvokeAsync(
+            "WriteFile",
+            new AIFunctionArguments { ["path"] = "target.txt", ["content"] = "changed" });
+
+        Assert.True(snapshots.CanUndo);
+        Assert.Single(snapshots.UndoableFiles);
+
+        var restored = snapshots.UndoLastTurn();
+        Assert.Single(restored);
+        Assert.Equal("original", await File.ReadAllTextAsync(path));
+    }
+
+    [Fact]
+    public async Task Guard_SnapshotsOnlyToolsWithAPath()
+    {
+        var snapshots = new FileSnapshotStore();
+        var guard = new ToolGuard(snapshots);
+
+        await guard.BeforeInvokeAsync("Glob", new AIFunctionArguments { ["pattern"] = "*" });
+
+        Assert.False(snapshots.CanUndo);
+    }
+
+    [Fact]
+    public void SummarizeArguments_UsesKeyValuesNotJson()
+    {
+        var summary = ToolGuard.SummarizeArguments(new Dictionary<string, object?>
+        {
+            ["path"] = "src/a.cs",
+            ["replaceAll"] = true,
+        });
+
+        Assert.Contains("path=src/a.cs", summary);
+        Assert.DoesNotContain("{", summary);
+    }
+
+    [Fact]
+    public void SummarizeResult_CollapsesNewlines()
+    {
+        var summary = ToolGuard.SummarizeResult("line1\nline2\nline3");
+
+        Assert.DoesNotContain("\n", summary);
+        Assert.Contains("(3 lines)", summary);
+    }
+
+    private sealed class RecordingObserver : IToolObserver
+    {
+        public List<ToolCallInfo> Calls { get; } = new();
+        public List<ToolResultInfo> Results { get; } = new();
+
+        public void OnCall(ToolCallInfo call) => Calls.Add(call);
+        public void OnResult(ToolResultInfo result) => Results.Add(result);
+    }
+}
+
+/// <summary>Creates and cleans up temporary directories for tests.</summary>
+internal sealed class TempDirectory : IDisposable
+{
+    private TempDirectory(string path)
+    {
+        Path = path;
+    }
+
+    public string Path { get; }
+
+    public static TempDirectory Create([System.Runtime.CompilerServices.CallerFilePath] string? sourceFile = null)
+    {
+        var name = "altlas_" + Guid.NewGuid().ToString("N")[..10];
+        var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), name);
+        System.IO.Directory.CreateDirectory(path);
+        return new TempDirectory(path);
+    }
+
+    public void Dispose()
+    {
+        try
+        {
+            if (System.IO.Directory.Exists(Path))
+                System.IO.Directory.Delete(Path, recursive: true);
+        }
+        catch (IOException)
+        {
+            // Best effort cleanup.
+        }
+    }
+}

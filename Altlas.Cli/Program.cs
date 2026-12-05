@@ -1,306 +1,295 @@
-using Microsoft.Extensions.AI;
-using Microsoft.Extensions.Configuration;
-using Altlas.Core;
+using Altlas.Cli;
 using Altlas.Core.Configuration;
-using Altlas.Tools;
+using Altlas.Ui;
 
-// --- Load configuration ---
-var config = new ConfigurationBuilder()
-    .SetBasePath(AppContext.BaseDirectory)
-    .AddJsonFile("appsettings.json", optional: false)
-    .Build()
-    .Get<AppConfig>() ?? throw new InvalidOperationException("Failed to load configuration.");
+// Altlas - a general purpose AI agent CLI.
+//
+// Startup order matters: console capabilities first (so UTF-8 and virtual terminals are
+// configured before anything is printed), then options, then configuration, then UI.
 
-// --- Resolve credentials ---
-// Expands ${VAR} references from the environment, then falls back to the
-// user-level auth file (~/.altlas/auth.json) for any provider left unset.
-var credentials = CredentialResolver.Resolve(config);
-foreach (var warning in credentials.Warnings)
-    Console.WriteLine($"[WARN] {warning}");
-if (credentials.AuthStore.IsLoaded)
+ConsoleCapabilities.Initialize();
+var capabilities = ConsoleCapabilities.Detect();
+
+// `altlas init` writes a starter configuration and exits.
+if (args.Length > 0 && args[0].Equals("init", StringComparison.OrdinalIgnoreCase))
+    return Init(args[1..]);
+
+if (CliOptions.TryParse(args, out var options, out var parseError))
 {
-    Console.WriteLine($"[Auth] Loaded {credentials.AuthStore.Credentials.Count} credential(s) from {credentials.AuthStore.SourcePath}");
+    // --no-color wins over auto-detection.
+    if (options.NoColor)
+        capabilities = capabilities with { Ansi = false, Unicode = false };
+
+    return await RunAsync(capabilities, options);
 }
 
-var resolved = config.ResolveModelWithProvider(config.DefaultModel)
-    ?? throw new InvalidOperationException(
-        $"Default model '{config.DefaultModel}' not found. Available: {string.Join(", ", config.GetAllModelRefs())}");
+Console.Error.WriteLine($"[ERROR] {parseError}");
+Console.Error.WriteLine("Run 'altlas --help' for usage.");
+return CliOptions.UsageExitCode;
 
-var modelEntry = resolved.Model;
-var providerConfig = resolved.Provider;
-
-// --- Create session, tools, and engine (recreated on model switch) ---
-var session = new SessionManager(
-    compressionThreshold: config.CompressionThreshold,
-    maxContextTokens: modelEntry.EffectiveMaxContextTokens);
-
-var tools = ToolRegistry.CreateTools(config.WorkingDirectory);
-
-bool _thinkingActive = false;
-
-IChatClient chatClient = ChatClientFactory.CreateChatClient(providerConfig, modelEntry);
-
-// Load project-level instructions (AGENTS.md) plus the runtime environment block.
-string instructions = ComposeInstructions();
-
-var engine = CreateEngine();
-
-// Loads AGENTS.md instructions and appends the runtime environment
-// (OS, shell type) so the LLM knows which shell syntax to use.
-string ComposeInstructions()
+static int Init(string[] args)
 {
-    var agentsMd = AgentsMdLoader.LoadInstructions(config.WorkingDirectory);
-    var env = EnvironmentInfoBuilder.Build(config.WorkingDirectory);
-    return string.IsNullOrEmpty(agentsMd) ? env : agentsMd + "\n\n" + env;
-}
-
-// Rebuilds the agent engine, preserving the current conversation session.
-// Used at startup and when reloading instructions or switching models.
-AgentEngine CreateEngine()
-{
-    var eng = new AgentEngine(
-        chatClient,
-        session,
-        tools,
-        onToolCall: ConsoleToolLine,
-        onToolResult: ConsoleToolLine,
-        onThinking: PrintThinkingChunk,
-        instructions: instructions);
-
-    eng.ThinkingEffort = modelEntry.ThinkingEffort;
-    eng.ThinkingLevelMap = modelEntry.ThinkingLevelMap;
-    eng.MaxTokens = modelEntry.MaxTokens;
-
-    return eng;
-}
-
-// --- Interactive REPL ---
-Console.WriteLine($"╔══════════════════════════════════════╗");
-Console.WriteLine($"║         Altlas Agent v0.1.0          ║");
-Console.WriteLine($"╠══════════════════════════════════════╣");
-Console.WriteLine($"║ Model: {modelEntry.DisplayName,-24} ║");
-Console.WriteLine($"║ Tools: ReadFile, WriteFile, EditFile,  ║");
-Console.WriteLine($"║        FilePatch, ExecuteCommand, Grep  ║");
-Console.WriteLine($"║        Glob                            ║");
-Console.WriteLine($"╠══════════════════════════════════════╣");
-Console.WriteLine($"║ Type 'help' for commands.            ║");
-Console.WriteLine($"║ Type 'exit' or 'quit' to quit.       ║");
-Console.WriteLine($"╚══════════════════════════════════════╝");
-Console.WriteLine();
-
-while (true)
-{
-    Console.Write("> ");
-    var line = Console.ReadLine();
-
-    // EOF (piped input, redirected stdin, Ctrl+Z): stop instead of spinning forever.
-    if (line is null)
-    {
-        Console.WriteLine();
-        break;
-    }
-
-    var input = line.Trim();
-
-    if (string.IsNullOrEmpty(input)) continue;
-
-    if (input.Equals("exit", StringComparison.OrdinalIgnoreCase) ||
-        input.Equals("quit", StringComparison.OrdinalIgnoreCase))
-    {
-        break;
-    }
-
-    if (input.Equals("help", StringComparison.OrdinalIgnoreCase))
-    {
-        PrintHelp();
-        continue;
-    }
-
-    if (input.Equals("history", StringComparison.OrdinalIgnoreCase))
-    {
-        PrintHistory();
-        continue;
-    }
-
-    if (input.Equals("clear", StringComparison.OrdinalIgnoreCase))
-    {
-        session.Clear();
-        Console.WriteLine("[Session cleared]");
-        continue;
-    }
-
-    if (input.Equals("agents", StringComparison.OrdinalIgnoreCase))
-    {
-        // Reload instructions from AGENTS.md (e.g. after editing the file)
-        var agentsMd = AgentsMdLoader.LoadInstructions(config.WorkingDirectory);
-        instructions = ComposeInstructions();
-        engine = CreateEngine();
-        Console.WriteLine(agentsMd.Length == 0
-            ? "[No AGENTS.md found — instructions now contain only the runtime environment]"
-            : $"[Instructions reloaded from AGENTS.md ({agentsMd.Length} chars)]");
-        continue;
-    }
-
-    if (input.Equals("model", StringComparison.OrdinalIgnoreCase))
-    {
-        var parts = input.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length > 1)
-        {
-            var newResolved = config.ResolveModelWithProvider(parts[1]);
-            if (newResolved is { } sw)
-            {
-                var newModelEntry = sw.Model;
-                var newProviderConfig = sw.Provider;
-
-                // Preserve conversation history in a new session with the new model's context window
-                var newSession = new SessionManager(
-                    compressionThreshold: config.CompressionThreshold,
-                    maxContextTokens: newModelEntry.EffectiveMaxContextTokens);
-                foreach (var msg in session.OriginalHistory)
-                {
-                    if (msg.Role == ChatRole.User) newSession.AddUserMessage(msg.Text);
-                    else if (msg.Role == ChatRole.Assistant) newSession.AddAssistantMessage(msg.Text);
-                }
-
-                chatClient = ChatClientFactory.CreateChatClient(newProviderConfig, newModelEntry);
-                session = newSession;
-                engine = CreateEngine();
-
-                modelEntry = newModelEntry;
-                providerConfig = newProviderConfig;
-                Console.WriteLine($"[Switched to model: {newModelEntry.DisplayName}]");
-                if (newModelEntry.ThinkingEffort != null)
-                    Console.WriteLine($"[Thinking effort: {newModelEntry.ThinkingEffort}]");
-            }
-            else
-            {
-                Console.WriteLine($"[ERROR] Model '{parts[1]}' not found.");
-            }
-        }
-        else
-        {
-            Console.WriteLine($"[Available models: {string.Join(", ", config.GetAllModelRefs())}]");
-            foreach (var report in credentials.Reports)
-            {
-                var origin = report.Source switch
-                {
-                    ApiKeySource.Environment => $"env:${report.VariableName}",
-                    ApiKeySource.UserAuth => "~/.altlas/auth.json",
-                    ApiKeySource.AppSettings => "appsettings.json",
-                    _ => "(none)",
-                };
-                Console.WriteLine($"  {report.ProviderId,-12} key: {origin}");
-            }
-        }
-        continue;
-    }
-
-    if (input.Equals("thinking", StringComparison.OrdinalIgnoreCase))
-    {
-        var parts = input.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length > 1)
-        {
-            var level = parts[1].ToLowerInvariant();
-            if (level is "off" or "none" or "minimal" or "low" or "medium" or "high" or "xhigh" or "max")
-            {
-                engine.ThinkingEffort = level == "off" || level == "none" ? null : level;
-                Console.WriteLine($"[Thinking effort: {(engine.ThinkingEffort ?? "off")}]");
-            }
-            else
-            {
-                Console.WriteLine($"[Invalid level. Use: off, minimal, low, medium, high, xhigh, max]");
-            }
-        }
-        else
-        {
-            Console.WriteLine($"[Current thinking effort: {(engine.ThinkingEffort ?? "off")}]");
-        }
-        continue;
-    }
+    var force = args.Any(a => a is "--force" or "-f");
+    var path = args.FirstOrDefault(a => !a.StartsWith('-')) ?? ConfigLocator.UserConfigPath;
 
     try
     {
-        Console.WriteLine();
-        var response = await engine.RunAsync(input);
-        EndThinkingBlock();
-        Console.WriteLine();
-        Console.WriteLine(response);
-        Console.WriteLine();
+        if (!ConfigLocator.WriteTemplate(path, force))
+        {
+            Console.Error.WriteLine($"[ERROR] '{path}' already exists. Use --force to overwrite.");
+            return 1;
+        }
+
+        Console.WriteLine($"Wrote {path}");
+        Console.WriteLine("Set an API key via an environment variable or ~/.altlas/auth.json, then run 'altlas'.");
+        return 0;
+    }
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+    {
+        Console.Error.WriteLine($"[ERROR] Could not write '{path}': {ex.Message}");
+        return 1;
+    }
+}
+
+static async Task<int> RunAsync(ConsoleCapabilities capabilities, CliOptions options)
+{
+    using var renderer = new SpectreRenderer(capabilities);
+
+    if (options.ShowHelp)
+    {
+        PrintUsage();
+        return 0;
+    }
+
+    if (options.ShowVersion)
+    {
+        Console.WriteLine("Altlas Agent 0.2.0");
+        return 0;
+    }
+
+    // --- Working directory -------------------------------------------------
+    var workingDirectory = ResolveWorkingDirectory(options.WorkingDirectory);
+
+    // --- Configuration -----------------------------------------------------
+    var location = ConfigLocator.Locate(options.ConfigPath, workingDirectory);
+    if (location is null)
+    {
+        renderer.Error("No configuration file found.");
+        renderer.WriteLine($"Looked in:");
+        renderer.WriteLine($"  {workingDirectory}\\appsettings.json");
+        renderer.WriteLine($"  {workingDirectory}\\altlas.json");
+        renderer.WriteLine($"  {ConfigLocator.UserConfigPath}");
+        renderer.WriteLine();
+        renderer.Info("Create one with:  altlas init");
+        return 1;
+    }
+
+    Altlas.Core.Configuration.AppConfig config;
+    try
+    {
+        config = ConfigLocator.Load(location);
+    }
+    catch (Exception ex) when (ex is System.IO.IOException or System.Text.Json.JsonException or InvalidOperationException)
+    {
+        renderer.Error($"Could not read '{location.Path}': {ex.Message}");
+        return 1;
+    }
+
+    if (config.Providers.Count == 0)
+    {
+        renderer.Error($"'{location.Path}' defines no providers.");
+        renderer.Info("Add a Providers section, or run 'altlas init' for a template.");
+        return 1;
+    }
+
+    // --- Credentials -------------------------------------------------------
+    var credentials = CredentialResolver.Resolve(config);
+    if (!options.Quiet)
+    {
+        foreach (var warning in credentials.Warnings)
+            renderer.Warn(warning);
+    }
+
+    // --- Model override ----------------------------------------------------
+    if (!string.IsNullOrWhiteSpace(options.Model))
+    {
+        if (config.ResolveModelWithProvider(options.Model) is null)
+        {
+            renderer.Error($"Model '{options.Model}' not found.");
+            renderer.Info("Available: " + string.Join(", ", config.GetAllModelRefs()));
+            return 1;
+        }
+
+        config.DefaultModel = options.Model;
+    }
+
+    // --- UI + runtime ------------------------------------------------------
+    var history = new HistoryStore();
+    using var editor = new LineEditor(capabilities, renderer.Theme, history: history);
+
+    AgentRuntime runtime;
+    try
+    {
+        runtime = new AgentRuntime(
+            config,
+            location,
+            credentials,
+            workingDirectory,
+            toolObserver: new RendererToolObserver(renderer));
+    }
+    catch (InvalidOperationException ex)
+    {
+        renderer.Error(ex.Message);
+        renderer.Info("Run /model inside Altlas to see what is configured.");
+        return 1;
+    }
+
+    if (options.NoThinking)
+    {
+        runtime.ShowReasoning = false;
+        runtime.Engine.ThinkingEffort = null;
+    }
+
+    // --- Session selection -------------------------------------------------
+    using var repl = new Repl(renderer, runtime, editor, history);
+
+    if (options.ResumeSession is { } sessionId)
+    {
+        if (!runtime.ResumeSession(sessionId))
+        {
+            renderer.Error($"Session '{sessionId}' not found.");
+            return 1;
+        }
+
+        if (!options.Quiet)
+            renderer.Success($"Resumed session {sessionId}: {runtime.Session.OriginalHistory.Count} message(s)");
+    }
+    else if (options.ContinueLatest)
+    {
+        var latest = runtime.Store.Latest();
+        if (latest is null)
+            renderer.Warn("No saved sessions found; starting fresh.");
+        else if (!runtime.ResumeSession(latest.Id))
+            renderer.Warn($"Could not load session '{latest.Id}'; starting fresh.");
+        else if (!options.Quiet)
+            renderer.Success($"Continuing session {latest.Id}: {runtime.Session.OriginalHistory.Count} message(s)");
+    }
+
+    if (!options.Quiet)
+        repl.ShowBanner();
+
+    // --- One-shot prompt ---------------------------------------------------
+    if (!string.IsNullOrWhiteSpace(options.Prompt))
+    {
+        var outcome = await RunOneShotAsync(renderer, runtime, options.Prompt);
+        await SaveSessionAsync(renderer, runtime, quiet: true);
+        return outcome;
+    }
+
+    if (!renderer.Interactive)
+    {
+        renderer.Warn("Standard input is not a terminal; reading commands from stdin.");
+        renderer.Info("Tools run without confirmation; /undo reverts file changes.");
+    }
+
+    var code = await repl.RunAsync();
+    await SaveSessionAsync(renderer, runtime, quiet: options.Quiet);
+
+    if (!options.Quiet)
+        renderer.WriteLine("Goodbye!");
+
+    return code;
+}
+
+static async Task<int> RunOneShotAsync(IRenderer renderer, AgentRuntime runtime, string prompt)
+{
+    runtime.Snapshots.BeginTurn();
+
+    try
+    {
+        var result = await runtime.Engine.RunTurnAsync(prompt);
+
+        renderer.ThinkingEnded();
+        renderer.AnswerEnded();
+        renderer.TurnEnded();
+
+        if (result.Cancelled)
+        {
+            renderer.Warn("Turn cancelled.");
+            return 130;
+        }
+
+        return string.IsNullOrEmpty(result.Text) && result.ToolCalls == 0 ? 1 : 0;
     }
     catch (Exception ex)
     {
-        EndThinkingBlock();
-        Console.WriteLine($"[ERROR] {ex.Message}");
-        Console.WriteLine();
+        renderer.Error($"{ex.GetType().Name}: {ex.Message}");
+        return 1;
     }
 }
 
-Console.WriteLine("Goodbye!");
-
-/// <summary>
-/// Prints a tool call/result line in a muted style.
-/// </summary>
-void ConsoleToolLine(string line)
+static async Task SaveSessionAsync(IRenderer renderer, AgentRuntime runtime, bool quiet)
 {
-    Console.WriteLine($"  {line}");
-}
+    if (runtime.Session.OriginalHistory.Count == 0)
+        return;
 
-/// <summary>
-/// Prints a chunk of reasoning/thinking text emitted by the model.
-/// </summary>
-void PrintThinkingChunk(string chunk)
-{
-    if (!_thinkingActive)
+    try
     {
-        _thinkingActive = true;
-        Console.WriteLine("  ── Thinking ──");
+        var id = runtime.SaveSession();
+        if (!quiet)
+            renderer.Info($"Session saved: {id}");
     }
-    // Use Write (not WriteLine) so chunks flow continuously.
-    // The chunk content itself may contain newlines which are preserved.
-    Console.Write($"\x1b[2m{chunk}\x1b[0m");
-}
-
-void EndThinkingBlock()
-{
-    if (_thinkingActive)
+    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
     {
-        _thinkingActive = false;
-        Console.WriteLine("  ── End Thinking ──");
+        renderer.Warn($"Could not save the session: {ex.Message}");
     }
 }
 
-void PrintHelp()
+static string ResolveWorkingDirectory(string? requested)
+{
+    if (string.IsNullOrWhiteSpace(requested))
+        return Environment.CurrentDirectory;
+
+    try
+    {
+        return System.IO.Path.GetFullPath(requested);
+    }
+    catch (Exception ex) when (ex is ArgumentException or PathTooLongException or NotSupportedException)
+    {
+        return Environment.CurrentDirectory;
+    }
+}
+
+static void PrintUsage()
 {
     Console.WriteLine("""
-        Commands:
-          help            Show this help
-          history         Show original conversation history
-          clear           Clear conversation history
-          agents          Reload instructions from AGENTS.md
-          model [ref]     Show or switch model (format: provider:model)
-                  Listing also shows where each provider's API key comes from
-          thinking [lvl]  Show or set thinking effort (off/minimal/low/medium/high/xhigh/max)
-          exit / quit     Exit Altlas
+        Altlas Agent 0.2.0 - a general purpose AI agent CLI
 
-        Tools available to the agent:
-          ReadFile        - Read file with line numbers (offset/limit)
-          WriteFile       - Write content to a file
-          EditFile        - Replace exact string in a file
-          FilePatch       - Replace line range with new content
-          ExecuteCommand  - Run shell commands
-          Grep            - Search file contents by regex pattern
-          Glob            - Find files by glob pattern (**, *, ?, {a,b})
+        Usage:
+          altlas [options] [prompt]
+          altlas init [--force]
+
+        Options:
+          -m, --model <ref>      Model to use (provider:model)
+          -c, --cwd <dir>        Working directory for file tools
+          -p, --prompt <text>    Run a single turn and exit
+              --resume <id>      Resume a saved session
+              --continue         Resume the most recent session
+              --quiet            Suppress the banner and credential warnings
+              --no-thinking      Disable reasoning output
+              --no-color         Disable ANSI colors
+              --config <path>    Use a specific configuration file
+          -h, --help             Show this help
+          -v, --version          Show the version
+
+        Examples:
+          altlas                                  interactive session
+          altlas -p "summarize README.md"         one-shot
+          altlas -m deepseek:deepseek-chat        pick a model
+          altlas --continue                       pick up where you left off
+          altlas init                             write ~/.altlas/config.json
+
+        In the REPL, type /help for commands. Anything that is not a command is sent
+        to the model.
         """);
-}
-
-void PrintHistory()
-{
-    Console.WriteLine("=== Original Conversation History ===");
-    var i = 0;
-    foreach (var msg in session.OriginalHistory)
-    {
-        Console.WriteLine($"[{i++}] {msg.Role}: {msg.Text[..Math.Min(msg.Text.Length, 200)]}");
-    }
-    Console.WriteLine("=== End of History ===");
-    Console.WriteLine();
 }

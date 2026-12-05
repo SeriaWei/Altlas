@@ -143,18 +143,21 @@ public sealed class GrepTool : IToolFormatter
     /// <inheritdoc/>
     public string FormatResult(object? result)
     {
-        // Compact display: file:line: content, one per line, truncated
+        // Single console line: first few matches inline, then an overflow count.
         var str = result?.ToString() ?? "";
         if (str.StartsWith("[ERROR]") || str.StartsWith("[No matches"))
             return str;
 
-        var lines = str.Split('\n');
-        var preview = lines.Take(10);
-        var sb = new StringBuilder();
-        foreach (var line in preview)
-            sb.AppendLine(line);
-        if (lines.Length > 10)
-            sb.AppendLine($"... (+{lines.Length - 10} more matches)");
-        return sb.ToString().TrimEnd();
+        var lines = str.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (lines.Length == 0)
+            return "(no matches)";
+
+        const int preview = 5;
+        var text = string.Join(" | ", lines.Take(preview));
+
+        if (lines.Length > preview)
+            text += $" (+{lines.Length - preview} more matches)";
+
+        return text.Length > 300 ? text[..299] + "…" : text;
     }
 }

@@ -204,18 +204,21 @@ public sealed class GlobTool : IToolFormatter
     /// <inheritdoc/>
     public string FormatResult(object? result)
     {
-        // Compact display: show first 20 results, then a summary count
+        // Single console line: a comma-separated preview plus an overflow count.
         var str = result?.ToString() ?? "";
         if (str.StartsWith("[ERROR]") || str.StartsWith("[No files"))
             return str;
 
-        var lines = str.Split('\n');
-        var preview = lines.Take(20);
-        var sb = new StringBuilder();
-        foreach (var line in preview)
-            sb.AppendLine(line);
-        if (lines.Length > 20)
-            sb.AppendLine($"... (+{lines.Length - 20} more files)");
-        return sb.ToString().TrimEnd();
+        var lines = str.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (lines.Length == 0)
+            return "(no files)";
+
+        const int preview = 10;
+        var text = string.Join(", ", lines.Take(preview));
+
+        if (lines.Length > preview)
+            text += $" (+{lines.Length - preview} more files)";
+
+        return text.Length > 240 ? text[..239] + "…" : text;
     }
 }

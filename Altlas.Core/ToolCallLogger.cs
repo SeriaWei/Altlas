@@ -1,40 +1,48 @@
 using System.Diagnostics;
 using System.Text;
-using System.Text.Json;
 using Microsoft.Extensions.AI;
 
 namespace Altlas.Core;
 
 /// <summary>
-/// Wraps an AIFunction and reports tool invocations and results via callbacks,
-/// producing short console-friendly summaries. If the underlying tool implements
-/// IToolFormatter, its FormatResult method is used instead of the generic truncation.
+/// Wraps an AIFunction and reports invocations and results.
+///
+/// Display goes through the <c>onCall</c>/<c>onResult</c> callbacks (kept for callers
+/// that only want console text); structured traffic goes through the optional
+/// <see cref="ToolGuard"/>, which also snapshots files before they change.
+/// If the underlying tool implements <see cref="IToolFormatter"/>, its formatter is used
+/// instead of the generic truncation.
 /// </summary>
 public sealed class ToolCallLogger : DelegatingAIFunction
 {
     private readonly Action<string>? _onCall;
     private readonly Action<string>? _onResult;
     private readonly IToolFormatter? _formatter;
+    private readonly ToolGuard? _guard;
 
     public ToolCallLogger(
         AIFunction innerFunction,
         Action<string>? onCall = null,
         Action<string>? onResult = null,
-        IToolFormatter? formatter = null)
+        IToolFormatter? formatter = null,
+        ToolGuard? guard = null)
         : base(innerFunction)
     {
         _onCall = onCall;
         _onResult = onResult;
         _formatter = formatter;
+        _guard = guard;
     }
 
     protected override async ValueTask<object?> InvokeCoreAsync(
         AIFunctionArguments arguments,
         CancellationToken ct)
     {
-        // --- Call summary ---
-        var argSummary = SummarizeArguments(arguments);
-        _onCall?.Invoke($"→ {Name}({argSummary})");
+        // --- Notify observers and snapshot files before mutating them ---
+        if (_guard is not null)
+            await _guard.BeforeInvokeAsync(Name, arguments, ct);
+        else
+            _onCall?.Invoke($"→ {Name}({Summarize(arguments)})");
 
         // --- Invoke ---
         var sw = Stopwatch.StartNew();
@@ -51,26 +59,44 @@ public sealed class ToolCallLogger : DelegatingAIFunction
             // corrected arguments.
             sw.Stop();
             var error = BuildInvocationError(ex);
-            _onResult?.Invoke($"← {Name}: 异常 {ex.GetType().Name}: {ex.Message} ({sw.ElapsedMilliseconds}ms)");
-            _onResult?.Invoke($"← {Name}: {error.Replace("\r", "").Replace("\n", " ⏎ ")} ({sw.ElapsedMilliseconds}ms)");
+            Report(Name, error, sw.Elapsed, ToolOutcome.Error);
             return error;
+        }
+        catch (OperationCanceledException)
+        {
+            sw.Stop();
+            Report(Name, "cancelled", sw.Elapsed, ToolOutcome.Error);
+            throw;
         }
         catch (Exception ex)
         {
             sw.Stop();
-            _onResult?.Invoke($"← {Name}: 异常 {ex.GetType().Name}: {ex.Message} ({sw.ElapsedMilliseconds}ms)");
+            Report(Name, $"{ex.GetType().Name}: {ex.Message}", sw.Elapsed, ToolOutcome.Error);
             throw;
         }
+
         sw.Stop();
 
-        // --- Result summary ---
-        var display = _formatter?.FormatResult(result) ?? SummarizeResult(result);
-        if (!string.IsNullOrEmpty(display))
-        {
-            _onResult?.Invoke($"← {Name}: {display} ({sw.ElapsedMilliseconds}ms)");
-        }
+        // --- Result ---
+        var outcome = IsErrorResult(result) ? ToolOutcome.Error : ToolOutcome.Success;
+        var display = _formatter?.FormatResult(result) ?? Summarize(result);
+        Report(Name, display, sw.Elapsed, outcome);
 
         return result;
+    }
+
+    private void Report(string toolName, string display, TimeSpan elapsed, ToolOutcome outcome)
+    {
+        if (_guard is not null)
+        {
+            _guard.AfterInvoke(toolName, display, display, elapsed, outcome);
+            return;
+        }
+
+        if (string.IsNullOrEmpty(display))
+            return;
+
+        _onResult?.Invoke($"← {toolName}: {display} ({FormatElapsed(elapsed)})");
     }
 
     /// <summary>
@@ -96,17 +122,17 @@ public sealed class ToolCallLogger : DelegatingAIFunction
     {
         try
         {
-            if (JsonSchema.ValueKind == JsonValueKind.Object &&
+            if (JsonSchema.ValueKind == System.Text.Json.JsonValueKind.Object &&
                 JsonSchema.TryGetProperty("required", out var required) &&
-                required.ValueKind == JsonValueKind.Array)
+                required.ValueKind == System.Text.Json.JsonValueKind.Array)
             {
                 return required.EnumerateArray()
-                    .Where(e => e.ValueKind == JsonValueKind.String)
+                    .Where(e => e.ValueKind == System.Text.Json.JsonValueKind.String)
                     .Select(e => e.GetString()!)
                     .ToList();
             }
         }
-        catch (JsonException)
+        catch (System.Text.Json.JsonException)
         {
             // Schema is optional metadata; fall through gracefully.
         }
@@ -114,53 +140,33 @@ public sealed class ToolCallLogger : DelegatingAIFunction
         return Array.Empty<string>();
     }
 
-    /// <summary>
-    /// Compresses function arguments into a single-line summary.
-    /// </summary>
-    private static string SummarizeArguments(AIFunctionArguments? arguments)
+    /// <summary>True when the tool signalled a failure through its result text.</summary>
+    private static bool IsErrorResult(object? result)
     {
-        if (arguments is null || arguments.Count == 0)
-            return "";
+        var text = result switch
+        {
+            string s => s,
+            System.Text.Json.JsonElement e when e.ValueKind == System.Text.Json.JsonValueKind.String => e.GetString(),
+            _ => null,
+        };
 
-        try
-        {
-            var json = JsonSerializer.Serialize(arguments);
-            var flat = json.Replace("\\n", " ").Replace("\\r", "");
-            return flat.Length > 120 ? flat[..120] + "…" : flat;
-        }
-        catch
-        {
-            return arguments.Keys.Any() ? string.Join(",", arguments.Keys) : "";
-        }
+        return text is not null && text.StartsWith("[ERROR]", StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// Generic result summary — used when the tool doesn't implement IToolFormatter.
-    /// </summary>
-    internal static string SummarizeResult(object? result)
-    {
-        if (result is null)
-            return "(null)";
+    private static string Summarize(AIFunctionArguments? arguments) =>
+        ToolGuard.SummarizeArguments(ToolGuard.ToDictionary(arguments));
 
-        if (result is System.Text.Json.JsonElement je)
-        {
-            if (je.ValueKind == System.Text.Json.JsonValueKind.String)
-                return SummarizeString(je.GetString() ?? "");
-            return $"(JsonElement:{je.ValueKind})";
-        }
+    private static string Summarize(object? result) => ToolGuard.SummarizeResult(result);
 
-        if (result is not string str)
-            return $"({result.GetType().Name})";
+    /// <summary>Generic result summary, exposed for tests.</summary>
+    internal static string SummarizeResult(object? result) => ToolGuard.SummarizeResult(result);
 
-        return SummarizeString(str);
-    }
+    /// <summary>Generic argument summary, exposed for tests.</summary>
+    internal static string SummarizeArguments(AIFunctionArguments? arguments) =>
+        ToolGuard.SummarizeArguments(ToolGuard.ToDictionary(arguments));
 
-    private static string SummarizeString(string str)
-    {
-        if (str is null) return "";
-        var singleLine = str.Replace("\r", "").Replace("\n", " ⏎ ");
-        var lines = str.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length;
-        var preview = singleLine.Length > 150 ? singleLine[..150] + "…" : singleLine;
-        return lines > 1 ? $"{preview}  (共{lines}行)" : preview;
-    }
+    internal static string FormatElapsed(TimeSpan elapsed) =>
+        elapsed.TotalMilliseconds < 1000
+            ? $"{elapsed.TotalMilliseconds:0}ms"
+            : $"{elapsed.TotalSeconds:0.#}s";
 }

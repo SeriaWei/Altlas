@@ -43,7 +43,7 @@ public class ToolCallLoggerTests
         });
 
         Assert.Single(results);
-        Assert.Contains("异常", results[0]);
+        Assert.Contains("InvalidOperationException", results[0]);
         Assert.Contains("boom", results[0]);
     }
 
@@ -116,7 +116,7 @@ public class ToolCallLoggerTests
         var longText = string.Join('\n', Enumerable.Range(0, 50).Select(i => $"line {i}"));
         var summary = ToolCallLogger.SummarizeResult(longText);
 
-        Assert.Contains("共50行", summary);
+        Assert.Contains("(50 lines)", summary);
         Assert.Contains("…", summary);
     }
 
@@ -124,13 +124,13 @@ public class ToolCallLoggerTests
     public void SummarizeResult_Multiline_ShowsLineCount()
     {
         var summary = ToolCallLogger.SummarizeResult("a\nb\nc");
-        Assert.Contains("共3行", summary);
+        Assert.Contains("(3 lines)", summary);
     }
 
     [Fact]
     public void SummarizeResult_SingleLine_NoLineCount()
     {
         var summary = ToolCallLogger.SummarizeResult("hello world");
-        Assert.DoesNotContain("共", summary);
+        Assert.DoesNotContain("lines", summary);
     }
 }

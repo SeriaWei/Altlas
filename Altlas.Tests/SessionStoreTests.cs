@@ -1,0 +1,225 @@
+using Altlas.Core;
+using Microsoft.Extensions.AI;
+using Xunit;
+
+namespace Altlas.Tests;
+
+public class SessionStoreTests : IDisposable
+{
+    private readonly TempDirectory _directory;
+
+    public SessionStoreTests()
+    {
+        _directory = TempDirectory.Create();
+    }
+
+    [Fact]
+    public void Save_Then_Load_RestoresMessages()
+    {
+        var store = new SessionStore(_directory.Path);
+        var session = new SessionManager();
+        session.AddUserMessage("hello");
+        session.AddAssistantMessage("hi there");
+
+        var id = store.Save(session);
+
+        Assert.False(string.IsNullOrEmpty(id));
+
+        var loaded = store.Load(id);
+        Assert.NotNull(loaded);
+        Assert.Equal(2, loaded!.OriginalHistory.Count);
+        Assert.Equal("hello", loaded.OriginalHistory[0].Text);
+        Assert.Equal(ChatRole.User, loaded.OriginalHistory[0].Role);
+        Assert.Equal("hi there", loaded.OriginalHistory[1].Text);
+    }
+
+    [Fact]
+    public void Save_WithExplicitId_Overwrites()
+    {
+        var store = new SessionStore(_directory.Path);
+        var session = new SessionManager();
+        session.AddUserMessage("first");
+
+        store.Save(session, "fixed-id");
+        session.AddUserMessage("second");
+        store.Save(session, "fixed-id");
+
+        Assert.Single(store.List());
+
+        var loaded = store.Load("fixed-id");
+        Assert.Equal(2, loaded!.OriginalHistory.Count);
+    }
+
+    [Fact]
+    public void List_ReturnsNewestFirst_WithTitles()
+    {
+        var store = new SessionStore(_directory.Path);
+
+        var first = new SessionManager();
+        first.AddUserMessage("investigate the failing test");
+        first.AddAssistantMessage("ok");
+        store.Save(first, "20250101-000000-aaaa");
+
+        var second = new SessionManager();
+        second.AddUserMessage("refactor the parser");
+        store.Save(second, "20250102-000000-bbbb");
+
+        var sessions = store.List();
+
+        Assert.Equal(2, sessions.Count);
+        Assert.Equal("20250102-000000-bbbb", sessions[0].Id);
+        Assert.Contains("investigate", sessions[1].Title);
+        Assert.True(sessions[0].MessageCount >= 1);
+    }
+
+    [Fact]
+    public void Latest_ReturnsNull_WhenNothingSaved()
+    {
+        var store = new SessionStore(_directory.Path);
+
+        Assert.Null(store.Latest());
+        Assert.Empty(store.List());
+    }
+
+    [Fact]
+    public void Load_UnknownId_ReturnsNull()
+    {
+        var store = new SessionStore(_directory.Path);
+
+        Assert.Null(store.Load("does-not-exist"));
+    }
+
+    [Fact]
+    public void Delete_RemovesTheSession()
+    {
+        var store = new SessionStore(_directory.Path);
+        var session = new SessionManager();
+        session.AddUserMessage("x");
+        store.Save(session, "to-delete");
+
+        Assert.True(store.Delete("to-delete"));
+        Assert.Empty(store.List());
+        Assert.False(store.Delete("to-delete"));
+    }
+
+    [Fact]
+    public void CorruptedFile_IsIgnoredNotThrown()
+    {
+        var store = new SessionStore(_directory.Path);
+        var path = System.IO.Path.Combine(_directory.Path, "broken.jsonl");
+        System.IO.Directory.CreateDirectory(_directory.Path);
+        File.WriteAllText(path, "this is not json\n{{{");
+
+        Assert.Null(store.Load("broken"));
+    }
+
+    public void Dispose() => _directory.Dispose();
+}
+
+public class FileSnapshotTests
+{
+    [Fact]
+    public void Capture_Then_Undo_RestoresPreviousContent()
+    {
+        using var directory = TempDirectory.Create();
+        var path = System.IO.Path.Combine(directory.Path, "a.txt");
+        File.WriteAllText(path, "before");
+
+        var store = new FileSnapshotStore();
+        store.BeginTurn();
+        store.Capture(path);
+        File.WriteAllText(path, "after");
+
+        Assert.True(store.CanUndo);
+        Assert.Equal(new[] { path }, store.UndoLastTurn());
+        Assert.Equal("before", File.ReadAllText(path));
+        Assert.False(store.CanUndo);
+    }
+
+    [Fact]
+    public void Capture_MissingFile_UndoDeletesIt()
+    {
+        using var directory = TempDirectory.Create();
+        var path = System.IO.Path.Combine(directory.Path, "new.txt");
+
+        var store = new FileSnapshotStore();
+        store.BeginTurn();
+        store.Capture(path);
+        File.WriteAllText(path, "created by the agent");
+
+        store.UndoLastTurn();
+
+        Assert.False(File.Exists(path));
+    }
+
+    [Fact]
+    public void Capture_IsIdempotentPerTurn()
+    {
+        using var directory = TempDirectory.Create();
+        var path = System.IO.Path.Combine(directory.Path, "a.txt");
+        File.WriteAllText(path, "v1");
+
+        var store = new FileSnapshotStore();
+        store.BeginTurn();
+        store.Capture(path);
+        store.Capture(path);
+
+        Assert.Single(store.UndoableFiles);
+    }
+
+    [Fact]
+    public void Undo_WalksBackThroughTurns()
+    {
+        using var directory = TempDirectory.Create();
+        var path = System.IO.Path.Combine(directory.Path, "a.txt");
+        File.WriteAllText(path, "v1");
+
+        var store = new FileSnapshotStore();
+
+        store.BeginTurn();
+        store.Capture(path);
+        File.WriteAllText(path, "v2");
+
+        store.BeginTurn();
+        store.Capture(path);
+        File.WriteAllText(path, "v3");
+
+        store.UndoLastTurn();
+        Assert.Equal("v2", File.ReadAllText(path));
+
+        store.UndoLastTurn();
+        Assert.Equal("v1", File.ReadAllText(path));
+
+        Assert.False(store.CanUndo);
+        Assert.Empty(store.UndoLastTurn());
+    }
+
+    [Fact]
+    public void Capture_SkipsOversizedFiles()
+    {
+        using var directory = TempDirectory.Create();
+        var path = System.IO.Path.Combine(directory.Path, "big.bin");
+        File.WriteAllBytes(path, new byte[5 * 1024 * 1024]);
+
+        var store = new FileSnapshotStore();
+        store.BeginTurn();
+        store.Capture(path);
+
+        Assert.Empty(store.UndoableFiles);
+    }
+
+    [Fact]
+    public void Clear_DropsEverything()
+    {
+        using var directory = TempDirectory.Create();
+        var path = System.IO.Path.Combine(directory.Path, "a.txt");
+        File.WriteAllText(path, "x");
+
+        var store = new FileSnapshotStore();
+        store.BeginTurn();
+        store.Capture(path);
+        store.Clear();
+
+        Assert.False(store.CanUndo);
+    }
+}

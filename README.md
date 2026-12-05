@@ -5,14 +5,19 @@ A general-purpose AI Agent CLI built on .NET 10, C#, and Microsoft Agent Framewo
 ## Features
 
 - **File I/O** — Read, write, precise-edit (exact string / line range) files with automatic directory creation
-- **Command Execution** — Run shell commands (PowerShell on Windows, bash on Unix)
+- **Command Execution** — Run shell commands (PowerShell on Windows, bash on Unix), with timeout and cancellation that never orphan a process
 - **Code Search** — Grep-like regex search and glob-based file discovery across file trees
 - **Multi-Model** — Configure multiple models in `appsettings.json`, switch at runtime
 - **Secret Safety** — `${VAR}` environment expansion plus a user-level `~/.altlas/auth.json`, so keys never need to be committed
 - **OpenAI-Compatible** — Works with any OpenAI-compatible API (OpenAI, DeepSeek, local models, etc.)
 - **Custom Headers** — Inject arbitrary HTTP headers per model (for proxies, auth, etc.)
-- **Streaming Thinking** — Reasoning output is streamed to the console in real time
-- **Session Compression** — Dual-history system: original history for display, compressed summary for LLM context
+- **Streaming Answer + Thinking** — Both reasoning and the final answer stream to the console as they arrive
+- **Formatted Console UI** — Spectre.Console panels and tables, incremental Markdown rendering, colored tool lines, idle spinner
+- **No Confirmation Prompts** — Tools run straight away; `/undo` makes a turn reversible
+- **Undo** — `/undo` restores the files a turn touched
+- **Session Persistence** — Sessions are saved to `~/.altlas/sessions`; resume with `/resume` or `--continue`
+- **Rich REPL** — Command history, Tab completion, Ctrl+C to interrupt a turn, status line, `/help`
+- **Session Compression** — Dual-history system: original history for display, compressed summary for LLM context; `/context` shows usage
 - **AGENTS.md** — Project-level instructions loaded automatically and injected as the agent's system prompt
 - **Environment Awareness** — Auto-detects OS and shell (PowerShell vs bash), appended to the system prompt so the LLM never uses wrong-shell syntax
 - **Extensible** — Tool registry pattern makes it easy to add new tools
@@ -25,11 +30,26 @@ dotnet build
 
 # Run
 dotnet run --project Altlas.Cli
+
+# One-shot (no REPL)
+dotnet run --project Altlas.Cli -- -p "summarize README.md"
+
+# Create a user-level configuration (~/.altlas/config.json)
+dotnet run --project Altlas.Cli -- init
 ```
+
+Run `altlas --help` for the full option list.
 
 ## Configuration
 
-Edit `Altlas.Cli/appsettings.json`:
+The configuration file is located in this order (first match wins):
+
+1. `--config <path>`
+2. `./appsettings.json` or `./altlas.json` in the current directory (`-c` changes it)
+3. `~/.altlas/config.json` (user level, created by `altlas init`)
+4. the `appsettings.json` shipped next to the executable
+
+Edit the file that is actually loaded — `/config` inside Altlas prints its path.
 
 ```json
 {
@@ -193,10 +213,10 @@ Models under the same provider only need their `Id` — no duplication.
 ### Runtime switching
 
 ```
-> model deepseek:deepseek-chat     # switch model
+> /model deepseek:deepseek-chat     # switch model
 [Switched to model: deepseek-chat]
 
-> model                            # list all available
+> /model                            # list all available
 [Available models: openai:gpt-4o, openai:gpt-4o-mini, deepseek:deepseek-chat]
 ```
 
@@ -250,15 +270,113 @@ Example `AGENTS.md`:
 
 ## CLI Commands
 
-| Command | Description |
-|---------|-------------|
-| `help` | Show available commands |
-| `history` | Show original conversation history |
-| `clear` | Clear conversation history |
-| `agents` | Reload instructions from AGENTS.md |
-| `model [ref]` | Show or switch model (`provider:model`). Listing also shows each provider's key source |
-| `thinking [lvl]` | Show or set thinking effort (off/minimal/low/medium/high/xhigh/max) |
-| `exit` / `quit` | Exit Altlas |
+Every command works with or without a leading slash (`/model` and `model` are the same).
+
+| Command | Aliases | Description |
+|---------|---------|-------------|
+| `/help` | `?`, `commands` | Show commands and keyboard shortcuts |
+| `/history` | `hist` | Show the conversation history as a table |
+| `/clear` | `reset`, `new` | Clear the conversation |
+| `/model [ref]` | `m` | List models (with each provider's key source) or switch (`provider:model`) |
+| `/thinking [lvl]` | `think`, `t` | Show or set reasoning effort (`off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`) |
+| `/agents` | `instructions` | Reload AGENTS.md without restarting |
+| `/context` | `ctx` | Token usage, budget, compression state |
+| `/compact` | `compress` | Compress the conversation now |
+| `/tools` | `tool` | List the tools available to the agent |
+| `/undo` | `revert` | Restore the files changed in the last turn |
+| `/save [id]` | `persist` | Save the session |
+| `/resume [id]` | `load`, `open` | List saved sessions or resume one |
+| `/sessions` | `ls` | List saved sessions |
+| `/config` | `settings` | Show config path, working directory, key sources |
+| `/exit` | `quit`, `q`, `bye` | Exit |
+
+Anything that is not a command is sent to the model. A trailing `\` continues the line,
+so multi-line prompts stay on one visual row.
+
+### Keyboard
+
+| Key | Action |
+|-----|--------|
+| `Enter` | Submit |
+| `↑` / `↓` | Recall history (`~/.altlas/history`) |
+| `Tab` | Complete commands, model references, session ids |
+| `Ctrl+C` | Interrupt the running turn (press twice to leave) |
+| `Ctrl+D` | End of input |
+| `Ctrl+L` | Clear the screen |
+| `Ctrl+U` / `Ctrl+K` / `Ctrl+W` | Delete to start / to end / previous word |
+| `←` / `→` / `Home` / `End` | Move the cursor |
+
+### Command line options
+
+```
+altlas [options] [prompt]
+altlas init [--force] [path]
+
+  -m, --model <ref>      Model to use (provider:model)
+  -c, --cwd <dir>        Working directory for file tools
+  -p, --prompt <text>    Run a single turn and exit
+      --resume <id>      Resume a saved session
+      --continue         Resume the most recent session
+      --quiet            Suppress the banner and credential warnings
+      --no-thinking      Disable reasoning output
+      --no-color         Disable ANSI colors
+      --config <path>    Use a specific configuration file
+  -h, --help             Show help
+  -v, --version          Show the version
+```
+
+Exit codes: `0` success, `1` error, `2` bad usage, `130` cancelled.
+
+Colours and glyphs are auto-detected: redirected output, `NO_COLOR`, `TERM=dumb` and CI
+produce clean plain text. `FORCE_COLOR` re-enables colour when piping.
+
+### Environment variables
+
+| Variable | Effect |
+|---|---|
+| `NO_COLOR` / `ALTLAS_NO_COLOR` | Disable ANSI colours |
+| `FORCE_COLOR` | Force colours even when output is redirected |
+| `ALTLAS_NO_UNICODE` | Use ASCII glyphs (`>` instead of `❯`, `*` instead of `•`) — use this if your font renders the arrows badly |
+| `ALTLAS_HOME` | Relocate `~/.altlas` (auth, config, history, sessions) |
+| `TERM=dumb` | Treat the console as non-decorating |
+
+## No Confirmation Prompts
+
+Tools run immediately — file writes, edits and shell commands are never gated behind a
+prompt, in interactive or piped runs alike.
+
+What keeps a run safe instead:
+
+- Every file a mutating tool touches is snapshotted **before** it changes.
+- `/undo` restores the files from the last turn (up to 10 turns, 4 MB per turn).
+- `ExecuteCommand` kills its whole process tree on timeout or Ctrl+C.
+- Tool lines show exactly what ran and what came back, so you can audit after the fact.
+
+```
+→ ExecuteCommand command=dotnet test
+✓ ExecuteCommand: [ExitCode: 0] 42 passed  (11.3s)
+→ WriteFile content=<1.2 KB>, path=src/a.cs
+✓ WriteFile
+```
+
+> Because nothing asks, a piped run (`altlas -p "..."`) can modify your workspace.
+> Point `-c` at a scratch directory when running unattended.
+
+## Sessions
+
+Sessions are stored as JSONL under `~/.altlas/sessions/` (override with `ALTLAS_HOME`).
+They are saved automatically on exit and can be saved explicitly with `/save`.
+
+```
+> /sessions
+╭────────────────────┬─────────────────┬──────────┬──────────────────────╮
+│ Id                 │ Updated         │ Messages │ First prompt         │
+├────────────────────┼─────────────────┼──────────┼──────────────────────┤
+│ 20261205-1438-4cd5 │ 2026-12-05 14:38│ 2        │ Reply with exactly…  │
+╰────────────────────┴─────────────────┴──────────┴──────────────────────╯
+```
+
+Resume with `/resume <id>` inside Altlas, `--resume <id>`, or `--continue` for the newest.
 
 ## Agent Tools
 
@@ -268,7 +386,7 @@ Example `AGENTS.md`:
 | `WriteFile` | Write content to a file (creates parent directories if needed) |
 | `EditFile` | Replace an exact string in a file (`path`, `oldString`, `newString`, optional `replaceAll`) |
 | `FilePatch` | Replace a 1-based inclusive line range (`path`, `startLine`, `endLine`, `newContent`) |
-| `ExecuteCommand` | Run shell commands, returns stdout/stderr |
+| `ExecuteCommand` | Run shell commands; `timeoutSeconds` (default 60) |
 | `Grep` | Search file contents by regex; supports `include` glob, `-i`, `-C`, `-l` |
 | `Glob` | Find files by glob pattern (`**`, `*`, `?`, `{a,b}`) |
 
@@ -277,8 +395,14 @@ Example `AGENTS.md`:
 ```
 Altlas/
 ├── Altlas.Core/          # Agent engine, session management, config
-│   ├── AgentEngine.cs         # Core agent loop (streaming, thinking effort, tool wiring)
-│   ├── SessionManager.cs      # Dual-history compression
+│   ├── AgentEngine.cs         # Agent loop: streaming answer + thinking, cancellation, TurnResult
+│   ├── SessionManager.cs      # Dual-history compression, token estimate, tool-call history
+│   ├── SessionStore.cs        # ~/.altlas/sessions persistence (JSONL)
+│   ├── FileSnapshotStore.cs   # Pre-change snapshots backing /undo
+│   ├── ToolGuard.cs           # Snapshots + observer notification per tool call
+│   ├── ToolPolicy.cs          # Which tools mutate files, path extraction
+│   ├── ToolArguments.cs       # Reads AIFunctionArguments (values arrive as JsonElement)
+│   ├── ToolCallLogger.cs      # Wraps tools, reports calls/results
 │   ├── ChatClientFactory.cs   # OpenAI-compatible client factory
 │   ├── Configuration/
 │   │   ├── ModelConfig.cs        # Provider/model config models
@@ -288,36 +412,52 @@ Altlas/
 │   ├── AgentsMdLoader.cs      # AGENTS.md discovery & loading
 │   ├── EnvironmentInfoBuilder.cs # OS/shell detection for the system prompt
 │   ├── ThinkingRevealChatClient.cs # Streams reasoning content to the UI
-│   ├── ToolCallLogger.cs      # Wraps tools, reports calls/results
-│   ├── ToolResultFormatter.cs # IToolFormatter + ToolRegistration record
+│   └── ToolResultFormatter.cs # IToolFormatter + ToolRegistration record
 ├── Altlas.Tools/         # Built-in tools
 │   ├── ReadFileTool.cs
 │   ├── WriteFileTool.cs
 │   ├── EditFileTool.cs
 │   ├── FilePatchTool.cs
-│   ├── ExecuteCommandTool.cs
+│   ├── ExecuteCommandTool.cs  # EncodedCommand on Windows; kills the tree on timeout
 │   ├── GrepTool.cs
 │   ├── GlobTool.cs
 │   └── ToolRegistry.cs
+├── Altlas.Ui/            # Presentation layer (Spectre.Console)
+│   ├── ConsoleCapabilities.cs # ANSI / Unicode / interactivity detection, UTF-8 + VT setup
+│   ├── IRenderer.cs           # UI contract used by the REPL
+│   ├── SpectreRenderer.cs     # Panels, tables, rules, spinner, streaming output
+│   ├── MarkdownStreamRenderer.cs # Incremental Markdown → styled lines
+│   ├── LineEditor.cs          # History, Tab completion, editing keys
+│   ├── HistoryStore.cs        # ~/.altlas/history
+│   └── Theme.cs               # Glyphs (ASCII fallback) and ANSI helpers
 ├── Altlas.Cli/           # CLI entry point
-│   ├── Program.cs
+│   ├── Program.cs             # Argument parsing, startup, one-shot mode, `init`
+│   ├── CliOptions.cs          # Option parsing
+│   ├── ConfigLocator.cs       # Config resolution order + template
+│   ├── AgentRuntime.cs        # Model/session/engine state, rebuilt on switch
+│   ├── Repl.cs                # Loop, commands, status line, Ctrl+C
+│   ├── CommandRegistry.cs     # Commands, aliases, typo suggestions
+│   └── ToolPresentation.cs    # Renderer bridge for tool traffic
 │   └── appsettings.json
-└── Altlas.Tests/         # Unit tests (155 tests)
+└── Altlas.Tests/         # Unit tests (263 tests)
     ├── AgentEngineTests.cs
+    ├── AgentStreamingTests.cs
     ├── AgentsMdLoaderTests.cs
+    ├── CliTests.cs
     ├── CredentialTests.cs
     ├── EnvironmentInfoBuilderTests.cs
+    ├── LineEditorTests.cs
+    ├── MarkdownStreamRendererTests.cs
     ├── ModelConfigTests.cs
+    ├── RendererTests.cs
     ├── SessionManagerTests.cs
+    ├── SessionStoreTests.cs
+    ├── ToolArgumentsTests.cs
     ├── ToolCallLoggerTests.cs
     ├── ToolFormatterTests.cs
+    ├── ToolGuardTests.cs
     └── ToolTests.cs
 ```
-
-## Adding Custom Tools
-
-1. Create a tool class in `Altlas.Tools`:
-
 ```csharp
 namespace Altlas.Tools;
 
@@ -345,3 +485,8 @@ var myTool = AIFunctionFactory.Create(
 ```bash
 dotnet test
 ```
+
+263 tests cover the engine, tools, configuration, session persistence, the renderer,
+Markdown streaming, the line editor, snapshots and CLI parsing.
+
+See `docs/ux-research-and-plan.md` for the UX audit that motivated these changes.

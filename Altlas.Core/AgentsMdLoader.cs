@@ -64,6 +64,40 @@ public static class AgentsMdLoader
     }
 
     /// <summary>
+    /// Loads AGENTS.md instructions and also reports what was found, for status display.
+    /// </summary>
+    public static AgentsMdReport LoadReport(string workingDirectory)
+    {
+        var instructions = LoadInstructions(workingDirectory);
+
+        if (string.IsNullOrEmpty(instructions))
+            return new AgentsMdReport(false, 0, 0, Array.Empty<string>());
+
+        var paths = new List<string>();
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(workingDirectory))
+            {
+                var dir = new DirectoryInfo(Path.GetFullPath(workingDirectory));
+                while (dir is not null)
+                {
+                    var candidate = Path.Combine(dir.FullName, "AGENTS.md");
+                    if (File.Exists(candidate))
+                        paths.Add(candidate);
+                    dir = dir.Parent;
+                }
+            }
+        }
+        catch (Exception ex) when (
+            ex is IOException or UnauthorizedAccessException or
+                  ArgumentException or PathTooLongException or NotSupportedException)
+        {
+        }
+
+        return new AgentsMdReport(true, paths.Count, instructions.Length, paths);
+    }
+
+    /// <summary>
     /// Reads a file, truncating it if it exceeds <paramref name="maxBytes"/>.
     /// Returns null if the file is missing or unreadable.
     /// </summary>
@@ -93,3 +127,14 @@ public static class AgentsMdLoader
         }
     }
 }
+
+/// <summary>What <see cref="AgentsMdLoader.LoadReport"/> found.</summary>
+/// <param name="Found">True when at least one AGENTS.md contributed instructions.</param>
+/// <param name="FileCount">Number of files loaded.</param>
+/// <param name="Characters">Total characters of instructions.</param>
+/// <param name="Paths">Absolute paths, outermost first.</param>
+public sealed record AgentsMdReport(
+    bool Found,
+    int FileCount,
+    int Characters,
+    IReadOnlyList<string> Paths);

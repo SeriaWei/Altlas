@@ -1,9 +1,25 @@
+using System.Diagnostics;
 using System.Text;
 using Microsoft.Extensions.AI;
 using Microsoft.Agents.AI;
 using Altlas.Core.Configuration;
 
 namespace Altlas.Core;
+
+/// <summary>
+/// The outcome of one agent turn.
+/// </summary>
+/// <param name="Text">Final assistant text (may be empty when the turn ended on a tool call).</param>
+/// <param name="ToolCalls">Number of tool invocations performed.</param>
+/// <param name="Elapsed">Wall-clock duration of the turn.</param>
+/// <param name="EstimatedTokens">Estimated tokens now held in the session.</param>
+/// <param name="Cancelled">True when the turn was interrupted.</param>
+public sealed record TurnResult(
+    string Text,
+    int ToolCalls,
+    TimeSpan Elapsed,
+    int EstimatedTokens,
+    bool Cancelled);
 
 /// <summary>
 /// Core agent engine that orchestrates the LLM conversation loop,
@@ -14,6 +30,11 @@ public class AgentEngine
     private readonly IChatClient _chatClient;
     private readonly SessionManager _session;
     private readonly ChatClientAgent _agent;
+    private readonly ToolRecorder _recorder;
+    private readonly ToolGuard? _guard;
+    private readonly Action<string>? _onText;
+    private readonly Action<CompressionReport>? _onCompression;
+    private int _turnIndex;
 
     public SessionManager Session => _session;
 
@@ -45,11 +66,23 @@ public class AgentEngine
         Action<string>? onToolCall = null,
         Action<string>? onToolResult = null,
         Action<string>? onThinking = null,
-        string instructions = "")
+        string instructions = "",
+        Action<string>? onText = null,
+        ToolGuard? guard = null,
+        Action<CompressionReport>? onCompression = null,
+        ToolRecorder? recorder = null)
     {
         _chatClient = onThinking is null ? chatClient
             : new ThinkingRevealChatClient(chatClient, onThinking);
         _session = session;
+        _onText = onText;
+        _onCompression = onCompression;
+
+        // Tool traffic is always recorded, even when no guard was supplied, so later
+        // turns can see what the tools actually returned.
+        _guard = guard ?? new ToolGuard();
+        _recorder = recorder ?? new ToolRecorder();
+        _guard.AddObserver(_recorder);
 
         // Wrap tools with the call logger, passing each tool's formatter
         var wrappedTools = tools
@@ -57,7 +90,8 @@ public class AgentEngine
                 (AIFunction)r.Tool,
                 onToolCall,
                 onToolResult,
-                r.Formatter))
+                r.Formatter,
+                _guard))
             .ToList();
 
         // Keep any non-AIFunction tools unwrapped
@@ -79,16 +113,30 @@ public class AgentEngine
     /// Sends a user message and runs the agent loop.
     /// Returns the final assistant response text.
     /// </summary>
-    public async Task<string> RunAsync(
-        string userMessage,
-        CancellationToken ct = default)
+    public async Task<string> RunAsync(string userMessage, CancellationToken ct = default)
     {
+        var result = await RunTurnAsync(userMessage, ct);
+        return result.Text;
+    }
+
+    /// <summary>
+    /// Sends a user message, streams the answer through <c>onText</c>, and returns a
+    /// structured result. Tool calls and results are recorded into the session so later
+    /// turns see what actually happened.
+    /// </summary>
+    public async Task<TurnResult> RunTurnAsync(string userMessage, CancellationToken ct = default)
+    {
+        var sw = Stopwatch.StartNew();
+        _recorder.BeginTurn();
+        _turnIndex++;
+
         _session.AddUserMessage(userMessage);
 
         // Check if compression is needed before sending
         if (_session.ShouldCompress())
         {
-            await _session.CompressAsync(_chatClient, ct);
+            var report = await _session.CompressAsync(_chatClient, ct);
+            _onCompression?.Invoke(report);
         }
 
         // Get messages for LLM
@@ -111,47 +159,72 @@ public class AgentEngine
             runOptions.ChatOptions.MaxOutputTokens = MaxTokens.Value;
         }
 
-        // Run the agent (streaming for real-time thinking output)
-        var session = await _agent.CreateSessionAsync("", ct);
+        // Run the agent (streaming for real-time thinking and answer output)
+        var agentSession = await _agent.CreateSessionAsync(string.Empty, ct);
         var responseUpdates = _agent.RunStreamingAsync(
             messages,
-            session,
+            agentSession,
             runOptions,
             ct);
 
         var responseText = new StringBuilder();
         var toolCalls = new List<FunctionCallContent>();
+        var cancelled = false;
 
-        await foreach (var update in responseUpdates)
+        try
         {
-            // Collect text content
-            if (!string.IsNullOrEmpty(update.Text))
-                responseText.Append(update.Text);
-
-            // Collect tool calls
-            if (update.Contents is not null)
+            await foreach (var update in responseUpdates)
             {
-                foreach (var content in update.Contents)
+                // Stream text as it arrives so the user sees progress immediately.
+                if (!string.IsNullOrEmpty(update.Text))
                 {
-                    if (content is FunctionCallContent fnCall)
-                        toolCalls.Add(fnCall);
+                    responseText.Append(update.Text);
+                    _onText?.Invoke(update.Text);
+                }
+
+                // Collect tool calls
+                if (update.Contents is not null)
+                {
+                    foreach (var content in update.Contents)
+                    {
+                        if (content is FunctionCallContent fnCall)
+                            toolCalls.Add(fnCall);
+                    }
                 }
             }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            cancelled = true;
         }
 
         var finalText = responseText.ToString();
 
-        // Add assistant response to both histories
+        // Record the turn: assistant text, then tool calls, then their results.
         _session.AddAssistantMessage(finalText);
 
-        // Collect tool call results
-        foreach (var fnCall in toolCalls)
+        if (toolCalls.Count > 0)
         {
-            var args = fnCall.Arguments?.ToString() ?? "{}";
-            _session.AddToolMessage(fnCall.Name, args);
+            var callIds = toolCalls
+                .Select((_, i) => $"altlas_t{_turnIndex}_c{i}")
+                .ToList();
+
+            _session.AddToolCalls(toolCalls, callIds);
+
+            var results = _recorder.Results;
+            var raw = results.Select(r => r.RawResult).ToList();
+
+            _session.AddToolResults(raw, callIds.Take(raw.Count).ToList());
         }
 
-        return finalText;
+        sw.Stop();
+
+        return new TurnResult(
+            finalText,
+            toolCalls.Count,
+            sw.Elapsed,
+            _session.EstimatedTokens,
+            cancelled);
     }
 
     /// <summary>

@@ -55,26 +55,53 @@ public class ToolFormatterTests
     }
 
     [Fact]
-    public void Grep_ShowsOutput_WithLineLimit()
+    public void Grep_ShowsOutput_AsSingleLineWithOverflow()
     {
         var tool = new GrepTool(_testDir);
         var manyResults = string.Join("\n", Enumerable.Range(0, 15).Select(i => $"file.cs:{i}: match"));
         var formatted = tool.FormatResult(manyResults);
 
+        Assert.DoesNotContain("\n", formatted);
         Assert.Contains("file.cs:0:", formatted);
-        Assert.Contains("... (+5 more matches)", formatted);
+        Assert.Contains("file.cs:4:", formatted);
+        Assert.DoesNotContain("file.cs:5:", formatted);
+        Assert.Contains("(+10 more matches)", formatted);
     }
 
     [Fact]
-    public void ExecuteCommand_ShowsStructuredOutput()
+    public void Glob_ShowsOutput_AsSingleLineWithOverflow()
+    {
+        var tool = new GlobTool(_testDir);
+        var many = string.Join("\n", Enumerable.Range(0, 25).Select(i => $"dir/file{i}.cs"));
+        var formatted = tool.FormatResult(many);
+
+        Assert.DoesNotContain("\n", formatted);
+        Assert.Contains("dir/file0.cs", formatted);
+        Assert.Contains("dir/file9.cs", formatted);
+        Assert.DoesNotContain("dir/file10.cs", formatted);
+        Assert.Contains("(+15 more files)", formatted);
+    }
+
+    [Fact]
+    public void ExecuteCommand_ShowsStructuredOutput_OnOneLine()
     {
         var tool = new ExecuteCommandTool(_testDir);
         var result = "[ExitCode: 0]\n--- STDOUT ---\nhello\nworld\n--- STDERR ---\nwarn";
         var formatted = tool.FormatResult(result);
 
+        Assert.DoesNotContain("\n", formatted);
         Assert.Contains("[ExitCode: 0]", formatted);
-        Assert.Contains("stdout: hello | world", formatted);
+        Assert.Contains("hello | world", formatted);
         Assert.Contains("stderr: warn", formatted);
+    }
+
+    [Fact]
+    public void ExecuteCommand_PassesThroughErrors()
+    {
+        var tool = new ExecuteCommandTool(_testDir);
+        var formatted = tool.FormatResult("[ERROR] Command timed out after 2s and was terminated.");
+
+        Assert.StartsWith("[ERROR]", formatted);
     }
 
     internal void Dispose()

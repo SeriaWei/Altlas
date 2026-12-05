@@ -1,5 +1,4 @@
 using System.Diagnostics;
-
 using System.Text;
 using Altlas.Core;
 
@@ -7,9 +6,18 @@ namespace Altlas.Tools;
 
 /// <summary>
 /// Executes a shell command and returns stdout/stderr.
+///
+/// Robustness notes:
+/// - Windows commands are passed with <c>-EncodedCommand</c> so quotes inside the command
+///   never get mangled by shell quoting rules.
+/// - A timeout or cancellation kills the whole process tree and returns an error string
+///   instead of throwing, so the agent turn survives and the model can adapt.
 /// </summary>
 public sealed class ExecuteCommandTool : IToolFormatter
 {
+    /// <summary>Maximum characters of output handed back to the model.</summary>
+    private const int MaxOutputChars = 32_000;
+
     private readonly string _workingDirectory;
 
     public ExecuteCommandTool(string workingDirectory)
@@ -17,77 +25,303 @@ public sealed class ExecuteCommandTool : IToolFormatter
         _workingDirectory = workingDirectory;
     }
 
-    public async Task<string> Execute(string command, int timeoutSeconds = 60)
+    /// <summary>
+    /// Runs a command in the platform shell (PowerShell on Windows, bash elsewhere).
+    /// </summary>
+    /// <param name="command">Shell command to run.</param>
+    /// <param name="timeoutSeconds">Kill the command after this many seconds. 0 or less disables the timeout.</param>
+    /// <param name="ct">Propagated from the agent run; cancelling terminates the command.</param>
+    public async Task<string> Execute(string command, int timeoutSeconds = 60, CancellationToken ct = default)
     {
+        if (string.IsNullOrWhiteSpace(command))
+            return "[ERROR] Empty command.";
+
         var psi = new ProcessStartInfo
         {
-            FileName = GetShell(),
-            Arguments = GetShellArgs(command),
-            WorkingDirectory = _workingDirectory,
+            WorkingDirectory = ResolveDirectory(),
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
             CreateNoWindow = true,
         };
 
+        ConfigureShell(psi, command);
+
         using var process = new Process { StartInfo = psi };
-        process.Start();
 
-        using var cts = new CancellationTokenSource(timeoutSeconds * 1000);
-        var stdoutTask = process.StandardOutput.ReadToEndAsync(cts.Token);
-        var stderrTask = process.StandardError.ReadToEndAsync(cts.Token);
+        try
+        {
+            process.Start();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return $"[ERROR] Failed to start shell ({psi.FileName}): {ex.Message}";
+        }
 
-        await Task.WhenAll(stdoutTask, stderrTask);
-        await process.WaitForExitAsync(cts.Token);
+        var stdout = new StringBuilder();
+        var stderr = new StringBuilder();
 
-        var stdout = stdoutTask.Result;
-        var stderr = stderrTask.Result;
+        var outTask = PumpAsync(process.StandardOutput, stdout);
+        var errTask = PumpAsync(process.StandardError, stderr);
 
-        var result = $"[ExitCode: {process.ExitCode}]\n--- STDOUT ---\n{stdout}";
-        if (!string.IsNullOrWhiteSpace(stderr))
-            result += $"\n--- STDERR ---\n{stderr}";
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        if (timeoutSeconds > 0)
+            cts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
 
+        var timedOut = false;
+
+        try
+        {
+            await process.WaitForExitAsync(cts.Token);
+            await Task.WhenAll(outTask, errTask);
+        }
+        catch (OperationCanceledException)
+        {
+            // An outer cancellation (Ctrl+C) must propagate so the turn ends;
+            // only the timeout is converted into a tool error result.
+            if (ct.IsCancellationRequested)
+            {
+                Kill(process);
+                throw;
+            }
+
+            timedOut = true;
+            Kill(process);
+            await Task.WhenAll(
+                outTask.WaitAsync(TimeSpan.FromMilliseconds(250)),
+                errTask.WaitAsync(TimeSpan.FromMilliseconds(250)));
+        }
+
+        var exitCode = SafeExitCode(process);
+        var result = BuildResult(exitCode, stdout.ToString(), stderr.ToString(), timedOut, timeoutSeconds);
+
+        process.Dispose();
         return result;
     }
 
     /// <inheritdoc/>
     public string FormatResult(object? result)
     {
-        // Show the command output in a structured way:
-        // exit code + stdout preview + stderr if present
-        var str = result?.ToString() ?? "";
-        var lines = str.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-        var exitCode = lines.FirstOrDefault(l => l.StartsWith("[ExitCode:")) ?? "[ExitCode: ?]";
+        // One console line: exit code, then a preview of stdout, then stderr if any.
+        var text = result?.ToString() ?? string.Empty;
+        if (text.StartsWith("[ERROR]", StringComparison.Ordinal))
+            return text;
 
-        var stdoutLine = lines.FirstOrDefault(l => l.StartsWith("--- STDOUT ---"));
-        var stderrLine = lines.FirstOrDefault(l => l.StartsWith("--- STDERR ---"));
+        var lines = text.Split('\n').Select(l => l.TrimEnd('\r')).ToList();
+        var exitLine = lines.FirstOrDefault(l => l.StartsWith("[ExitCode:", StringComparison.Ordinal)) ?? "[ExitCode: ?]";
+        var exitCode = exitLine[10..^1].Trim();
+
+        var stdout = JoinSection(lines, "--- STDOUT ---", "--- STDERR ---");
+        var stderr = JoinSection(lines, "--- STDERR ---", null);
 
         var sb = new StringBuilder();
-        sb.AppendLine(exitCode);
+        sb.Append($"[ExitCode: {exitCode}]");
 
-        if (stdoutLine != null)
-        {
-            var stdoutIdx = Array.IndexOf(lines, stdoutLine);
-            var stdoutLines = lines.Skip(stdoutIdx + 1).TakeWhile(l => !l.StartsWith("---"));
-            sb.AppendLine("stdout: " + string.Join(" | ", stdoutLines.Take(5)));
-            if (stdoutLines.Count() > 5) sb.AppendLine($"... (+{stdoutLines.Count() - 5} more lines)");
-        }
+        if (!string.IsNullOrEmpty(stdout))
+            sb.Append(' ').Append(stdout);
 
-        if (stderrLine != null)
-        {
-            var stderrIdx = Array.IndexOf(lines, stderrLine);
-            var stderrLines = lines.Skip(stderrIdx + 1);
-            sb.AppendLine("stderr: " + string.Join(" | ", stderrLines.Take(3)));
-        }
+        if (!string.IsNullOrEmpty(stderr))
+            sb.Append(" | stderr: ").Append(stderr);
 
-        return sb.ToString().TrimEnd();
+        if (string.IsNullOrEmpty(stdout) && string.IsNullOrEmpty(stderr))
+            sb.Append(" (no output)");
+
+        return sb.ToString();
     }
 
-    private static string GetShell() => OperatingSystem.IsWindows()
-        ? "powershell.exe"
-        : "/bin/bash";
+    private static string JoinSection(List<string> lines, string startMarker, string? endMarker)
+    {
+        var start = lines.IndexOf(startMarker);
+        if (start < 0)
+            return string.Empty;
 
-    private static string GetShellArgs(string command) => OperatingSystem.IsWindows()
-        ? $"-NoProfile -Command \"{command.Replace("\"", "'")}\""
-        : $"-c \"{command}\"";
+        var end = endMarker is null ? lines.Count : lines.IndexOf(endMarker, start + 1);
+        if (end < 0)
+            end = lines.Count;
+
+        var body = lines.Skip(start + 1).Take(end - start - 1)
+            .Where(l => l.Length > 0)
+            .ToList();
+
+        if (body.Count == 0)
+            return string.Empty;
+
+        const int max = 3;
+        var preview = string.Join(" | ", body.Take(max));
+        preview = preview.Length > 200 ? preview[..199] + "…" : preview;
+
+        return body.Count > max
+            ? $"{preview} (+{body.Count - max} more lines)"
+            : preview;
+    }
+
+    private static string BuildResult(int exitCode, string stdout, string stderr, bool timedOut, int timeoutSeconds)
+    {
+        if (timedOut)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine($"[ERROR] Command timed out after {timeoutSeconds}s and was terminated.");
+
+            if (!string.IsNullOrWhiteSpace(stdout))
+                sb.AppendLine($"--- STDOUT (partial) ---\n{Truncate(stdout)}");
+
+            if (!string.IsNullOrWhiteSpace(stderr))
+                sb.AppendLine($"--- STDERR (partial) ---\n{Truncate(stderr)}");
+
+            sb.Append("Shorten the command or raise timeoutSeconds if it legitimately needs longer.");
+            return sb.ToString();
+        }
+
+        var result = new StringBuilder();
+        result.AppendLine($"[ExitCode: {exitCode}]");
+        result.Append("--- STDOUT ---\n").Append(Truncate(stdout));
+
+        if (!string.IsNullOrWhiteSpace(stderr))
+            result.Append("\n--- STDERR ---\n").Append(Truncate(stderr));
+
+        return result.ToString();
+    }
+
+    private static string Truncate(string value) =>
+        value.Length <= MaxOutputChars ? value : value[..MaxOutputChars] + "\n... [output truncated]";
+
+    private static async Task PumpAsync(StreamReader reader, StringBuilder sink)
+    {
+        try
+        {
+            char[] buffer = new char[4096];
+            int read;
+            while ((read = await reader.ReadAsync(buffer.AsMemory())) > 0)
+            {
+                lock (sink)
+                {
+                    if (sink.Length < MaxOutputChars * 2)
+                        sink.Append(buffer, 0, read);
+                }
+            }
+        }
+        catch (IOException)
+        {
+            // A closed pipe mid-read is not an error for the caller.
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private static void Kill(Process process)
+    {
+        try
+        {
+            if (!process.HasExited)
+                process.Kill(entireProcessTree: true);
+        }
+        catch (InvalidOperationException)
+        {
+            // Already exited.
+        }
+        catch (NotSupportedException)
+        {
+            // Platform without tree-kill support; the direct kill below still applies.
+            try
+            {
+                if (!process.HasExited)
+                    process.Kill();
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+            }
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception)
+        {
+        }
+    }
+
+    private static int SafeExitCode(Process process)
+    {
+        try
+        {
+            return process.HasExited ? process.ExitCode : -1;
+        }
+        catch (InvalidOperationException)
+        {
+            return -1;
+        }
+    }
+
+    private string ResolveDirectory()
+    {
+        try
+        {
+            return System.IO.Directory.Exists(_workingDirectory)
+                ? System.IO.Path.GetFullPath(_workingDirectory)
+                : Environment.CurrentDirectory;
+        }
+        catch (ArgumentException)
+        {
+            return Environment.CurrentDirectory;
+        }
+    }
+
+    private static void ConfigureShell(ProcessStartInfo psi, string command)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            psi.FileName = ResolvePowerShell();
+
+            // EncodedCommand carries the command as base64 UTF-16LE, which sidesteps
+            // every quoting problem (nested quotes, $variables, backticks).
+            var encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(command));
+            psi.ArgumentList.Add("-NoProfile");
+            psi.ArgumentList.Add("-NonInteractive");
+            psi.ArgumentList.Add("-EncodedCommand");
+            psi.ArgumentList.Add(encoded);
+        }
+        else
+        {
+            psi.FileName = "/bin/bash";
+            psi.ArgumentList.Add("-c");
+            psi.ArgumentList.Add(command);
+        }
+    }
+
+    private static string? _cachedShell;
+
+    /// <summary>
+    /// Resolves the PowerShell executable once per process: prefers PowerShell 7 (pwsh)
+    /// when it is installed, otherwise falls back to Windows PowerShell.
+    /// </summary>
+    private static string ResolvePowerShell()
+    {
+        if (_cachedShell is not null)
+            return _cachedShell;
+
+        _cachedShell = "powershell.exe";
+
+        try
+        {
+            var probe = new ProcessStartInfo
+            {
+                FileName = "pwsh.exe",
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            probe.ArgumentList.Add("-NoProfile");
+            probe.ArgumentList.Add("-NonInteractive");
+            probe.ArgumentList.Add("-Command");
+            probe.ArgumentList.Add("$host.Version.Major");
+
+            using var probeProcess = Process.Start(probe);
+            if (probeProcess is not null && probeProcess.WaitForExit(3000) && probeProcess.ExitCode == 0)
+                _cachedShell = "pwsh.exe";
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            // pwsh not on PATH: keep Windows PowerShell.
+        }
+
+        return _cachedShell;
+    }
 }

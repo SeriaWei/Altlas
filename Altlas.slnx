@@ -3,4 +3,5 @@
   <Project Path="Altlas.Core/Altlas.Core.csproj" />
   <Project Path="Altlas.Tests/Altlas.Tests.csproj" />
   <Project Path="Altlas.Tools/Altlas.Tools.csproj" />
+  <Project Path="Altlas.Ui/Altlas.Ui.csproj" />
 </Solution>
