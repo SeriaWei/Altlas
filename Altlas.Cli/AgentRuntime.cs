@@ -1,6 +1,7 @@
 using Microsoft.Extensions.AI;
 using Altlas.Core;
 using Altlas.Core.Configuration;
+using Altlas.Core.Subagents;
 using Altlas.Tools;
 
 namespace Altlas.Cli;
@@ -32,7 +33,12 @@ public sealed class AgentRuntime : IDisposable
         // Owned here so Dispose can stop background tasks when the CLI exits.
         Background = new BackgroundCommandManager(workingDirectory);
 
-        Tools = ToolRegistry.CreateTools(workingDirectory, Background);
+        // Build subagent infrastructure
+        var subagentDefinitions = BuildSubagentDefinitions(config);
+        var subagentRunner = BuildSubagentRunner(config);
+        Subagents = new SubagentManager(subagentRunner);
+
+        Tools = ToolRegistry.CreateTools(workingDirectory, Background, Subagents, subagentDefinitions);
         Snapshots = new FileSnapshotStore();
         Store = new SessionStore();
 
@@ -67,6 +73,9 @@ public sealed class AgentRuntime : IDisposable
 
     /// <summary>Tracks commands started with StartBackgroundCommand; killed on dispose.</summary>
     public BackgroundCommandManager Background { get; }
+
+    /// <summary>Manages background subagent tasks; cancelled on dispose.</summary>
+    public SubagentManager Subagents { get; }
 
     public ModelEntry Model { get; private set; }
     public ProviderConfig Provider { get; private set; }
@@ -221,6 +230,116 @@ public sealed class AgentRuntime : IDisposable
             ? path
             : System.IO.Path.GetFullPath(System.IO.Path.Combine(WorkingDirectory, path));
 
+    /// <summary>
+    /// Builds subagent definitions from configuration. Returns a dictionary keyed by name.
+    /// </summary>
+    private static IReadOnlyDictionary<string, SubagentDefinition> BuildSubagentDefinitions(AppConfig config)
+    {
+        var definitions = new Dictionary<string, SubagentDefinition>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var def in config.Subagents)
+        {
+            if (string.IsNullOrWhiteSpace(def.Name))
+                continue;
+
+            // Avoid duplicates; first definition wins.
+            if (!definitions.ContainsKey(def.Name))
+                definitions[def.Name] = def;
+        }
+
+        return definitions;
+    }
+
+    /// <summary>
+    /// Builds the subagent runner. The runner creates isolated sessions and engines
+    /// for each subagent task, using the subagent's configured model or inheriting
+    /// the main model when none is specified.
+    /// </summary>
+    private SubagentRunner BuildSubagentRunner(AppConfig config)
+    {
+        return new SubagentRunner(async (definition, taskDescription, ct) =>
+        {
+            // Resolve the model for this subagent
+            ModelEntry subagentModel;
+            ProviderConfig subagentProvider;
+
+            if (!string.IsNullOrWhiteSpace(definition.Model))
+            {
+                var resolved = config.ResolveModelWithProvider(definition.Model);
+                if (resolved is null)
+                {
+                    // Fall back to main model if configured model not found
+                    var mainResolved = config.ResolveModelWithProvider(config.DefaultModel);
+                    if (mainResolved is null)
+                        throw new InvalidOperationException("No valid model configuration found.");
+                    subagentModel = mainResolved!.Value.Model;
+                    subagentProvider = mainResolved!.Value.Provider;
+                }
+                else
+                {
+                    subagentModel = resolved!.Value.Model;
+                    subagentProvider = resolved!.Value.Provider;
+                }
+            }
+            else
+            {
+                // Inherit main model
+                var mainResolved = config.ResolveModelWithProvider(config.DefaultModel);
+                if (mainResolved is null)
+                    throw new InvalidOperationException("No valid default model configuration found.");
+                subagentModel = mainResolved.Value.Model;
+                subagentProvider = mainResolved.Value.Provider;
+            }
+
+            // Create isolated chat client and session for the subagent
+            var chatClient = ChatClientFactory.CreateChatClient(subagentProvider, subagentModel);
+            var session = new SessionManager(config.CompressionThreshold, subagentModel.EffectiveMaxContextTokens);
+
+            // Build tools for the subagent (filtered by AllowedTools if specified)
+            var allTools = ToolRegistry.CreateTools(WorkingDirectory, null);
+            var filteredTools = definition.AllowedTools is { Count: > 0 }
+                ? allTools.Where(t => definition.AllowedTools.Contains(t.Tool.Name, StringComparer.OrdinalIgnoreCase)).ToList()
+                : allTools;
+
+            // Remove subagent tools from subagent's tool list to prevent recursion
+            filteredTools = filteredTools
+                .Where(t => !t.Tool.Name.StartsWith("StartSubagent", StringComparison.OrdinalIgnoreCase) &&
+                           !t.Tool.Name.StartsWith("GetSubagentResult", StringComparison.OrdinalIgnoreCase) &&
+                           !t.Tool.Name.StartsWith("ListSubagents", StringComparison.OrdinalIgnoreCase) &&
+                           !t.Tool.Name.StartsWith("CancelSubagent", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            // Build instructions: subagent instructions + task
+            var instructions = string.IsNullOrWhiteSpace(definition.Instructions)
+                ? "You are a subagent. Complete the given task using the available tools. Return a concise final answer when done."
+                : definition.Instructions;
+
+            // Create engine and run
+            var engine = new AgentEngine(
+                chatClient,
+                session,
+                filteredTools,
+                instructions: instructions);
+
+            engine.ThinkingEffort = subagentModel.ThinkingEffort;
+            engine.ThinkingLevelMap = subagentModel.ThinkingLevelMap;
+            engine.MaxTokens = subagentModel.MaxTokens;
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            
+            // Run the subagent task - this is the actual task description passed to the subagent
+            var resultText = await engine.RunAsync(taskDescription, ct);
+            sw.Stop();
+
+            return new SubagentRunOutcome(
+                resultText,
+                1, // Single turn for now
+                0, // Tool calls not tracked in single RunAsync
+                sw.Elapsed,
+                false);
+        });
+    }
+
     public void Dispose()
     {
         (Engine as IDisposable)?.Dispose();
@@ -229,5 +348,6 @@ public sealed class AgentRuntime : IDisposable
         // Nothing should outlive the CLI: a detached dev server left behind by a
         // background command would keep running after the process is gone.
         Background.Dispose();
+        Subagents.Dispose();
     }
 }

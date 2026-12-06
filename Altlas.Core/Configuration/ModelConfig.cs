@@ -1,5 +1,7 @@
 namespace Altlas.Core.Configuration;
 
+using Altlas.Core.Subagents;
+
 /// <summary>
 /// Represents a single model entry within a provider.
 /// </summary>
@@ -147,6 +149,13 @@ public sealed class AppConfig
     /// Working directory for file tools.
     /// </summary>
     public string WorkingDirectory { get; set; } = Environment.CurrentDirectory;
+
+    /// <summary>
+    /// Custom subagent definitions. Each subagent can have its own model, tool
+    /// whitelist, and instructions. The main agent delegates tasks to these via
+    /// the RunSubagent tool.
+    /// </summary>
+    public List<SubagentDefinition> Subagents { get; set; } = new();
 
     /// <summary>
     /// Resolves a model reference ("provider:model" or "model") to a ModelEntry.

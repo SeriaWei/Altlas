@@ -194,6 +194,35 @@ public class LineEditorTests
     }
 
     [Fact]
+    public void WakeRequested_InterruptsWaiting_AndPreservesDraft()
+    {
+        // No keys are queued, so the editor would block; the wake flag interrupts it.
+        var input = new FakeConsoleInput();
+        var (editor, _, _) = Create(input);
+        editor.WakeRequested = () => true;
+
+        var read = editor.Read("> ");
+
+        Assert.Equal(LineReadStatus.Interrupted, read.Status);
+        Assert.Equal(string.Empty, read.Text);
+    }
+
+    [Fact]
+    public void WakeRequested_KeepsTypedTextInDraft()
+    {
+        // Type into the buffer first, then wake once it is non-empty. The interrupt must
+        // leave the half-typed line intact so the host can resume it.
+        var input = new FakeConsoleInput().Add("hi"); // no Enter
+        var (editor, _, _) = Create(input);
+        editor.WakeRequested = () => editor.Draft == "hi";
+
+        var read = editor.Read("> ");
+
+        Assert.Equal(LineReadStatus.Interrupted, read.Status);
+        Assert.Equal("hi", editor.Draft);
+    }
+
+    [Fact]
     public void TrailingBackslash_ContinuesTheLine()
     {
         var input = new FakeConsoleInput().Add("line one\\").Add(ConsoleKey.Enter).Add("line two").Add(ConsoleKey.Enter);

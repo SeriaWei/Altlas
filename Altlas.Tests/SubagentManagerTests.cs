@@ -1,0 +1,297 @@
+using Altlas.Core.Subagents;
+using Altlas.Tools;
+using Xunit;
+
+namespace Altlas.Tests;
+
+/// <summary>
+/// Tests for the background subagent manager: state tracking and the TaskCompleted
+/// event that the REPL subscribes to for notifications.
+/// </summary>
+public class SubagentManagerTests
+{
+    private static SubagentDefinition Def(string name = "test") => new()
+    {
+        Name = name,
+        Description = "test agent",
+        MaxResultChars = SubagentRunner.DefaultMaxResultChars,
+    };
+
+    [Fact]
+    public async Task Start_TransitionsToRunning()
+    {
+        var tcs = new TaskCompletionSource<SubagentRunOutcome>();
+        var runner = new SubagentRunner((_, _, _) => tcs.Task);
+        using var mgr = new SubagentManager(runner);
+
+        var id = mgr.Start(Def(), "do the thing");
+
+        var task = mgr.Get(id);
+        Assert.NotNull(task);
+        Assert.Equal(SubagentState.Running, task!.State);
+
+        // Finish so the manager does not outlive the test with a pending task.
+        tcs.SetResult(new SubagentRunOutcome("ok", 1, 0, TimeSpan.Zero, false));
+    }
+
+    [Fact]
+    public async Task TaskCompleted_FiresOnSuccess_WithResult()
+    {
+        var tcs = new TaskCompletionSource<SubagentRunOutcome>();
+        var runner = new SubagentRunner((_, _, _) => tcs.Task);
+        using var mgr = new SubagentManager(runner);
+
+        var seen = new TaskCompletionSource<SubagentTask>();
+        mgr.TaskCompleted += t => seen.TrySetResult(t);
+
+        var id = mgr.Start(Def(), "do the thing");
+        tcs.SetResult(new SubagentRunOutcome("the answer", 2, 3, TimeSpan.FromMilliseconds(50), false));
+
+        var completed = await seen.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(id, completed.Id);
+        Assert.Equal(SubagentState.Completed, completed.State);
+        Assert.NotNull(completed.Result);
+        Assert.Equal("the answer", completed.Result!.Result);
+        Assert.Equal(3, completed.Result.ToolCalls);
+    }
+
+    [Fact]
+    public async Task TaskCompleted_FiresOnFailure()
+    {
+        var runner = new SubagentRunner(async (_, _, _) =>
+        {
+            await Task.Yield();
+            throw new InvalidOperationException("boom");
+        });
+        using var mgr = new SubagentManager(runner);
+
+        var seen = new TaskCompletionSource<SubagentTask>();
+        mgr.TaskCompleted += t => seen.TrySetResult(t);
+
+        mgr.Start(Def(), "doomed");
+
+        var completed = await seen.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(SubagentState.Failed, completed.State);
+        Assert.Contains("boom", completed.Error);
+    }
+
+    [Fact]
+    public async Task Cancel_TransitionsToCancelled_AndFires()
+    {
+        var runner = new SubagentRunner(async (_, _, ct) =>
+        {
+            await Task.Delay(Timeout.Infinite, ct);
+            return new SubagentRunOutcome("never", 0, 0, TimeSpan.Zero, false);
+        });
+        using var mgr = new SubagentManager(runner);
+
+        var seen = new TaskCompletionSource<SubagentTask>();
+        mgr.TaskCompleted += t => seen.TrySetResult(t);
+
+        var id = mgr.Start(Def(), "slow");
+        Assert.True(mgr.Cancel(id));
+
+        var completed = await seen.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(SubagentState.Cancelled, completed.State);
+    }
+
+    [Fact]
+    public async Task Runner_TruncatesLongResult()
+    {
+        var longText = new string('x', 5_000);
+        var runner = new SubagentRunner((_, _, _) =>
+            Task.FromResult(new SubagentRunOutcome(longText, 1, 0, TimeSpan.Zero, false)));
+        using var mgr = new SubagentManager(runner);
+
+        var seen = new TaskCompletionSource<SubagentTask>();
+        mgr.TaskCompleted += t => seen.TrySetResult(t);
+
+        var def = new SubagentDefinition { Name = "cap", MaxResultChars = 100 };
+        mgr.Start(def, "give me a lot");
+
+        var completed = await seen.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(completed.Result!.Truncated);
+        Assert.StartsWith(new string('x', 100), completed.Result.Result);
+        Assert.Contains("Truncated", completed.Result.Result);
+    }
+
+    [Fact]
+    public async Task Runner_PassesTaskDescriptionToExecutor()
+    {
+        string? received = null;
+        var runner = new SubagentRunner((_, task, _) =>
+        {
+            received = task;
+            return Task.FromResult(new SubagentRunOutcome("done", 1, 0, TimeSpan.Zero, false));
+        });
+        using var mgr = new SubagentManager(runner);
+
+        var seen = new TaskCompletionSource<SubagentTask>();
+        mgr.TaskCompleted += t => seen.TrySetResult(t);
+
+        mgr.Start(Def(), "the exact task text");
+        await seen.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal("the exact task text", received);
+    }
+
+    [Fact]
+    public async Task NotifyMainAgent_InvokedAfterCompletion_WithResult()
+    {
+        // The push-based delivery path: when the main agent is idle, the manager must
+        // hand the finished task to NotifyMainAgent so the result reaches the session
+        // without the main agent polling GetSubagentResult.
+        var tcs = new TaskCompletionSource<SubagentRunOutcome>();
+        var runner = new SubagentRunner((_, _, _) => tcs.Task);
+        using var mgr = new SubagentManager(runner);
+
+        var delivered = new TaskCompletionSource<SubagentTask>();
+        mgr.NotifyMainAgent = task =>
+        {
+            delivered.TrySetResult(task);
+            return Task.CompletedTask;
+        };
+
+        var id = mgr.Start(Def(), "notify me");
+        tcs.SetResult(new SubagentRunOutcome("the answer", 1, 0, TimeSpan.Zero, false));
+
+        var task = await delivered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(id, task.Id);
+        Assert.Equal(SubagentState.Completed, task.State);
+        Assert.Equal("the answer", task.Result!.Result);
+    }
+
+    [Fact]
+    public async Task NotifyMainAgent_NotInvokedWhenNull()
+    {
+        // Mid-turn (NotifyMainAgent == null) the queued fallback in the REPL handles
+        // delivery, so the manager must not throw or block.
+        var tcs = new TaskCompletionSource<SubagentRunOutcome>();
+        var runner = new SubagentRunner((_, _, _) => tcs.Task);
+        using var mgr = new SubagentManager(runner);
+
+        var seen = new TaskCompletionSource<SubagentTask>();
+        mgr.TaskCompleted += t => seen.TrySetResult(t);
+
+        var id = mgr.Start(Def(), "queued fallback");
+        tcs.SetResult(new SubagentRunOutcome("ok", 1, 0, TimeSpan.Zero, false));
+
+        var completed = await seen.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(id, completed.Id);
+        Assert.Equal(SubagentState.Completed, completed.State);
+    }
+
+    [Fact]
+    public async Task NotifyMainAgent_FailureDoesNotBreakTracking()
+    {
+        // A throwing notifier must not surface as a failed task; TaskCompleted still fires.
+        var tcs = new TaskCompletionSource<SubagentRunOutcome>();
+        var runner = new SubagentRunner((_, _, _) => tcs.Task);
+        using var mgr = new SubagentManager(runner);
+
+        mgr.NotifyMainAgent = _ => throw new InvalidOperationException("delivery failed");
+
+        var seen = new TaskCompletionSource<SubagentTask>();
+        mgr.TaskCompleted += t => seen.TrySetResult(t);
+
+        mgr.Start(Def(), "resilient");
+        tcs.SetResult(new SubagentRunOutcome("ok", 1, 0, TimeSpan.Zero, false));
+
+        var completed = await seen.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(SubagentState.Completed, completed.State);
+    }
+}
+
+/// <summary>
+/// Tests for the agent-name resolution in <see cref="RunSubagentTool"/>: models frequently pass
+/// "general-purpose" (the documented default) even when no subagents are configured, so an unknown
+/// name must fall back to the built-in default instead of failing the call.
+/// </summary>
+public class RunSubagentToolTests
+{
+    private static SubagentDefinition Def(string name) => new()
+    {
+        Name = name,
+        Description = "test agent",
+    };
+
+    private static (RunSubagentTool Tool, SubagentManager Manager) Build(
+        IReadOnlyDictionary<string, SubagentDefinition>? definitions = null)
+    {
+        var runner = new SubagentRunner((_, _, _) =>
+            Task.FromResult(new SubagentRunOutcome("ok", 1, 0, TimeSpan.Zero, false)));
+        var manager = new SubagentManager(runner);
+        var tool = new RunSubagentTool(definitions ?? new Dictionary<string, SubagentDefinition>(), manager);
+        return (tool, manager);
+    }
+
+    [Fact]
+    public void Start_WithGeneralPurposeName_UsesBuiltInDefault_WhenNothingConfigured()
+    {
+        // The exact failure from the field: the model passes agent=general-purpose with no
+        // configured subagents. It must start, not error.
+        var (tool, manager) = Build();
+        using (manager)
+        {
+            var result = tool.Start("explore the project", "general-purpose");
+
+            Assert.StartsWith("[Started:", result);
+            Assert.Contains("agent: general-purpose", result);
+        }
+    }
+
+    [Fact]
+    public void Start_WithUnknownAgentName_FallsBackToDefault()
+    {
+        var (tool, manager) = Build(new Dictionary<string, SubagentDefinition> { ["researcher"] = Def("researcher") });
+        using (manager)
+        {
+            var result = tool.Start("do the thing", "nonexistent-agent");
+
+            Assert.StartsWith("[Started:", result);
+            Assert.Contains("agent: general-purpose", result);
+        }
+    }
+
+    [Fact]
+    public void Start_WithConfiguredAgentName_UsesThatDefinition()
+    {
+        var (tool, manager) = Build(new Dictionary<string, SubagentDefinition> { ["researcher"] = Def("researcher") });
+        using (manager)
+        {
+            var result = tool.Start("do the thing", "researcher");
+
+            Assert.StartsWith("[Started:", result);
+            Assert.Contains("agent: researcher", result);
+        }
+    }
+
+    [Fact]
+    public void Start_WithOmittedAgent_UsesDefault()
+    {
+        var (tool, manager) = Build();
+        using (manager)
+        {
+            var result = tool.Start("do the thing");
+
+            Assert.StartsWith("[Started:", result);
+            Assert.Contains("agent: general-purpose", result);
+        }
+    }
+
+    [Fact]
+    public void Start_WithEmptyTask_ReturnsError()
+    {
+        var (tool, manager) = Build();
+        using (manager)
+        {
+            var result = tool.Start("   ");
+
+            Assert.StartsWith("[ERROR]", result);
+        }
+    }
+}

@@ -1,4 +1,5 @@
 using Altlas.Core;
+using Altlas.Core.Subagents;
 using Altlas.Tools;
 using Microsoft.Extensions.AI;
 using System.Runtime.CompilerServices;
@@ -54,6 +55,52 @@ public class ToolRegistryTests
         var tools = ToolRegistry.CreateTools("/tmp");
 
         Assert.All(tools, t => Assert.False(string.IsNullOrWhiteSpace(t.Tool.Description)));
+    }
+
+    [Fact]
+    public void CreateTools_EverySchemaParameterIsDescribed()
+    {
+        // A parameter the model has to guess at is a silent quality bug, so the registry
+        // must describe every argument exposed in every tool schema.
+        using var background = new BackgroundCommandManager(Path.GetTempPath());
+        using var subagents = new SubagentManager(new SubagentRunner(
+            (_, _, _) => Task.FromResult(new SubagentRunOutcome("ok", 0, 0, TimeSpan.Zero, false))));
+        var tools = ToolRegistry.CreateTools("/tmp", background, subagents);
+
+        Assert.NotEmpty(tools);
+        foreach (var tool in tools)
+        {
+            var function = Assert.IsAssignableFrom<AIFunction>(tool.Tool);
+            var parameters = function.JsonSchema.GetProperty("properties");
+
+            foreach (var parameter in parameters.EnumerateObject())
+            {
+                var hasDescription = parameter.Value.TryGetProperty("description", out var d)
+                    && !string.IsNullOrWhiteSpace(d.GetString());
+                Assert.True(
+                    hasDescription,
+                    $"{function.Name}.{parameter.Name} has no description in its JSON schema. " +
+                    "Add it to ToolRegistry.ParameterDescriptions.");
+            }
+        }
+    }
+
+    [Fact]
+    public void CreateTools_SchemaDescriptionsMatchKnownTools()
+    {
+        var tools = ToolRegistry.CreateTools("/tmp");
+        var readFile = (AIFunction)tools.Single(t => t.Tool.Name == "ReadFile").Tool;
+
+        var parameters = readFile.JsonSchema.GetProperty("properties");
+        Assert.Contains("relative to the working directory",
+            parameters.GetProperty("path").GetProperty("description").GetString());
+        Assert.Contains("0-based",
+            parameters.GetProperty("offset").GetProperty("description").GetString());
+        Assert.Contains("-1",
+            parameters.GetProperty("limit").GetProperty("description").GetString());
+
+        // Descriptions must not leak into parameters the runtime binds itself.
+        Assert.False(parameters.TryGetProperty("ct", out _));
     }
 }
 

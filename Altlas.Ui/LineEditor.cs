@@ -13,6 +13,12 @@ public enum LineReadStatus
 
     /// <summary>End of input (Ctrl+D on an empty line, or redirected stdin exhausted).</summary>
     Eof,
+
+    /// <summary>
+    /// The wait was interrupted by the host (e.g. a background subagent finished) so the
+    /// caller can process pending events. No line was produced.
+    /// </summary>
+    Interrupted,
 }
 
 /// <summary>Result of one edit session.</summary>
@@ -88,6 +94,19 @@ public sealed class LineEditor : IDisposable, IPrompt
     /// <summary>Set by the host when Ctrl+C was pressed while waiting for input.</summary>
     public Func<bool>? CancelRequested { get; set; }
 
+    /// <summary>
+    /// Set by the host to interrupt the wait when an out-of-band event needs processing
+    /// (for example a background subagent completing). Checked once per poll.
+    /// </summary>
+    public Func<bool>? WakeRequested { get; set; }
+
+    /// <summary>
+    /// The text currently in the edit buffer. Used to preserve a half-typed line when
+    /// the wait is interrupted by <see cref="WakeRequested"/>: the host reads this, then
+    /// passes it back as <c>initialText</c> on the next call.
+    /// </summary>
+    public string Draft => new(_buffer.ToArray());
+
     /// <summary>Reads one line. Returns <see cref="LineReadStatus.Eof"/> at end of input.</summary>
     /// <param name="prompt">Prompt text (ANSI or plain); its visible length is used for cursor math.</param>
     /// <param name="complete">Optional Tab-completion source, given the word under the cursor.</param>
@@ -113,6 +132,13 @@ public sealed class LineEditor : IDisposable, IPrompt
                 ClearLine(prompt);
                 _out.WriteLine();
                 return new LineRead(LineReadStatus.Cancelled, string.Empty);
+            }
+
+            if (WakeRequested?.Invoke() == true)
+            {
+                // Leave the buffer intact so the caller can resume the draft after
+                // handling the event that woke us.
+                return new LineRead(LineReadStatus.Interrupted, string.Empty);
             }
 
             if (!_input.KeyAvailable)

@@ -1,5 +1,8 @@
+using System.Collections.Concurrent;
+using System.Text;
 using Altlas.Core;
 using Altlas.Core.Configuration;
+using Altlas.Core.Subagents;
 using Altlas.Ui;
 
 namespace Altlas.Cli;
@@ -23,6 +26,13 @@ public sealed class Repl : IDisposable
     private string? _lastStatusKey;
     private bool _disposed;
 
+    // Background subagent notification plumbing. Completed tasks are queued by the
+    // manager's event (fired on a worker thread) and drained on the main loop thread,
+    // so nothing is printed from a non-main thread and the editor can be woken.
+    private readonly ConcurrentQueue<SubagentTask> _pendingNotifications = new();
+    private volatile bool _wakeRequested;
+    private volatile bool _turnActive;
+
     public Repl(IRenderer renderer, AgentRuntime runtime, LineEditor editor, HistoryStore history)
     {
         _renderer = renderer;
@@ -30,6 +40,24 @@ public sealed class Repl : IDisposable
         _history = history;
         _editor = editor;
         _editor.CancelRequested = () => _cancelRequested;
+        _editor.WakeRequested = () => _wakeRequested;
+
+        // When a background subagent finishes, queue a notification and wake the editor
+        // so the idle REPL notices promptly instead of waiting for the next keypress.
+        runtime.Subagents.TaskCompleted += OnSubagentCompleted;
+
+        // Fast path: when the main agent is idle, deliver the result immediately by
+        // injecting it into the session and running a follow-up turn. While a turn is in
+        // flight this stays null and the queued fallback above handles delivery instead.
+        runtime.Subagents.NotifyMainAgent = task =>
+        {
+            if (_turnActive)
+                return Task.CompletedTask;
+
+            _turnActive = true;
+            _wakeRequested = true;
+            return DeliverSubagentNotificationAsync(task);
+        };
 
         runtime.SetCallbacks(
             onThinking: chunk => _renderer.ThinkingChunk(chunk),
@@ -67,11 +95,16 @@ public sealed class Repl : IDisposable
 
         try
         {
+            string? resumeDraft = null;
+
             while (true)
             {
+                // Surface any subagent completions that arrived since the last iteration.
+                await DrainSubagentNotificationsAsync();
                 MaybePrintStatus();
 
-                var read = _editor.Read(_renderer.Theme.Prompt, complete: CompleteInput);
+                var read = _editor.Read(_renderer.Theme.Prompt, complete: CompleteInput, initialText: resumeDraft);
+                resumeDraft = null;
                 _cancelRequested = false;
 
                 if (read.Status == LineReadStatus.Eof)
@@ -83,6 +116,14 @@ public sealed class Repl : IDisposable
                 if (read.Status == LineReadStatus.Cancelled)
                 {
                     _renderer.Warn("Cancelled. Type /exit to quit.");
+                    continue;
+                }
+
+                // Woken by a background event: handle it, keep the half-typed line, and
+                // resume waiting without discarding the user's draft.
+                if (read.Status == LineReadStatus.Interrupted)
+                {
+                    resumeDraft = _editor.Draft;
                     continue;
                 }
 
@@ -127,6 +168,7 @@ public sealed class Repl : IDisposable
     {
         _runtime.Snapshots.BeginTurn();
         _turnCts = new CancellationTokenSource();
+        _turnActive = true;
 
         _renderer.TurnStarted();
 
@@ -164,6 +206,7 @@ public sealed class Repl : IDisposable
         }
         finally
         {
+            _turnActive = false;
             _turnCts.Dispose();
             _turnCts = null;
         }
@@ -348,8 +391,140 @@ public sealed class Repl : IDisposable
         if (session.IsCompressed)
             parts.Add("compacted");
 
+        // Background subagent indicator: how many are still running.
+        var running = 0;
+        var done = 0;
+        foreach (var t in _runtime.Subagents.List())
+        {
+            if (t.State is SubagentState.Queued or SubagentState.Running) running++;
+            else done++;
+        }
+        if (running > 0) parts.Add($"sub:{running} running");
+        else if (done > 0) parts.Add($"sub:{done} done");
+
         var line = string.Join(" · ", parts) + $" · {_runtime.WorkingDirectory}";
         _renderer.WriteLine(_renderer.Capabilities.Ansi ? Ansi.Gray(line) : line);
+    }
+
+    // --------------------------------------------------- subagent notifications
+
+    /// <summary>
+    /// Called on a worker thread when a background subagent finishes. It only queues the
+    /// task and flags the editor to wake; all rendering and session mutation happens on
+    /// the main loop thread in <see cref="DrainSubagentNotificationsAsync"/>.
+    /// </summary>
+    private void OnSubagentCompleted(SubagentTask task)
+    {
+        _pendingNotifications.Enqueue(task);
+        _wakeRequested = true;
+    }
+
+    /// <summary>
+    /// Drains queued subagent completions at a safe point (idle, between turns). Prints
+    /// one line per task, then injects the combined result into the session and runs a
+    /// turn so the main agent is actually notified and can act on it.
+    /// </summary>
+    private async Task DrainSubagentNotificationsAsync()
+    {
+        // Clear the wake flag first; anything arriving after this re-sets it and is
+        // picked up on the next loop pass without losing a notification.
+        _wakeRequested = false;
+
+        if (_pendingNotifications.IsEmpty)
+            return;
+
+        var delivered = new List<SubagentTask>();
+        while (_pendingNotifications.TryDequeue(out var task))
+            delivered.Add(task);
+
+        if (delivered.Count == 0)
+            return;
+
+        foreach (var task in delivered)
+            _renderer.Info(FormatCompletionLine(task));
+
+        var message = BuildNotificationMessage(delivered);
+        await RunTurnAsync(message);
+    }
+
+    /// <summary>
+    /// Delivers a single completed subagent task to the main agent immediately (event-driven
+    /// fast path used when the main agent is idle). Prints the completion line, injects the
+    /// result into the session, and runs a follow-up turn so the main agent can act on it
+    /// without polling GetSubagentResult.
+    /// </summary>
+    private async Task DeliverSubagentNotificationAsync(SubagentTask task)
+    {
+        try
+        {
+            _renderer.Info(FormatCompletionLine(task));
+            var message = BuildNotificationMessage(new[] { task });
+            await RunTurnAsync(message);
+        }
+        catch (Exception ex)
+        {
+            _renderer.Error($"Failed to deliver subagent notification: {ex.Message}");
+            // Fall back to the queued path so the result is not lost.
+            _pendingNotifications.Enqueue(task);
+            _wakeRequested = true;
+        }
+    }
+
+    private static string FormatCompletionLine(SubagentTask task) => task.State switch
+    {
+        SubagentState.Completed when task.Result is { } r =>
+            $"Subagent {task.Id} ({task.Definition.Name}) finished: " +
+            $"{r.Turns} turn(s), {r.ToolCalls} tool call(s), {r.Elapsed.TotalSeconds:0.#}s",
+        SubagentState.Failed =>
+            $"Subagent {task.Id} ({task.Definition.Name}) failed: {Summarize(task.Error, 120)}",
+        SubagentState.Cancelled =>
+            $"Subagent {task.Id} ({task.Definition.Name}) was cancelled",
+        _ =>
+            $"Subagent {task.Id} ({task.Definition.Name}) is {task.State}",
+    };
+
+    /// <summary>
+    /// Builds the message handed to the main agent's model describing completed subagents.
+    /// Results are the payload the agent needs; failures/cancellations are summarized.
+    /// </summary>
+    private static string BuildNotificationMessage(IReadOnlyList<SubagentTask> tasks)
+    {
+        var sb = new StringBuilder();
+        sb.Append("[System notification] The following background subagent task(s) finished. ");
+        sb.Append("Use their results to continue; no need to call GetSubagentResult for these ids.\n\n");
+
+        foreach (var task in tasks)
+        {
+            sb.Append("### ").Append(task.Id).Append(" (").Append(task.Definition.Name).Append(") - ")
+              .Append(task.State).Append('\n');
+
+            switch (task.State)
+            {
+                case SubagentState.Completed when task.Result is { } r:
+                    sb.Append("Task: ").Append(Summarize(task.TaskDescription, 200)).Append('\n');
+                    sb.Append(r.Truncated ? "Result (truncated):\n" : "Result:\n").Append(r.Result).Append('\n');
+                    break;
+                case SubagentState.Failed:
+                    sb.Append("Error: ").Append(task.Error).Append('\n');
+                    break;
+                case SubagentState.Cancelled:
+                    sb.Append("The task was cancelled before it produced a result.\n");
+                    break;
+            }
+
+            sb.Append('\n');
+        }
+
+        return sb.ToString().TrimEnd();
+    }
+
+    private static string Summarize(string? text, int max)
+    {
+        if (string.IsNullOrEmpty(text))
+            return "(none)";
+
+        var flat = text.Replace("\r", string.Empty).Replace("\n", " ");
+        return flat.Length > max ? flat[..(max - 1)] + "…" : flat;
     }
 
     // ------------------------------------------------------------------ commands
@@ -466,6 +641,34 @@ public sealed class Repl : IDisposable
                 ctx.Renderer.Success(report.Found
                     ? $"Instructions reloaded: {report.FileCount} AGENTS.md file(s), {report.Characters:N0} characters"
                     : "No AGENTS.md found - instructions contain only the runtime environment block");
+                return Task.FromResult(CommandOutcome.Continue);
+            }));
+
+        registry.Register(new Command(
+            "subagents", ["sub", "sa"],
+            "List background subagent tasks",
+            "",
+            ctx =>
+            {
+                var tasks = ctx.Runtime.Subagents.List();
+                if (tasks.Count == 0)
+                {
+                    ctx.Renderer.Info("No background subagent tasks.");
+                    return Task.FromResult(CommandOutcome.Continue);
+                }
+
+                var rows = tasks
+                    .Select(t => new[]
+                    {
+                        t.Id,
+                        t.State.ToString(),
+                        t.Definition.Name,
+                        $"{t.Elapsed.TotalSeconds:0.#}s",
+                        Truncate(t.TaskDescription.Replace("\n", " "), 50),
+                    })
+                    .ToList<IReadOnlyList<string>>();
+
+                ctx.Renderer.Table("Background subagent tasks", ["ID", "State", "Agent", "Elapsed", "Task"], rows);
                 return Task.FromResult(CommandOutcome.Continue);
             }));
 
@@ -731,6 +934,7 @@ public sealed class Repl : IDisposable
             return;
 
         _disposed = true;
+        _runtime.Subagents.TaskCompleted -= OnSubagentCompleted;
         _turnCts?.Dispose();
     }
 }
