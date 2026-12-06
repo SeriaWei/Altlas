@@ -101,6 +101,14 @@ public sealed class LineEditor : IDisposable, IPrompt
     public Func<bool>? WakeRequested { get; set; }
 
     /// <summary>
+    /// Provides the live status suffix shown after the input buffer (e.g. how many background
+    /// subagents and commands are still running). Invoked on every redraw - the edit loop
+    /// repaints the row several times a second - so the indicator updates without any extra
+    /// polling. Return an empty string when there is nothing to report.
+    /// </summary>
+    public Func<string>? StatusProvider { get; set; }
+
+    /// <summary>
     /// The text currently in the edit buffer. Used to preserve a half-typed line when
     /// the wait is interrupted by <see cref="WakeRequested"/>: the host reads this, then
     /// passes it back as <c>initialText</c> on the next call.
@@ -403,6 +411,11 @@ public sealed class LineEditor : IDisposable, IPrompt
         sb.Append('\r');
         sb.Append(prompt);
         sb.Append(StyledVisualText(text));
+
+        var status = StatusProvider?.Invoke();
+        if (!string.IsNullOrEmpty(status))
+            sb.Append(_capabilities.Ansi ? Ansi.Dim($" {status}") : $" {status}");
+
         sb.Append(Ansi.ClearToEndOfLine);
 
         // The terminal now sits past the last character; step back to the caret.
@@ -420,6 +433,16 @@ public sealed class LineEditor : IDisposable, IPrompt
     private void ClearLine(string prompt)
     {
         _ = prompt;
+        ClearInputRow();
+    }
+
+    /// <summary>
+    /// Clears the row the input is drawn on without advancing to a new line. Call this
+    /// before writing output from outside the editor (e.g. a background-task notification)
+    /// so the text does not get glued onto the half-typed prompt.
+    /// </summary>
+    public void ClearInputRow()
+    {
         _out.Write($"\r{Ansi.ClearToEndOfLine}");
         _out.Flush();
     }

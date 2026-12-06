@@ -10,8 +10,10 @@ namespace Altlas.Ui;
 ///
 /// Static output (banner, rules, tables) goes through Spectre's layout pipeline; the
 /// streaming paths (reasoning, answer text, tool lines) write directly so chunks appear
-/// immediately. A background idle spinner gives feedback while the model is thinking or
-/// a tool is running, and is suppressed entirely when the console is redirected.
+/// immediately. A background idle spinner gives feedback while a tool is running, and
+/// is suppressed entirely when the console is redirected. The spinner only appears
+/// while a tool runs (reasoning streams text, which is feedback enough) and only
+/// ever draws over an empty line, so it never clobbers streaming text.
 /// </summary>
 public sealed class SpectreRenderer : IRenderer
 {
@@ -24,7 +26,8 @@ public sealed class SpectreRenderer : IRenderer
     private const int SpinnerTickMs = 90;
 
     private readonly object _gate = new();
-    private readonly TextWriter _out;
+    private readonly TextWriter _raw;
+    private readonly TrackingWriter _out;
     private readonly IAnsiConsole _console;
     private readonly MarkdownStreamRenderer _markdown;
     private readonly string[] _frames;
@@ -34,7 +37,6 @@ public sealed class SpectreRenderer : IRenderer
     private string? _spinnerLabel;
     private bool _spinnerVisible;
     private DateTime _lastActivityUtc = DateTime.UtcNow;
-    private DateTime _turnStartedUtc = DateTime.UtcNow;
 
     private bool _thinkingActive;
     private bool _answerActive;
@@ -44,7 +46,8 @@ public sealed class SpectreRenderer : IRenderer
     {
         Capabilities = capabilities ?? ConsoleCapabilities.Detect();
         Theme = new Theme(Capabilities);
-        _out = output ?? Console.Out;
+        _raw = output ?? Console.Out;
+        _out = new TrackingWriter(_raw);
         _frames = Capabilities.Unicode ? SpinnerFrames : SpinnerFramesAscii;
 
         _console = AnsiConsole.Create(new AnsiConsoleSettings
@@ -84,9 +87,9 @@ public sealed class SpectreRenderer : IRenderer
         };
 
         SafeWrite(() => _console.Write(panel));
-        _out.WriteLine();
+        WriteLineSpinnerSafe(string.Empty);
         var hint = $"Type /help for commands. Ctrl+C interrupts a running turn.";
-        _out.WriteLine(Capabilities.Ansi ? Ansi.Gray(hint) : hint);
+        WriteLineSpinnerSafe(Capabilities.Ansi ? Ansi.Gray(hint) : hint);
         _out.Flush();
     }
 
@@ -94,7 +97,6 @@ public sealed class SpectreRenderer : IRenderer
     {
         Activity();
         SafeWrite(() => _console.Write(new Rule(MarkupEscape(title)) { Border = BoxBorder.Rounded }));
-        _out.Flush();
     }
 
     public void Table(string? title, IReadOnlyList<string> headers, IReadOnlyList<IReadOnlyList<string>> rows)
@@ -120,8 +122,6 @@ public sealed class SpectreRenderer : IRenderer
 
             _console.Write(table);
         });
-
-        _out.Flush();
     }
 
     // -------------------------------------------------------- turn lifecycle
@@ -130,9 +130,7 @@ public sealed class SpectreRenderer : IRenderer
     {
         lock (_gate)
         {
-            _turnStartedUtc = DateTime.UtcNow;
             _lastActivityUtc = DateTime.UtcNow;
-            _spinnerLabel = "Thinking";
             EnsureSpinner();
         }
     }
@@ -152,14 +150,14 @@ public sealed class SpectreRenderer : IRenderer
 
     public void ThinkingStarted()
     {
-        Activity(label: "Thinking");
+        Activity();
 
         if (_thinkingActive)
             return;
 
         _thinkingActive = true;
         WriteIndent();
-        _out.WriteLine(Capabilities.Ansi ? Ansi.Cyan(Theme.ThinkingOpen) : Theme.ThinkingOpen);
+        WriteLineSpinnerSafe(Capabilities.Ansi ? Ansi.Cyan(Theme.ThinkingOpen) : Theme.ThinkingOpen);
     }
 
     public void ThinkingChunk(string chunk)
@@ -173,7 +171,7 @@ public sealed class SpectreRenderer : IRenderer
         // Reasoning arrives in small deltas; normalize newlines so the block stays
         // readable and never collides with the next tool line.
         var normalized = chunk.Replace("\r\n", "\n");
-        _out.Write(Capabilities.Ansi ? Ansi.Dim(normalized) : normalized);
+        WriteSpinnerSafe(Capabilities.Ansi ? Ansi.Dim(normalized) : normalized);
         _out.Flush();
     }
 
@@ -183,10 +181,9 @@ public sealed class SpectreRenderer : IRenderer
             return;
 
         _thinkingActive = false;
-        _out.WriteLine();
+        WriteLineSpinnerSafe(string.Empty);
         WriteIndent();
-        _out.WriteLine(Capabilities.Ansi ? Ansi.Dim(Theme.ThinkingClose) : Theme.ThinkingClose);
-        _out.Flush();
+        WriteLineSpinnerSafe(Capabilities.Ansi ? Ansi.Cyan(Theme.ThinkingClose) : Theme.ThinkingClose);
     }
 
     public void AnswerChunk(string chunk)
@@ -200,10 +197,10 @@ public sealed class SpectreRenderer : IRenderer
         if (!_answerActive)
         {
             _answerActive = true;
-            _out.WriteLine();
+            WriteLineSpinnerSafe(string.Empty);
         }
 
-        _markdown.Write(chunk);
+        WriteSpinnerSafe(() => _markdown.Write(chunk));
         _out.Flush();
     }
 
@@ -213,8 +210,8 @@ public sealed class SpectreRenderer : IRenderer
             return;
 
         _answerActive = false;
-        _markdown.Flush();
-        _out.WriteLine();
+        WriteSpinnerSafe(() => _markdown.Flush());
+        WriteLineSpinnerSafe(string.Empty);
         _out.Flush();
     }
 
@@ -226,51 +223,59 @@ public sealed class SpectreRenderer : IRenderer
         Activity(label: $"Running {toolName}");
 
         WriteIndent();
-        var arrow = Capabilities.Ansi ? Ansi.BoldCyan(Theme.ToolArrow.TrimEnd()) : Theme.ToolArrow.TrimEnd();
-        var name = Capabilities.Ansi ? Ansi.Bold(toolName) : toolName;
-        var args = Capabilities.Ansi ? Ansi.Gray(argumentSummary) : argumentSummary;
+        WriteSpinnerSafe(() =>
+        {
+            var arrow = Capabilities.Ansi ? Ansi.BoldCyan(Theme.ToolArrow.TrimEnd()) : Theme.ToolArrow.TrimEnd();
+            var name = Capabilities.Ansi ? Ansi.Bold(toolName) : toolName;
+            var args = Capabilities.Ansi ? Ansi.Gray(argumentSummary) : argumentSummary;
 
-        _out.Write($"{arrow} {name}");
-        if (!string.IsNullOrEmpty(args))
-            _out.Write($" {args}");
-        _out.WriteLine();
-        _out.Flush();
+            _out.Write($"{arrow} {name}");
+            if (!string.IsNullOrEmpty(args))
+                _out.Write($" {args}");
+            _out.WriteLine();
+        });
     }
 
     public void ToolResult(string toolName, string summary, TimeSpan elapsed, ToolOutcome outcome)
     {
-        Activity(label: "Thinking");
+        Activity();
 
         WriteIndent();
 
-        string icon;
-        Func<string, string> paint;
-        if (outcome == ToolOutcome.Success)
+        WriteSpinnerSafe(() =>
         {
-            icon = Theme.ResultOk.TrimEnd();
-            paint = Capabilities.Ansi ? Ansi.BoldGreen : PlainText;
-        }
-        else
-        {
-            icon = Theme.ResultFail.TrimEnd();
-            paint = Capabilities.Ansi ? Ansi.BoldRed : PlainText;
-        }
+            // The tool is done; drop the label so the spinner stays hidden while the
+            // model reasons about the result.
+            _spinnerLabel = null;
 
-        _out.Write(paint(icon));
-        _out.Write(' ');
+            string icon;
+            Func<string, string> paint;
+            if (outcome == ToolOutcome.Success)
+            {
+                icon = Theme.ResultOk.TrimEnd();
+                paint = Capabilities.Ansi ? Ansi.BoldGreen : PlainText;
+            }
+            else
+            {
+                icon = Theme.ResultFail.TrimEnd();
+                paint = Capabilities.Ansi ? Ansi.BoldRed : PlainText;
+            }
 
-        var body = string.IsNullOrEmpty(summary) ? toolName : $"{toolName}: {summary}";
-        _out.Write(Capabilities.Ansi ? Ansi.Dim(body) : body);
-
-        if (elapsed.TotalMilliseconds >= 1)
-        {
-            var timing = $"({FormatElapsed(elapsed)})";
+            _out.Write(paint(icon));
             _out.Write(' ');
-            _out.Write(Capabilities.Ansi ? Ansi.Gray(timing) : timing);
-        }
 
-        _out.WriteLine();
-        _out.Flush();
+            var body = string.IsNullOrEmpty(summary) ? toolName : $"{toolName}: {summary}";
+            _out.Write(Capabilities.Ansi ? Ansi.Dim(body) : body);
+
+            if (elapsed.TotalMilliseconds >= 1)
+            {
+                var timing = $"({FormatElapsed(elapsed)})";
+                _out.Write(' ');
+                _out.Write(Capabilities.Ansi ? Ansi.Gray(timing) : timing);
+            }
+
+            _out.WriteLine();
+        });
     }
 
     // --------------------------------------------------------------- messages
@@ -286,15 +291,13 @@ public sealed class SpectreRenderer : IRenderer
     public void Write(string text)
     {
         Activity();
-        _out.Write(text);
-        _out.Flush();
+        WriteSpinnerSafe(text);
     }
 
     public void WriteLine(string text = "")
     {
         Activity();
-        _out.WriteLine(text);
-        _out.Flush();
+        WriteLineSpinnerSafe(text);
     }
 
     public void Flush() => _out.Flush();
@@ -307,18 +310,29 @@ public sealed class SpectreRenderer : IRenderer
         Activity();
 
         WriteIndent();
-        _out.WriteLine(string.IsNullOrEmpty(message) ? style(icon) : $"{style(icon)} {message}");
-        _out.Flush();
+        WriteLineSpinnerSafe(string.IsNullOrEmpty(message) ? style(icon) : $"{style(icon)} {message}");
     }
 
-    private void WriteIndent()
+    /// <summary>
+    /// Writes content while holding the gate and with any spinner cleared, so the
+    /// background spinner can never interleave with (and overwrite) a partial line.
+    /// </summary>
+    private void WriteSpinnerSafe(Action write)
     {
         lock (_gate)
         {
             ClearSpinnerLocked();
+            write();
         }
+    }
 
-        _out.Write("  ");
+    private void WriteSpinnerSafe(string text) => WriteSpinnerSafe(() => _out.Write(text));
+
+    private void WriteLineSpinnerSafe(string text) => WriteSpinnerSafe(() => _out.WriteLine(text));
+
+    private void WriteIndent()
+    {
+        WriteSpinnerSafe(() => _out.Write("  "));
     }
 
     private void Activity(string? label = null)
@@ -339,7 +353,6 @@ public sealed class SpectreRenderer : IRenderer
 
         _spinnerCts = new CancellationTokenSource();
         var token = _spinnerCts.Token;
-        var started = _turnStartedUtc;
 
         _spinnerTask = Task.Run(async () =>
         {
@@ -363,10 +376,15 @@ public sealed class SpectreRenderer : IRenderer
                     if ((DateTime.UtcNow - _lastActivityUtc).TotalMilliseconds < IdleThresholdMs)
                         continue;
 
-                    var elapsed = TimeSpan.FromTicks(DateTime.UtcNow.Ticks - started.Ticks);
-                    var text = $"{_frames[frame++ % _frames.Length]} {_spinnerLabel} ({FormatElapsed(elapsed)})";
-                    _out.Write($"\r{Ansi.Dim(Theme.Truncate(text, Math.Min(60, Capabilities.Width - 2)))}{Ansi.ClearToEndOfLine}");
-                    _out.Flush();
+                    // Only draw over an empty line (or the line this spinner already
+                    // owns), so streaming text is never clobbered. No elapsed timer:
+                    // it made the line churn on every tick and scramble the display.
+                    if (!_spinnerVisible && !_out.AtLineStart)
+                        continue;
+
+                    var text = $"{_frames[frame++ % _frames.Length]} {_spinnerLabel}";
+                    _raw.Write($"\r{Ansi.Dim(Theme.Truncate(text, Math.Min(60, Capabilities.Width - 2)))}{Ansi.ClearToEndOfLine}");
+                    _raw.Flush();
                     _spinnerVisible = true;
                 }
             }
@@ -379,7 +397,7 @@ public sealed class SpectreRenderer : IRenderer
             return;
 
         _spinnerVisible = false;
-        _out.Write($"\r{Ansi.ClearToEndOfLine}");
+        _raw.Write($"\r{Ansi.ClearToEndOfLine}");
     }
 
     private void StopSpinner()
@@ -434,13 +452,63 @@ public sealed class SpectreRenderer : IRenderer
     private void SafeWrite(Action action)
     {
         Activity();
-        try
+        WriteSpinnerSafe(() =>
         {
-            action();
+            try
+            {
+                action();
+            }
+            catch (Exception ex) when (ex is IOException or ArgumentException)
+            {
+                // A broken pipe or a hostile console must not take the agent down.
+            }
+        });
+    }
+
+    /// <summary>
+    /// TextWriter wrapper that tracks whether the cursor sits at the start of a line,
+    /// so the idle spinner knows when it is safe to draw without overwriting text that
+    /// is still streaming. The spinner and spinner-clear writes bypass the wrapper
+    /// (they write to the raw writer), so tracked column and physical cursor agree.
+    /// </summary>
+    private sealed class TrackingWriter : TextWriter
+    {
+        private readonly TextWriter _inner;
+        private int _column;
+
+        public TrackingWriter(TextWriter inner) => _inner = inner;
+
+        /// <summary>True when nothing has been written on the current line yet.</summary>
+        public bool AtLineStart => _column == 0;
+
+        public override Encoding Encoding => _inner.Encoding;
+
+        public override void Flush() => _inner.Flush();
+
+        public override void Write(char value)
+        {
+            if (value == '\n' || value == '\r')
+                _column = 0;
+            else
+                _column++;
+
+            _inner.Write(value);
         }
-        catch (Exception ex) when (ex is IOException or ArgumentException)
+
+        public override void Write(string? value)
         {
-            // A broken pipe or a hostile console must not take the agent down.
+            if (value is not null)
+            {
+                foreach (var c in value)
+                {
+                    if (c == '\n' || c == '\r')
+                        _column = 0;
+                    else
+                        _column++;
+                }
+            }
+
+            _inner.Write(value);
         }
     }
 }

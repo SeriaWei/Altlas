@@ -21,6 +21,10 @@ public sealed class Theme
     public string ResultFail => Unicode ? "✗ " : "XX ";
     public string ResultWarn => Unicode ? "⚠ " : "!! ";
     public string Accent => Unicode ? "⚡ " : "* ";
+    /// <summary>Prefix of the live indicator shown at the prompt while background work runs.</summary>
+    public string BusyIcon => Unicode ? "⏳ " : "* ";
+    /// <summary>Separator between the parts of the live busy indicator.</summary>
+    public string StatusSeparator => Unicode ? " ﾷ " : " | ";
     public string ThinkingOpen => Unicode ? "── thinking ──" : "-- thinking --";
     public string ThinkingClose => Unicode ? "── end thinking ──" : "-- end thinking --";
     public string Ellipsis => "...";

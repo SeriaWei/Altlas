@@ -269,6 +269,66 @@ public class LineEditorTests
     }
 
     [Fact]
+    public void StatusProvider_IsRenderedAfterTheBuffer()
+    {
+        var input = new FakeConsoleInput().Add("hi").Add(ConsoleKey.Enter);
+        var (editor, writer, _) = Create(input);
+        editor.StatusProvider = () => "sub:1 running";
+
+        editor.Read("> ");
+
+        var text = writer.ToString();
+        Assert.Contains("hi", text);
+        Assert.Contains("sub:1 running", text);
+    }
+
+    [Fact]
+    public void StatusProvider_UpdatesOnRedraw()
+    {
+        // Draw runs before every key press, so successive redraws pick up the new status.
+        var input = new FakeConsoleInput().Add("a").Add("b").Add(ConsoleKey.Enter);
+        var (editor, writer, _) = Create(input);
+        var calls = 0;
+        editor.StatusProvider = () => $"v{calls++}";
+
+        editor.Read("> ");
+
+        var text = writer.ToString();
+        Assert.Contains("v0", text);
+        Assert.Contains("v1", text);
+    }
+
+    [Fact]
+    public void StatusProvider_EmptyValueLeavesTheRowClean()
+    {
+        var input = new FakeConsoleInput().Add("hi").Add(ConsoleKey.Enter);
+        var (editor, writer, _) = Create(input);
+        editor.StatusProvider = () => string.Empty;
+
+        editor.Read("> ");
+
+        var drawn = writer.ToString().Split('\r')[^2];
+        Assert.Equal("> hi", Ansi.Strip(drawn));
+    }
+
+    [Fact]
+    public void ClearInputRow_RemovesTheDrawnContent()
+    {
+        // Type into the buffer, then interrupt the wait so Read returns with the draft intact.
+        var input = new FakeConsoleInput().Add("abc");
+        var (editor, writer, _) = Create(input);
+        var polls = 0;
+        editor.WakeRequested = () => ++polls > 3;
+        editor.StatusProvider = () => "sub:1";
+
+        editor.Read("> ");
+        editor.ClearInputRow();
+
+        var drawn = writer.ToString().Split('\r').Last();
+        Assert.Equal(string.Empty, drawn.TrimEnd('\x1b', '[', 'K'));
+    }
+
+    [Fact]
     public void NonInteractiveEditor_FallsBackToReadLine()
     {
         var caps = Caps with { Interactive = false };

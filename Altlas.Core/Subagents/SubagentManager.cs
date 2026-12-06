@@ -113,15 +113,6 @@ public sealed class SubagentManager : IDisposable
     /// </summary>
     public event Action<SubagentTask>? TaskCompleted;
 
-
-    /// <summary>
-    /// Raised when a task finishes while the main agent is idle: the result is injected
-    /// into the main session and <see cref="NotifyMainAgent"/> runs a follow-up turn so the
-    /// main agent can act on it without polling. Null while a turn is in flight (the caller
-    /// queues the notification instead), so completions are never injected mid-turn.
-    /// </summary>
-    public Func<SubagentTask, Task>? NotifyMainAgent { get; set; }
-
     /// <summary>
     /// Creates a manager with the given runner.
     /// </summary>
@@ -224,24 +215,10 @@ public sealed class SubagentManager : IDisposable
             task.MarkFailed(ex.Message);
         }
 
-        // Notify listeners: the REPL surfaces the completion, and when the main agent is
-        // idle the result is injected into its session and a follow-up turn runs, so the
-        // main agent never has to poll GetSubagentResult.
+        // Notify listeners: the REPL surfaces the completion, queues it, and injects the
+        // result into the session on the main thread, so the main agent never has to poll
+        // GetSubagentResult.
         TaskCompleted?.Invoke(task);
-
-        var notify = NotifyMainAgent;
-        if (notify is not null)
-        {
-            try
-            {
-                await notify(task);
-            }
-            catch
-            {
-                // A failed notification must not tear down the tracking task; the REPL's
-                // queued-notification fallback still delivers the result.
-            }
-        }
     }
 
     private string NextId()

@@ -3,6 +3,7 @@ using System.Text;
 using Altlas.Core;
 using Altlas.Core.Configuration;
 using Altlas.Core.Subagents;
+using Altlas.Tools;
 using Altlas.Ui;
 
 namespace Altlas.Cli;
@@ -31,7 +32,6 @@ public sealed class Repl : IDisposable
     // so nothing is printed from a non-main thread and the editor can be woken.
     private readonly ConcurrentQueue<SubagentTask> _pendingNotifications = new();
     private volatile bool _wakeRequested;
-    private volatile bool _turnActive;
 
     public Repl(IRenderer renderer, AgentRuntime runtime, LineEditor editor, HistoryStore history)
     {
@@ -42,22 +42,11 @@ public sealed class Repl : IDisposable
         _editor.CancelRequested = () => _cancelRequested;
         _editor.WakeRequested = () => _wakeRequested;
 
-        // When a background subagent finishes, queue a notification and wake the editor
-        // so the idle REPL notices promptly instead of waiting for the next keypress.
+        // Single delivery path: queue every completion and wake the editor so the idle
+        // REPL notices promptly instead of waiting for the next keypress. No printing
+        // happens here - the worker thread must never touch the renderer; the drain loop
+        // on the main thread does all rendering and session mutation.
         runtime.Subagents.TaskCompleted += OnSubagentCompleted;
-
-        // Fast path: when the main agent is idle, deliver the result immediately by
-        // injecting it into the session and running a follow-up turn. While a turn is in
-        // flight this stays null and the queued fallback above handles delivery instead.
-        runtime.Subagents.NotifyMainAgent = task =>
-        {
-            if (_turnActive)
-                return Task.CompletedTask;
-
-            _turnActive = true;
-            _wakeRequested = true;
-            return DeliverSubagentNotificationAsync(task);
-        };
 
         runtime.SetCallbacks(
             onThinking: chunk => _renderer.ThinkingChunk(chunk),
@@ -67,6 +56,11 @@ public sealed class Repl : IDisposable
                 $"~{report.TokensBefore:N0} -> ~{report.TokensAfter:N0} tokens"));
 
         _commands = BuildCommands();
+
+        // Live indicator at the prompt: how many background subagents and commands are
+        // still running. The editor repaints the row several times a second, so the
+        // suffix (and the elapsed time it carries) updates on its own.
+        _editor.StatusProvider = BuildRunningSuffix;
     }
 
     /// <summary>Prints the welcome banner.</summary>
@@ -168,7 +162,6 @@ public sealed class Repl : IDisposable
     {
         _runtime.Snapshots.BeginTurn();
         _turnCts = new CancellationTokenSource();
-        _turnActive = true;
 
         _renderer.TurnStarted();
 
@@ -206,7 +199,6 @@ public sealed class Repl : IDisposable
         }
         finally
         {
-            _turnActive = false;
             _turnCts.Dispose();
             _turnCts = null;
         }
@@ -373,7 +365,14 @@ public sealed class Repl : IDisposable
     private void MaybePrintStatus()
     {
         var session = _runtime.Session;
-        var key = $"{_runtime.ModelRef}|{_runtime.ThinkingEffort}|{session.EstimatedTokens / 1000}|{session.IsCompressed}";
+
+        // Background work counts toward the key so the line is reprinted when a task
+        // starts or finishes even though model and context did not change.
+        var runningSubs = _runtime.Subagents.List().Count(t => t.State is SubagentState.Queued or SubagentState.Running);
+        var doneSubs = _runtime.Subagents.List().Count(t => t.State is not (SubagentState.Queued or SubagentState.Running));
+        var runningCmds = _runtime.Background.Running.Count;
+
+        var key = $"{_runtime.ModelRef}|{_runtime.ThinkingEffort}|{session.EstimatedTokens / 1000}|{session.IsCompressed}|{runningSubs}|{doneSubs}|{runningCmds}";
 
         if (key == _lastStatusKey)
             return;
@@ -392,19 +391,67 @@ public sealed class Repl : IDisposable
             parts.Add("compacted");
 
         // Background subagent indicator: how many are still running.
-        var running = 0;
-        var done = 0;
-        foreach (var t in _runtime.Subagents.List())
-        {
-            if (t.State is SubagentState.Queued or SubagentState.Running) running++;
-            else done++;
-        }
-        if (running > 0) parts.Add($"sub:{running} running");
-        else if (done > 0) parts.Add($"sub:{done} done");
+        if (runningSubs > 0) parts.Add($"sub:{runningSubs} running");
+        else if (doneSubs > 0) parts.Add($"sub:{doneSubs} done");
 
-        var line = string.Join(" · ", parts) + $" · {_runtime.WorkingDirectory}";
+        // Background commands are polled by the model, but they still deserve a visible
+        // indicator while they run.
+        if (runningCmds > 0) parts.Add($"cmd:{runningCmds} running");
+
+        var line = string.Join(_renderer.Theme.StatusSeparator, parts) + _renderer.Theme.StatusSeparator + _runtime.WorkingDirectory;
         _renderer.WriteLine(_renderer.Capabilities.Ansi ? Ansi.Gray(line) : line);
     }
+
+    /// <summary>
+    /// Live indicator appended to the prompt line: how many background subagents and
+    /// commands are still running plus the longest elapsed time, so time visibly passes
+    /// while long work runs. Empty when nothing is running.
+    /// </summary>
+    private string BuildRunningSuffix()
+    {
+        var runningSubs = _runtime.Subagents.List()
+            .Where(t => t.State is SubagentState.Queued or SubagentState.Running)
+            .ToList();
+        var runningCmds = _runtime.Background.Running;
+
+        if (runningSubs.Count == 0 && runningCmds.Count == 0)
+            return string.Empty;
+
+        var parts = new List<string>(2);
+        if (runningSubs.Count > 0) parts.Add($"sub:{runningSubs.Count}");
+        if (runningCmds.Count > 0) parts.Add($"cmd:{runningCmds.Count}");
+
+        var longest = LongestElapsed(runningSubs, runningCmds);
+        if (longest is { } elapsed)
+            parts.Add(FormatElapsed(elapsed));
+
+        return $"{_renderer.Theme.BusyIcon}{string.Join(_renderer.Theme.StatusSeparator, parts)}";
+    }
+
+    private static TimeSpan? LongestElapsed(List<SubagentTask> subs, IReadOnlyList<BackgroundCommand> cmds)
+    {
+        TimeSpan? longest = null;
+
+        foreach (var sub in subs)
+            if (longest is null || sub.Elapsed > longest)
+                longest = sub.Elapsed;
+
+        foreach (var cmd in cmds)
+        {
+            var elapsed = TimeSpan.FromSeconds(cmd.ElapsedSeconds);
+            if (longest is null || elapsed > longest)
+                longest = elapsed;
+        }
+
+        return longest;
+    }
+
+    private static string FormatElapsed(TimeSpan elapsed) =>
+        elapsed.TotalSeconds < 1
+            ? $"{elapsed.TotalMilliseconds:0}ms"
+            : elapsed.TotalSeconds < 60
+                ? $"{elapsed.TotalSeconds:0.#}s"
+                : $"{(int)elapsed.TotalMinutes}m{elapsed.Seconds:00}s";
 
     // --------------------------------------------------- subagent notifications
 
@@ -440,34 +487,15 @@ public sealed class Repl : IDisposable
         if (delivered.Count == 0)
             return;
 
+        // The editor's row still shows the half-typed prompt; clear it so the
+        // notification does not get glued onto it.
+        _editor.ClearInputRow();
+
         foreach (var task in delivered)
             _renderer.Info(FormatCompletionLine(task));
 
         var message = BuildNotificationMessage(delivered);
         await RunTurnAsync(message);
-    }
-
-    /// <summary>
-    /// Delivers a single completed subagent task to the main agent immediately (event-driven
-    /// fast path used when the main agent is idle). Prints the completion line, injects the
-    /// result into the session, and runs a follow-up turn so the main agent can act on it
-    /// without polling GetSubagentResult.
-    /// </summary>
-    private async Task DeliverSubagentNotificationAsync(SubagentTask task)
-    {
-        try
-        {
-            _renderer.Info(FormatCompletionLine(task));
-            var message = BuildNotificationMessage(new[] { task });
-            await RunTurnAsync(message);
-        }
-        catch (Exception ex)
-        {
-            _renderer.Error($"Failed to deliver subagent notification: {ex.Message}");
-            // Fall back to the queued path so the result is not lost.
-            _pendingNotifications.Enqueue(task);
-            _wakeRequested = true;
-        }
     }
 
     private static string FormatCompletionLine(SubagentTask task) => task.State switch
@@ -669,6 +697,33 @@ public sealed class Repl : IDisposable
                     .ToList<IReadOnlyList<string>>();
 
                 ctx.Renderer.Table("Background subagent tasks", ["ID", "State", "Agent", "Elapsed", "Task"], rows);
+                return Task.FromResult(CommandOutcome.Continue);
+            }));
+
+        registry.Register(new Command(
+            "commands", ["cmds", "bg"],
+            "List background commands",
+            "",
+            ctx =>
+            {
+                var all = ctx.Runtime.Background.All;
+                if (all.Count == 0)
+                {
+                    ctx.Renderer.Info("No background commands.");
+                    return Task.FromResult(CommandOutcome.Continue);
+                }
+
+                var rows = all
+                    .Select(c => new[]
+                    {
+                        c.Id,
+                        DescribeCommandState(c),
+                        $"{c.ElapsedSeconds:0.#}s",
+                        Truncate(c.Command.Replace("\n", " "), 60),
+                    })
+                    .ToList<IReadOnlyList<string>>();
+
+                ctx.Renderer.Table("Background commands", ["ID", "State", "Elapsed", "Command"], rows);
                 return Task.FromResult(CommandOutcome.Continue);
             }));
 
@@ -923,6 +978,13 @@ public sealed class Repl : IDisposable
         ApiKeySource.UserAuth => "~/.altlas/auth.json",
         ApiKeySource.AppSettings => "appsettings.json",
         _ => "(none)",
+    };
+
+    private static string DescribeCommandState(BackgroundCommand command) => command.State switch
+    {
+        BackgroundCommandState.Running => "running",
+        BackgroundCommandState.Killed => "killed",
+        _ => $"exit {command.ExitCode}",
     };
 
     private static string Truncate(string value, int max) =>

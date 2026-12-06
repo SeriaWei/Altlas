@@ -139,21 +139,17 @@ public class SubagentManagerTests
     }
 
     [Fact]
-    public async Task NotifyMainAgent_InvokedAfterCompletion_WithResult()
+    public async Task TaskCompleted_CarriesResultAfterCompletion()
     {
-        // The push-based delivery path: when the main agent is idle, the manager must
-        // hand the finished task to NotifyMainAgent so the result reaches the session
-        // without the main agent polling GetSubagentResult.
+        // Single delivery path: the manager raises TaskCompleted once the task finishes and
+        // the surfaced task already carries its result, so the REPL can inject it into the
+        // session without the main agent polling GetSubagentResult.
         var tcs = new TaskCompletionSource<SubagentRunOutcome>();
         var runner = new SubagentRunner((_, _, _) => tcs.Task);
         using var mgr = new SubagentManager(runner);
 
         var delivered = new TaskCompletionSource<SubagentTask>();
-        mgr.NotifyMainAgent = task =>
-        {
-            delivered.TrySetResult(task);
-            return Task.CompletedTask;
-        };
+        mgr.TaskCompleted += t => delivered.TrySetResult(t);
 
         var id = mgr.Start(Def(), "notify me");
         tcs.SetResult(new SubagentRunOutcome("the answer", 1, 0, TimeSpan.Zero, false));
@@ -166,43 +162,48 @@ public class SubagentManagerTests
     }
 
     [Fact]
-    public async Task NotifyMainAgent_NotInvokedWhenNull()
+    public async Task TaskCompleted_FiresExactlyOncePerTask()
     {
-        // Mid-turn (NotifyMainAgent == null) the queued fallback in the REPL handles
-        // delivery, so the manager must not throw or block.
+        // The completion event is the sole notification signal; it must fire once per task
+        // regardless of outcome so downstream consumers can rely on it.
         var tcs = new TaskCompletionSource<SubagentRunOutcome>();
         var runner = new SubagentRunner((_, _, _) => tcs.Task);
         using var mgr = new SubagentManager(runner);
 
+        var count = 0;
         var seen = new TaskCompletionSource<SubagentTask>();
-        mgr.TaskCompleted += t => seen.TrySetResult(t);
+        mgr.TaskCompleted += _ =>
+        {
+            count++;
+            seen.TrySetResult(seen.Task.IsCompleted ? null! : default!);
+        };
 
-        var id = mgr.Start(Def(), "queued fallback");
+        mgr.Start(Def(), "counted");
         tcs.SetResult(new SubagentRunOutcome("ok", 1, 0, TimeSpan.Zero, false));
 
-        var completed = await seen.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(id, completed.Id);
-        Assert.Equal(SubagentState.Completed, completed.State);
+        await seen.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        // Allow the tracking task to fully settle.
+        await Task.Delay(50);
+        Assert.Equal(1, count);
     }
 
     [Fact]
-    public async Task NotifyMainAgent_FailureDoesNotBreakTracking()
+    public async Task TaskCompleted_FiresOnFailureWithFailedState()
     {
-        // A throwing notifier must not surface as a failed task; TaskCompleted still fires.
+        // A failing task still raises TaskCompleted with a Failed state so the REPL can
+        // surface the failure; it must not throw out of the tracking path.
         var tcs = new TaskCompletionSource<SubagentRunOutcome>();
-        var runner = new SubagentRunner((_, _, _) => tcs.Task);
+        var runner = new SubagentRunner((_, _, _) => Task.FromException<SubagentRunOutcome>(
+            new InvalidOperationException("boom")));
         using var mgr = new SubagentManager(runner);
-
-        mgr.NotifyMainAgent = _ => throw new InvalidOperationException("delivery failed");
 
         var seen = new TaskCompletionSource<SubagentTask>();
         mgr.TaskCompleted += t => seen.TrySetResult(t);
 
         mgr.Start(Def(), "resilient");
-        tcs.SetResult(new SubagentRunOutcome("ok", 1, 0, TimeSpan.Zero, false));
 
         var completed = await seen.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(SubagentState.Completed, completed.State);
+        Assert.Equal(SubagentState.Failed, completed.State);
     }
 }
 

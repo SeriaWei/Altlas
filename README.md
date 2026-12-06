@@ -282,6 +282,8 @@ Every command works with or without a leading slash (`/model` and `model` are th
 | `/model [ref]` | `m` | List models (with each provider's key source) or switch (`provider:model`) |
 | `/thinking [lvl]` | `think`, `t` | Show or set reasoning effort (`off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`) |
 | `/agents` | `instructions` | Reload AGENTS.md without restarting |
+| `/subagents` | `sub`, `sa` | List background subagent tasks (state, agent, elapsed) |
+| `/commands` | `cmds`, `bg` | List background commands (state, elapsed) |
 | `/context` | `ctx` | Token usage, budget, compression state |
 | `/compact` | `compress` | Compress the conversation now |
 | `/tools` | `tool` | List the tools available to the agent |
@@ -294,6 +296,20 @@ Every command works with or without a leading slash (`/model` and `model` are th
 
 Anything that is not a command is sent to the model. A trailing `\` continues the line,
 so multi-line prompts stay on one visual row.
+
+### Live background indicator
+
+While a background subagent or background command is running, the prompt line carries a
+live indicator that updates on its own:
+
+```
+❯ refactor the parser                              ⏳ sub:1 ﾷ cmd:2 ﾷ 3m12s
+```
+
+It shows how many subagents (`sub:N`) and commands (`cmd:N`) are still running plus the
+longest elapsed time, so it is clear at a glance that work is in progress and how long
+it has been going. The indicator disappears when everything finishes. `/subagents` and
+`/commands` list the details (state, elapsed, task text) of everything tracked.
 
 ### Keyboard
 
@@ -453,7 +469,7 @@ Altlas/
 │   ├── CommandRegistry.cs     # Commands, aliases, typo suggestions
 │   └── ToolPresentation.cs    # Renderer bridge for tool traffic
 │   └── appsettings.json
-└── Altlas.Tests/         # Unit tests (294 tests)
+└── Altlas.Tests/         # Unit tests (323 tests)
     ├── AgentEngineTests.cs
     ├── AgentStreamingTests.cs
     ├── AgentsMdLoaderTests.cs
