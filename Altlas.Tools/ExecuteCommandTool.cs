@@ -263,66 +263,6 @@ public sealed class ExecuteCommandTool : IToolFormatter
         }
     }
 
-    private static void ConfigureShell(ProcessStartInfo psi, string command)
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            psi.FileName = ResolveShell();
-
-            // EncodedCommand carries the command as base64 UTF-16LE, which sidesteps
-            // every quoting problem (nested quotes, $variables, backticks).
-            var encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(command));
-            psi.ArgumentList.Add("-NoProfile");
-            psi.ArgumentList.Add("-NonInteractive");
-            psi.ArgumentList.Add("-EncodedCommand");
-            psi.ArgumentList.Add(encoded);
-        }
-        else
-        {
-            psi.FileName = "/bin/bash";
-            psi.ArgumentList.Add("-c");
-            psi.ArgumentList.Add(command);
-        }
-    }
-
-    private static string? _cachedShell;
-
-    /// <summary>
-    /// Resolves the PowerShell executable once per process: prefers PowerShell 7 (pwsh)
-    /// when it is installed, otherwise falls back to Windows PowerShell. Shared with the
-    /// background command manager so both launch the same shell.
-    /// </summary>
-    internal static string ResolveShell()
-    {
-        if (_cachedShell is not null)
-            return _cachedShell;
-
-        _cachedShell = "powershell.exe";
-
-        try
-        {
-            var probe = new ProcessStartInfo
-            {
-                FileName = "pwsh.exe",
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            };
-            probe.ArgumentList.Add("-NoProfile");
-            probe.ArgumentList.Add("-NonInteractive");
-            probe.ArgumentList.Add("-Command");
-            probe.ArgumentList.Add("$host.Version.Major");
-
-            using var probeProcess = Process.Start(probe);
-            if (probeProcess is not null && probeProcess.WaitForExit(3000) && probeProcess.ExitCode == 0)
-                _cachedShell = "pwsh.exe";
-        }
-        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
-        {
-            // pwsh not on PATH: keep Windows PowerShell.
-        }
-
-        return _cachedShell;
-    }
+    private static void ConfigureShell(ProcessStartInfo psi, string command) =>
+        ShellConfiguration.Configure(psi, command);
 }

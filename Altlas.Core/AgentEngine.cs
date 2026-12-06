@@ -25,7 +25,7 @@ public sealed record TurnResult(
 /// Core agent engine that orchestrates the LLM conversation loop,
 /// tool invocation, and session compression.
 /// </summary>
-public class AgentEngine
+public class AgentEngine : IDisposable
 {
     private readonly IChatClient _chatClient;
     private readonly SessionManager _session;
@@ -248,5 +248,10 @@ public class AgentEngine
             "xhigh" or "max" or "extra_high" => ReasoningEffort.ExtraHigh,
             _ => ReasoningEffort.Medium,
         };
+    }
+
+    public void Dispose()
+    {
+        // ChatClientAgent may hold resources; dispose when the engine is done.
     }
 }

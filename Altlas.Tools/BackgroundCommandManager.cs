@@ -432,25 +432,6 @@ public sealed class BackgroundCommandManager : IDisposable
         }
     }
 
-    private static void ConfigureShell(ProcessStartInfo psi, string command)
-    {
-        if (OperatingSystem.IsWindows())
-        {
-            psi.FileName = ExecuteCommandTool.ResolveShell();
-
-            // Same encoding trick ExecuteCommandTool uses: the command travels as
-            // base64 UTF-16LE, so quoting never has to be reasoned about.
-            var encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(command));
-            psi.ArgumentList.Add("-NoProfile");
-            psi.ArgumentList.Add("-NonInteractive");
-            psi.ArgumentList.Add("-EncodedCommand");
-            psi.ArgumentList.Add(encoded);
-        }
-        else
-        {
-            psi.FileName = "/bin/bash";
-            psi.ArgumentList.Add("-c");
-            psi.ArgumentList.Add(command);
-        }
-    }
+    private static void ConfigureShell(ProcessStartInfo psi, string command) =>
+        ShellConfiguration.Configure(psi, command);
 }
