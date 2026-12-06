@@ -44,7 +44,7 @@ public sealed class AgentRuntime : IDisposable
 
         Tools = ToolRegistry.CreateTools(workingDirectory, Background, Subagents, subagentDefinitions);
         _snapshots = new FileSnapshotStore();
-        _store = new SessionStore();
+        _store = new SessionStore(workspaceDirectory: workingDirectory);
 
         // Tools run without confirmation; snapshots make the turn reversible with /undo.
         Guard = new ToolGuard(_snapshots, ResolvePath)

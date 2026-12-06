@@ -16,7 +16,7 @@ A general-purpose AI Agent CLI built on .NET 10, C#, and Microsoft Agent Framewo
 - **Formatted Console UI** — Spectre.Console panels and tables, incremental Markdown rendering, colored tool lines, idle spinner
 - **No Confirmation Prompts** — Tools run straight away; `/undo` makes a turn reversible
 - **Undo** — `/undo` restores the files a turn touched
-- **Session Persistence** — Sessions are saved to `~/.altlas/sessions`; resume with `/resume` or `--continue`
+- **Session Persistence** — Sessions are saved per workspace under `~/.altlas/sessions/<workspace>`; resume with `/resume` or `--continue`
 - **Rich REPL** — Command history, Tab completion, Ctrl+C to interrupt a turn, status line, `/help`
 - **Session Compression** — Dual-history system: original history for display, compressed summary for LLM context; `/context` shows usage
 - **AGENTS.md** — Project-level instructions loaded automatically and injected as the agent's system prompt
@@ -387,8 +387,7 @@ What keeps a run safe instead:
 
 ## Sessions
 
-Sessions are stored as JSONL under `~/.altlas/sessions/` (override with `ALTLAS_HOME`).
-They are saved automatically on exit and can be saved explicitly with `/save`.
+Sessions are stored as JSONL under `~/.altlas/sessions/<workspace>/` (override with `ALTLAS_HOME`), where `<workspace>` is the working directory with every character that is illegal in a directory name replaced by `-` — for example `D:\Projects\Altlas` becomes `D--Projects-Altlas`. Sessions from different workspaces are kept apart, so `/sessions`, `/resume`, and `--continue` only ever see the current workspace's conversations. They are saved automatically on exit and can be saved explicitly with `/save`.
 
 ```
 > /sessions
@@ -425,7 +424,7 @@ Altlas/
 ├── Altlas.Core/          # Agent engine, session management, config
 │   ├── AgentEngine.cs         # Agent loop: streaming answer + thinking, cancellation, TurnResult
 │   ├── SessionManager.cs      # Dual-history compression, token estimate, tool-call history
-│   ├── SessionStore.cs        # ~/.altlas/sessions persistence (JSONL)
+│   ├── SessionStore.cs        # Per-workspace session persistence (JSONL)
 │   ├── FileSnapshotStore.cs   # Pre-change snapshots backing /undo
 │   ├── ToolGuard.cs           # Snapshots + observer notification per tool call
 │   ├── ToolPolicy.cs          # Which tools mutate files, path extraction

@@ -82,6 +82,50 @@ public class SessionStoreTests : IDisposable
     }
 
     [Fact]
+    public void DefaultDirectory_EncodesWorkspaceIntoSubdirectory()
+    {
+        var store = new SessionStore(workspaceDirectory: @"D:\Projects\Altlas");
+
+        Assert.Equal("D--Projects-Altlas", Path.GetFileName(store.DirectoryPath));
+    }
+
+    [Fact]
+    public void DefaultDirectory_WithoutWorkspace_UsesPlainRoot()
+    {
+        var store = new SessionStore();
+
+        Assert.Equal("sessions", Path.GetFileName(store.DirectoryPath));
+    }
+
+    [Fact]
+    public void Save_UnderEncodedWorkspaceDirectory()
+    {
+        var store = new SessionStore(workspaceDirectory: @"D:\Projects\Altlas");
+        var session = new SessionManager();
+        session.AddUserMessage("hello");
+
+        var id = store.Save(session);
+
+        Assert.True(File.Exists(Path.Combine(store.DirectoryPath, id + ".jsonl")));
+    }
+
+    [Fact]
+    public void Workspaces_ArePartitioned()
+    {
+        var first = new SessionStore(workspaceDirectory: @"D:\Projects\A");
+        var second = new SessionStore(workspaceDirectory: @"D:\Projects\B");
+
+        Assert.NotEqual(first.DirectoryPath, second.DirectoryPath);
+
+        var session = new SessionManager();
+        session.AddUserMessage("in A");
+        first.Save(session, "aaa");
+
+        Assert.Empty(second.List());
+        Assert.Null(second.Load("aaa"));
+    }
+
+    [Fact]
     public void Load_UnknownId_ReturnsNull()
     {
         var store = new SessionStore(_directory.Path);

@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.AI;
@@ -20,9 +21,10 @@ public sealed record SessionInfo(
     string Title);
 
 /// <summary>
-/// Persists conversations to <c>~/.altlas/sessions/&lt;id&gt;.jsonl</c> so a session can be
-/// resumed after the process exits. One JSON object per line keeps files append-friendly
-/// and readable by other tools.
+/// Persists conversations to <c>~/.altlas/sessions/&lt;workspace&gt;/&lt;id&gt;.jsonl</c> so a session can be
+/// resumed after the process exits. Sessions are partitioned by workspace directory so
+/// conversations from different projects never mix. One JSON object per line keeps files
+/// append-friendly and readable by other tools.
 /// </summary>
 public sealed class SessionStore
 {
@@ -31,22 +33,48 @@ public sealed class SessionStore
 
     private readonly string _directory;
 
-    public SessionStore(string? directory = null)
+    /// <param name="directory">Explicit session directory (tests); overrides the default.</param>
+    /// <param name="workspaceDirectory">Workspace whose sessions are stored; encoded into the default directory.</param>
+    public SessionStore(string? directory = null, string? workspaceDirectory = null)
     {
-        _directory = directory ?? DefaultDirectory();
+        _directory = directory ?? DefaultDirectory(workspaceDirectory);
     }
 
     /// <summary>Absolute path of the session directory.</summary>
     public string DirectoryPath => _directory;
 
-    public static string DefaultDirectory()
+    public static string DefaultDirectory(string? workspaceDirectory = null)
     {
         var home = Environment.GetEnvironmentVariable("ALTLAS_HOME");
         if (string.IsNullOrWhiteSpace(home))
             home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
-        return Path.Combine(home, ".altlas", "sessions");
+        var root = Path.Combine(home, ".altlas", "sessions");
+        return workspaceDirectory is null
+            ? root
+            : Path.Combine(root, EncodeWorkspace(workspaceDirectory));
     }
+
+    /// <summary>
+    /// Encodes a workspace path into a name safe to use as a directory name on every
+    /// platform: characters that cannot appear in a directory name are replaced with '-'.
+    /// For example <c>D:\Projects\Altlas</c> becomes <c>D--Projects-Altlas</c>.
+    /// </summary>
+    public static string EncodeWorkspace(string path)
+    {
+        var sb = new StringBuilder(path.Length);
+        foreach (var c in path)
+        {
+            sb.Append(IsDirectorySafe(c) ? c : '-');
+        }
+
+        // Trailing dots and spaces are invalid in directory names on Windows.
+        var name = sb.ToString().TrimEnd('.', ' ');
+        return string.IsNullOrEmpty(name) ? "root" : name;
+    }
+
+    private static bool IsDirectorySafe(char c) =>
+        char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-';
 
     /// <summary>
     /// Writes the session to disk and returns its id.
