@@ -4,7 +4,7 @@ using Altlas.Core.Configuration;
 using Altlas.Core.Subagents;
 using Altlas.Tools;
 
-namespace Altlas.Cli;
+namespace Altlas.Host;
 
 /// <summary>
 /// Owns the mutable runtime state: model, session, engine, tool guard, and background

@@ -1,7 +1,7 @@
 using Microsoft.Extensions.Configuration;
 using Altlas.Core.Configuration;
 
-namespace Altlas.Cli;
+namespace Altlas.Host;
 
 /// <summary>Where the loaded configuration came from.</summary>
 /// <param name="Path">Absolute path of the file that was loaded.</param>

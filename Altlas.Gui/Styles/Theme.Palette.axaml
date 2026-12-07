@@ -1,0 +1,130 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+  <!--
+    Modern palette with built-in light/dark variants. Variant-independent tokens
+    (fonts, radii) live at the top level; every Brush.* is defined per ThemeVariant so a
+    DynamicResource reference follows RequestedThemeVariant automatically.
+  -->
+
+  <CornerRadius x:Key="Radius.Card">14</CornerRadius>
+  <CornerRadius x:Key="Radius.Bubble">16</CornerRadius>
+  <CornerRadius x:Key="Radius.Pill">999</CornerRadius>
+  <CornerRadius x:Key="Radius.Input">14</CornerRadius>
+  <FontFamily x:Key="Font.Ui">Inter, Segoe UI Variable Display, Segoe UI, Microsoft YaHei UI, sans-serif</FontFamily>
+  <FontFamily x:Key="Font.Mono">JetBrains Mono, Cascadia Code, Consolas, Microsoft YaHei Mono, monospace</FontFamily>
+
+  <ResourceDictionary.ThemeDictionaries>
+
+    <!-- ============================ DARK ============================ -->
+    <ResourceDictionary x:Key="Dark">
+      <Color x:Key="Palette.Accent">#FF5B8CFF</Color>
+      <Color x:Key="Palette.AccentCyan">#FF33D6E6</Color>
+
+      <SolidColorBrush x:Key="Brush.Bg" Color="#FF0E1015" />
+      <SolidColorBrush x:Key="Brush.Surface" Color="#FF151922" />
+      <SolidColorBrush x:Key="Brush.SurfaceAlt" Color="#FF1B2130" />
+      <SolidColorBrush x:Key="Brush.Card" Color="#FF1A1F2A" />
+      <SolidColorBrush x:Key="Brush.Border" Color="#FF28303F" />
+      <SolidColorBrush x:Key="Brush.BorderSoft" Color="#FF212836" />
+      <SolidColorBrush x:Key="Brush.Text" Color="#FFE7ECF5" />
+      <SolidColorBrush x:Key="Brush.TextSecondary" Color="#FF9BA7BE" />
+      <SolidColorBrush x:Key="Brush.TextMuted" Color="#FF6C788E" />
+      <SolidColorBrush x:Key="Brush.Accent" Color="{StaticResource Palette.Accent}" />
+      <SolidColorBrush x:Key="Brush.AccentCyan" Color="{StaticResource Palette.AccentCyan}" />
+      <SolidColorBrush x:Key="Brush.Success" Color="#FF4ADE80" />
+      <SolidColorBrush x:Key="Brush.Error" Color="#FFF87171" />
+      <SolidColorBrush x:Key="Brush.Warning" Color="#FFFBBF24" />
+      <SolidColorBrush x:Key="Brush.UserBubble" Color="#FF22314D" />
+      <SolidColorBrush x:Key="Brush.UserBubbleBorder" Color="#FF2E4266" />
+      <SolidColorBrush x:Key="Brush.Thinking" Color="#FF141922" />
+      <SolidColorBrush x:Key="Brush.ToolCard" Color="#FF161C27" />
+      <SolidColorBrush x:Key="Brush.OnAccent" Color="#FF06101F" />
+
+      <SolidColorBrush x:Key="SolidBackgroundFillColorBase" Color="#FF0E1015" />
+      <SolidColorBrush x:Key="SolidBackgroundFillColorSecondary" Color="#FF151922" />
+      <SolidColorBrush x:Key="SolidBackgroundFillColorTertiary" Color="#FF1B2130" />
+      <SolidColorBrush x:Key="LayerFillColorDefault" Color="#FF151922" />
+      <SolidColorBrush x:Key="LayerFillColorAlt" Color="#FF1B2130" />
+      <SolidColorBrush x:Key="CardBackgroundFillColorDefault" Color="#FF1A1F2A" />
+      <SolidColorBrush x:Key="CardBackgroundFillColorSecondary" Color="#FF1B2130" />
+      <SolidColorBrush x:Key="ControlFillColorDefault" Color="#FF1B2130" />
+      <SolidColorBrush x:Key="ControlFillColorSecondary" Color="#FF151922" />
+      <SolidColorBrush x:Key="ControlFillColorTertiary" Color="#FF1B2130" />
+      <SolidColorBrush x:Key="ControlStrokeColorDefault" Color="#FF28303F" />
+      <SolidColorBrush x:Key="ControlStrokeColorSecondary" Color="#FF212836" />
+      <SolidColorBrush x:Key="CardStrokeColorDefault" Color="#FF28303F" />
+      <SolidColorBrush x:Key="DividerStrokeColorDefault" Color="#FF212836" />
+      <SolidColorBrush x:Key="TextFillColorPrimary" Color="#FFE7ECF5" />
+      <SolidColorBrush x:Key="TextFillColorSecondary" Color="#FF9BA7BE" />
+      <SolidColorBrush x:Key="TextFillColorTertiary" Color="#FF6C788E" />
+      <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#FF5B8CFF" />
+      <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#FF6E9BFF" />
+      <Color x:Key="SystemAccentColor">#FF5B8CFF</Color>
+      <Color x:Key="SystemAccentColorLight1">#FF6E9BFF</Color>
+      <Color x:Key="SystemAccentColorLight2">#FF89AEFF</Color>
+      <Color x:Key="SystemAccentColorDark1">#FF4B76E0</Color>
+
+      <LinearGradientBrush x:Key="Brush.AccentGradient" StartPoint="0%,0%" EndPoint="100%,100%">
+        <GradientStop Offset="0" Color="{StaticResource Palette.Accent}" />
+        <GradientStop Offset="1" Color="{StaticResource Palette.AccentCyan}" />
+      </LinearGradientBrush>
+    </ResourceDictionary>
+
+    <!-- ============================ LIGHT ============================ -->
+    <ResourceDictionary x:Key="Light">
+      <Color x:Key="Palette.Accent">#FF3B6BF0</Color>
+      <Color x:Key="Palette.AccentCyan">#FF0EA5B7</Color>
+
+      <SolidColorBrush x:Key="Brush.Bg" Color="#FFF6F7FB" />
+      <SolidColorBrush x:Key="Brush.Surface" Color="#FFFFFFFF" />
+      <SolidColorBrush x:Key="Brush.SurfaceAlt" Color="#FFEEF1F7" />
+      <SolidColorBrush x:Key="Brush.Card" Color="#FFFFFFFF" />
+      <SolidColorBrush x:Key="Brush.Border" Color="#FFD7DDE8" />
+      <SolidColorBrush x:Key="Brush.BorderSoft" Color="#FFE4E9F1" />
+      <SolidColorBrush x:Key="Brush.Text" Color="#FF1A2233" />
+      <SolidColorBrush x:Key="Brush.TextSecondary" Color="#FF55617A" />
+      <SolidColorBrush x:Key="Brush.TextMuted" Color="#FF8B96AD" />
+      <SolidColorBrush x:Key="Brush.Accent" Color="{StaticResource Palette.Accent}" />
+      <SolidColorBrush x:Key="Brush.AccentCyan" Color="{StaticResource Palette.AccentCyan}" />
+      <SolidColorBrush x:Key="Brush.Success" Color="#FF16A34A" />
+      <SolidColorBrush x:Key="Brush.Error" Color="#FFDC2626" />
+      <SolidColorBrush x:Key="Brush.Warning" Color="#FFD97706" />
+      <SolidColorBrush x:Key="Brush.UserBubble" Color="#FFDCE6FF" />
+      <SolidColorBrush x:Key="Brush.UserBubbleBorder" Color="#FFC3D4FB" />
+      <SolidColorBrush x:Key="Brush.Thinking" Color="#FFF1F4FA" />
+      <SolidColorBrush x:Key="Brush.ToolCard" Color="#FFF4F7FC" />
+      <SolidColorBrush x:Key="Brush.OnAccent" Color="#FFFFFFFF" />
+
+      <SolidColorBrush x:Key="SolidBackgroundFillColorBase" Color="#FFF6F7FB" />
+      <SolidColorBrush x:Key="SolidBackgroundFillColorSecondary" Color="#FFFFFFFF" />
+      <SolidColorBrush x:Key="SolidBackgroundFillColorTertiary" Color="#FFEEF1F7" />
+      <SolidColorBrush x:Key="LayerFillColorDefault" Color="#FFFFFFFF" />
+      <SolidColorBrush x:Key="LayerFillColorAlt" Color="#FFEEF1F7" />
+      <SolidColorBrush x:Key="CardBackgroundFillColorDefault" Color="#FFFFFFFF" />
+      <SolidColorBrush x:Key="CardBackgroundFillColorSecondary" Color="#FFEEF1F7" />
+      <SolidColorBrush x:Key="ControlFillColorDefault" Color="#FFEEF1F7" />
+      <SolidColorBrush x:Key="ControlFillColorSecondary" Color="#FFFFFFFF" />
+      <SolidColorBrush x:Key="ControlFillColorTertiary" Color="#FFEEF1F7" />
+      <SolidColorBrush x:Key="ControlStrokeColorDefault" Color="#FFD7DDE8" />
+      <SolidColorBrush x:Key="ControlStrokeColorSecondary" Color="#FFE4E9F1" />
+      <SolidColorBrush x:Key="CardStrokeColorDefault" Color="#FFD7DDE8" />
+      <SolidColorBrush x:Key="DividerStrokeColorDefault" Color="#FFE4E9F1" />
+      <SolidColorBrush x:Key="TextFillColorPrimary" Color="#FF1A2233" />
+      <SolidColorBrush x:Key="TextFillColorSecondary" Color="#FF55617A" />
+      <SolidColorBrush x:Key="TextFillColorTertiary" Color="#FF8B96AD" />
+      <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#FF3B6BF0" />
+      <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#FF2F5BD6" />
+      <Color x:Key="SystemAccentColor">#FF3B6BF0</Color>
+      <Color x:Key="SystemAccentColorLight1">#FF5B85F5</Color>
+      <Color x:Key="SystemAccentColorLight2">#FF7EA0F8</Color>
+      <Color x:Key="SystemAccentColorDark1">#FF2F5BD6</Color>
+
+      <LinearGradientBrush x:Key="Brush.AccentGradient" StartPoint="0%,0%" EndPoint="100%,100%">
+        <GradientStop Offset="0" Color="{StaticResource Palette.Accent}" />
+        <GradientStop Offset="1" Color="{StaticResource Palette.AccentCyan}" />
+      </LinearGradientBrush>
+    </ResourceDictionary>
+
+  </ResourceDictionary.ThemeDictionaries>
+</ResourceDictionary>

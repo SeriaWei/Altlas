@@ -3,7 +3,7 @@ using Altlas.Core.Configuration;
 using Altlas.Core.Subagents;
 using Altlas.Tools;
 
-namespace Altlas.Cli;
+namespace Altlas.Host;
 
 /// <summary>
 /// Builds subagent definitions and the runner that executes them.

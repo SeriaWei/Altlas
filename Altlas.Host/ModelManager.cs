@@ -2,7 +2,7 @@ using Microsoft.Extensions.AI;
 using Altlas.Core;
 using Altlas.Core.Configuration;
 
-namespace Altlas.Cli;
+namespace Altlas.Host;
 
 /// <summary>
 /// Manages the active model, its chat client, and model switching.

@@ -1,0 +1,351 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:Altlas.Gui.ViewModels"
+        xmlns:models="using:Altlas.Gui.Models"
+        xmlns:conv="using:Altlas.Gui.Converters"
+        xmlns:beh="using:Altlas.Gui.Behaviors"
+        xmlns:md="https://github.com/whistyun/Markdown.Avalonia.Tight"
+        x:Class="Altlas.Gui.Views.MainWindow"
+        x:DataType="vm:MainViewModel"
+        Title="Altlas"
+        Width="1180" Height="760"
+        MinWidth="840" MinHeight="540"
+        Background="{DynamicResource Brush.Bg}"
+        WindowStartupLocation="CenterScreen">
+
+  <Window.Resources>
+    <conv:BoolToVisibilityConverter x:Key="BoolVis" />
+    <conv:ToolStateBrushConverter x:Key="ToolBrush" />
+    <conv:ToolStateGlyphConverter x:Key="ToolGlyph" />
+    <conv:NoticeBrushConverter x:Key="NoticeBrush" />
+    <conv:CountToVisibilityConverter x:Key="CountVis" />
+    <conv:StringToVisibilityConverter x:Key="StrVis" />
+    <conv:BoolToFontWeightConverter x:Key="BoolWeight" />
+    <conv:BoolToBrushConverter x:Key="BoolBrush" />
+  </Window.Resources>
+
+  <Grid RowDefinitions="Auto,*,Auto">
+
+    <!-- ============================ Top bar ============================ -->
+    <Border Grid.Row="0" Background="{DynamicResource Brush.Surface}"
+            BorderBrush="{DynamicResource Brush.BorderSoft}" BorderThickness="0,0,0,1" Padding="14,10">
+      <Grid ColumnDefinitions="Auto,*,Auto">
+        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+          <Button Classes="ghost" Command="{Binding ToggleSidebarCommand}" ToolTip.Tip="Toggle sidebar">
+            <TextBlock Text="☰" FontSize="18" />
+          </Button>
+          <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <Border Width="26" Height="26" CornerRadius="8" Background="{DynamicResource Brush.AccentGradient}">
+              <TextBlock Text="A" FontWeight="Bold" Foreground="{DynamicResource Brush.OnAccent}"
+                         HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="15" />
+            </Border>
+            <TextBlock Text="Altlas" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center" />
+          </StackPanel>
+        </StackPanel>
+
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <Button Classes="pill" Command="{Binding NewSessionCommand}" ToolTip.Tip="New session">
+            <StackPanel Orientation="Horizontal" Spacing="6">
+              <TextBlock Text="＋" FontSize="13" />
+              <TextBlock Text="New" />
+            </StackPanel>
+          </Button>
+          <Button Classes="ghost" Command="{Binding ToggleThemeCommand}" ToolTip.Tip="Toggle theme"
+                  Content="{Binding ThemeLabel}" />
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <!-- ============================ Body ============================ -->
+    <Grid Grid.Row="1" ColumnDefinitions="Auto,*">
+
+      <!-- Sidebar -->
+      <Border Grid.Column="0" Width="292" IsVisible="{Binding SidebarOpen}"
+              Background="{DynamicResource Brush.Surface}"
+              BorderBrush="{DynamicResource Brush.BorderSoft}" BorderThickness="0,0,1,0">
+        <ScrollViewer>
+          <StackPanel Margin="12" Spacing="18">
+
+            <!-- Models -->
+            <StackPanel Spacing="6">
+              <TextBlock Classes="section" Text="MODEL" />
+              <ItemsControl ItemsSource="{Binding Models}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:ModelRow">
+                    <Button Classes="ghost" HorizontalContentAlignment="Left" Padding="10,7" Margin="0,1"
+                            Command="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).SelectModelCommand}"
+                            CommandParameter="{Binding}">
+                      <Grid ColumnDefinitions="Auto,*">
+                        <TextBlock Grid.Column="0" Text="●" FontSize="9" Margin="0,0,8,0" VerticalAlignment="Center"
+                                   Foreground="{DynamicResource Brush.Accent}" IsVisible="{Binding IsActive}" />
+                        <StackPanel Grid.Column="1">
+                          <TextBlock Text="{Binding Display}" FontWeight="Medium" FontSize="13" />
+                          <TextBlock Text="{Binding Ref}" FontSize="11" Foreground="{DynamicResource Brush.TextMuted}" />
+                        </StackPanel>
+                      </Grid>
+                    </Button>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+
+            <!-- Thinking -->
+            <StackPanel Spacing="6">
+              <TextBlock Classes="section" Text="THINKING" />
+              <ItemsControl ItemsSource="{Binding ThinkingLevels}">
+                <ItemsControl.ItemsPanel>
+                  <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="x:String">
+                    <Button Classes="ghost" Padding="9,5" Margin="0,0,6,6" FontSize="12" Content="{Binding}"
+                            Command="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).SetThinkingCommand}"
+                            CommandParameter="{Binding}" />
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+
+            <!-- Sessions -->
+            <StackPanel Spacing="6">
+              <TextBlock Classes="section" Text="SESSIONS" />
+              <TextBlock Text="No saved sessions yet." FontSize="12" Foreground="{DynamicResource Brush.TextMuted}"
+                         IsVisible="{Binding Sessions.Count, Converter={StaticResource CountVis}, ConverterParameter=zero}" />
+              <ItemsControl ItemsSource="{Binding Sessions}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:SessionRow">
+                    <Button Classes="ghost" HorizontalContentAlignment="Left" Padding="10,8" Margin="0,1"
+                            Command="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).ResumeSessionCommand}"
+                            CommandParameter="{Binding}">
+                      <StackPanel Spacing="2">
+                        <TextBlock Text="{Binding Title}" FontSize="13" TextTrimming="CharacterEllipsis" MaxLines="1"
+                                   FontWeight="{Binding IsActive, Converter={StaticResource BoolWeight}}" />
+                        <TextBlock FontSize="11" Foreground="{DynamicResource Brush.TextMuted}">
+                          <Run Text="{Binding Messages}" /><Run Text=" msgs · " /><Run Text="{Binding RelativeTime}" />
+                        </TextBlock>
+                      </StackPanel>
+                    </Button>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+
+            <!-- Background -->
+            <StackPanel Spacing="6" IsVisible="{Binding HasBackground}">
+              <TextBlock Classes="section" Text="BACKGROUND" />
+              <ItemsControl ItemsSource="{Binding Subagents}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:SubagentRow">
+                    <Border Classes="card" Padding="10,8" Margin="0,2">
+                      <Grid ColumnDefinitions="*,Auto">
+                        <StackPanel Grid.Column="0">
+                          <TextBlock Text="{Binding Agent}" FontSize="12" FontWeight="Medium" />
+                          <TextBlock Text="{Binding Task}" FontSize="11" Foreground="{DynamicResource Brush.TextMuted}"
+                                     MaxLines="1" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                        <TextBlock Grid.Column="1" Text="{Binding State}" FontSize="11"
+                                   Foreground="{DynamicResource Brush.AccentCyan}" VerticalAlignment="Top" />
+                      </Grid>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+            </StackPanel>
+
+            <!-- Changed files -->
+            <StackPanel Spacing="6" IsVisible="{Binding ChangedFiles.Count, Converter={StaticResource CountVis}}">
+              <TextBlock Classes="section" Text="CHANGED · UNDO" />
+              <ItemsControl ItemsSource="{Binding ChangedFiles}">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="x:String">
+                    <TextBlock Text="{Binding}" FontSize="11" FontFamily="{DynamicResource Font.Mono}"
+                               Foreground="{DynamicResource Brush.TextSecondary}" TextTrimming="WordEllipsis" />
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+              <Button Classes="ghost" Content="↶ Undo last turn" HorizontalAlignment="Left" Padding="8,5"
+                      Command="{Binding UndoCommand}" />
+            </StackPanel>
+
+          </StackPanel>
+        </ScrollViewer>
+      </Border>
+
+      <!-- Chat area -->
+      <Grid Grid.Column="1" RowDefinitions="*,Auto">
+
+        <!-- Startup error -->
+        <Border Grid.Row="0" IsVisible="{Binding StartupError, Converter={StaticResource StrVis}}"
+                Background="{DynamicResource Brush.SurfaceAlt}" Margin="20" VerticalAlignment="Top"
+                CornerRadius="12" BorderBrush="{DynamicResource Brush.Error}" BorderThickness="1">
+          <TextBlock Text="{Binding StartupError}" Margin="16" Foreground="{DynamicResource Brush.Error}" />
+        </Border>
+
+        <!-- Transcript -->
+        <ScrollViewer x:Name="ChatScroll" Grid.Row="0" VerticalScrollBarVisibility="Auto">
+          <ItemsControl ItemsSource="{Binding Items}" Margin="24,20" MaxWidth="920">
+            <ItemsControl.DataTemplates>
+
+              <!-- User -->
+              <DataTemplate DataType="{x:Type models:UserMessageItem}">
+                <Border HorizontalAlignment="Right" Margin="0,6" MaxWidth="720"
+                        Background="{DynamicResource Brush.UserBubble}"
+                        BorderBrush="{DynamicResource Brush.UserBubbleBorder}" BorderThickness="1"
+                        CornerRadius="16,16,4,16" Padding="15,11">
+                  <TextBlock Text="{Binding Text}" FontSize="14" Foreground="{DynamicResource Brush.Text}" />
+                </Border>
+              </DataTemplate>
+
+              <!-- Assistant -->
+              <DataTemplate DataType="{x:Type models:AssistantMessageItem}">
+                <Border HorizontalAlignment="Left" Margin="0,6" MaxWidth="820" Classes="card" Padding="16,12">
+                  <StackPanel Spacing="4">
+                    <md:MarkdownScrollViewer Markdown="{Binding Markdown}" MarkdownStyleName="FluentTheme" Padding="0" />
+                    <TextBlock Text="▋" FontSize="12" Foreground="{DynamicResource Brush.Accent}"
+                               IsVisible="{Binding IsStreaming}" />
+                  </StackPanel>
+                </Border>
+              </DataTemplate>
+
+              <!-- Thinking -->
+              <DataTemplate DataType="{x:Type models:ThinkingItem}">
+                <Expander HorizontalAlignment="Left" Margin="0,4" MaxWidth="820"
+                          Header="Thinking" IsExpanded="{Binding IsExpanded, Mode=TwoWay}">
+                  <Border Background="{DynamicResource Brush.Thinking}" CornerRadius="10" Padding="12,10" Margin="0,4">
+                    <StackPanel Spacing="4">
+                      <TextBlock Text="{Binding Text}" FontSize="12.5" FontStyle="Italic"
+                                 Foreground="{DynamicResource Brush.TextSecondary}" />
+                      <TextBlock Text="▋" FontSize="11" Foreground="{DynamicResource Brush.AccentCyan}"
+                                 IsVisible="{Binding IsStreaming}" />
+                    </StackPanel>
+                  </Border>
+                </Expander>
+              </DataTemplate>
+
+              <!-- Tool call -->
+              <DataTemplate DataType="{x:Type models:ToolCallItem}">
+                <Border HorizontalAlignment="Left" Margin="0,4" MaxWidth="820"
+                        Background="{DynamicResource Brush.ToolCard}"
+                        BorderBrush="{DynamicResource Brush.BorderSoft}" BorderThickness="1"
+                        CornerRadius="12">
+                  <StackPanel>
+                    <StackPanel Orientation="Horizontal" Spacing="10" Margin="14,10">
+                      <TextBlock Text="{Binding State, Converter={StaticResource ToolGlyph}}"
+                                 Foreground="{Binding State, Converter={StaticResource ToolBrush}}"
+                                 FontSize="14" VerticalAlignment="Center" Width="16" />
+                      <TextBlock Text="{Binding ToolName}" FontWeight="SemiBold" FontSize="13" VerticalAlignment="Center" />
+                      <TextBlock Text="{Binding ArgumentSummary}" FontSize="12" FontFamily="{DynamicResource Font.Mono}"
+                                 Foreground="{DynamicResource Brush.TextSecondary}" VerticalAlignment="Center"
+                                 TextTrimming="CharacterEllipsis" MaxWidth="440" />
+                      <TextBlock Text="{Binding StatusText}" FontSize="11"
+                                 Foreground="{Binding State, Converter={StaticResource ToolBrush}}"
+                                 VerticalAlignment="Center" Margin="4,0,0,0" />
+                    </StackPanel>
+                    <Expander Margin="10,0,10,8" IsExpanded="{Binding IsExpanded, Mode=TwoWay}" Header="Result" FontSize="12"
+                              IsVisible="{Binding RawResult, Converter={StaticResource StrVis}}">
+                      <SelectableTextBlock Text="{Binding RawResult}" FontSize="12" FontFamily="{DynamicResource Font.Mono}"
+                                           Foreground="{DynamicResource Brush.TextSecondary}" MaxHeight="260" TextWrapping="Wrap" />
+                    </Expander>
+                  </StackPanel>
+                </Border>
+              </DataTemplate>
+
+              <!-- System -->
+              <DataTemplate DataType="{x:Type models:SystemMessageItem}">
+                <Border HorizontalAlignment="Center" Margin="0,6" MaxWidth="820" CornerRadius="10"
+                        Background="{DynamicResource Brush.SurfaceAlt}" Padding="12,8">
+                  <TextBlock Text="{Binding Text}" FontSize="12.5"
+                             Foreground="{Binding Kind, Converter={StaticResource NoticeBrush}}" />
+                </Border>
+              </DataTemplate>
+
+            </ItemsControl.DataTemplates>
+          </ItemsControl>
+        </ScrollViewer>
+
+        <!-- Composer -->
+        <Border Grid.Row="1" Background="{DynamicResource Brush.Bg}" Padding="24,12,24,18">
+          <StackPanel MaxWidth="920" Spacing="8">
+            <Grid RowDefinitions="Auto,Auto">
+
+              <!-- Slash-command popup: floats above the input box whenever it is visible -->
+              <Border Grid.Row="0" IsVisible="{Binding ShowCommandSuggestions}"
+                      Background="{DynamicResource Brush.Surface}"
+                      BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" CornerRadius="12"
+                      BoxShadow="0 6 18 0 #33000000"
+                      Margin="0,0,0,-8" Padding="6,6" ZIndex="10">
+                <ScrollViewer MaxHeight="260" HorizontalScrollBarVisibility="Disabled">
+                  <ItemsControl ItemsSource="{Binding CommandSuggestions}" x:Name="CommandList">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:MainViewModel+Suggestion">
+                        <Button Classes="ghost" HorizontalContentAlignment="Stretch" Padding="0" Margin="0,1"
+                                Command="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).AcceptCommandCommand}"
+                                CommandParameter="{Binding}">
+                          <!-- Inner highlight: follows the keyboard selection (IsSelected). -->
+                          <Border Background="{Binding IsSelected, Converter={StaticResource BoolBrush}, ConverterParameter=Brush.SurfaceAlt}"
+                                  CornerRadius="9" Padding="10,7"
+                                  beh:AutoScrollBehavior.IsActive="{Binding IsSelected}">
+                            <Grid ColumnDefinitions="3,Auto,*,Auto">
+                              <Border Grid.Column="0" CornerRadius="2" Margin="0,1"
+                                      IsVisible="{Binding IsSelected}"
+                                      Background="{DynamicResource Brush.AccentGradient}" />
+                              <TextBlock Grid.Column="1" Text="{Binding Text}" FontWeight="SemiBold" FontSize="13"
+                                         FontFamily="{DynamicResource Font.Mono}" Margin="8,0,0,0"
+                                         Foreground="{DynamicResource Brush.Accent}" VerticalAlignment="Center" />
+                              <TextBlock Grid.Column="2" Text="{Binding Hint}" FontSize="11" Margin="10,0,0,0"
+                                         Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
+                              <TextBlock Grid.Column="3" Text="↵" FontSize="11" Margin="8,0,0,0"
+                                         Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center" />
+                            </Grid>
+                          </Border>
+                        </Button>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </ScrollViewer>
+              </Border>
+
+              <Border Grid.Row="1" Background="{DynamicResource Brush.SurfaceAlt}"
+                      BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1" CornerRadius="14">
+                <Grid RowDefinitions="Auto,Auto">
+                  <TextBox Grid.Row="0" Classes="composer" BorderThickness="0" Background="Transparent"
+                           Text="{Binding InputText}" PlaceholderText="Ask Altlas…   (Enter to send · Shift+Enter newline · / commands)"
+                           MinHeight="50" MaxHeight="240" AcceptsReturn="True" TextWrapping="Wrap" x:Name="ComposerBox" />
+                  <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8" Margin="10,2,12,10" HorizontalAlignment="Right">
+                    <Button Classes="ghost" Content="⏹ Stop" Command="{Binding StopCommand}" IsVisible="{Binding IsBusy}" />
+                    <Button Classes="accent" Content="Send ▸" Command="{Binding SendCommand}" IsEnabled="{Binding CanSendAsync}" />
+                  </StackPanel>
+                </Grid>
+              </Border>
+            </Grid>
+            <TextBlock HorizontalAlignment="Center" FontSize="11" Foreground="{DynamicResource Brush.TextMuted}"
+                       Text="Tools run without confirmation · /undo reverts the last turn" />
+          </StackPanel>
+        </Border>
+      </Grid>
+    </Grid>
+
+    <!-- ============================ Status bar ============================ -->
+    <Border Grid.Row="2" Background="{DynamicResource Brush.Surface}"
+            BorderBrush="{DynamicResource Brush.BorderSoft}" BorderThickness="0,1,0,0" Padding="16,7">
+      <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto">
+        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6">
+          <TextBlock Text="⚡" Foreground="{DynamicResource Brush.Accent}" FontSize="12" />
+          <TextBlock Text="{Binding ModelLabel}" FontSize="12" FontWeight="Medium" />
+        </StackPanel>
+        <TextBlock Grid.Column="1" Text="{Binding ThinkingLabel, StringFormat='think: {0}'}" FontSize="12"
+                   Foreground="{DynamicResource Brush.TextSecondary}" Margin="16,0,0,0" VerticalAlignment="Center" />
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" Margin="16,0,0,0">
+          <ProgressBar Width="70" Height="5" Minimum="0" Maximum="100" Value="{Binding ContextPercent}"
+                       Foreground="{DynamicResource Brush.Accent}" VerticalAlignment="Center" />
+          <TextBlock Text="{Binding ContextLabel}" FontSize="12" Foreground="{DynamicResource Brush.TextSecondary}" />
+        </StackPanel>
+        <TextBlock Grid.Column="3" Text="{Binding BackgroundLabel}" FontSize="12"
+                   Foreground="{DynamicResource Brush.AccentCyan}" Margin="16,0,0,0" VerticalAlignment="Center" />
+        <TextBlock Grid.Column="4" Text="{Binding WorkingDirectory}" FontSize="12"
+                   Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center"
+                   TextTrimming="CharacterEllipsis" MaxWidth="360" />
+      </Grid>
+    </Border>
+  </Grid>
+</Window>
