@@ -268,18 +268,6 @@ public static class CommandLibrary
             }));
 
         registry.Register(new Command(
-            "save", ["persist"],
-            "Save the current session",
-            "[id]",
-            ctx =>
-            {
-                var id = ctx.Runtime.SaveSession(ctx.Arguments.Count > 0 ? ctx.Arguments[0] : null);
-                ctx.Renderer.Success($"Session saved: {id}");
-                ctx.Renderer.Info($"Location: {Path.Combine(ctx.Runtime.Store.DirectoryPath, id + ".jsonl")}");
-                return Task.FromResult(CommandOutcome.Continue);
-            }));
-
-        registry.Register(new Command(
             "resume", ["load", "open"],
             "List or resume a saved session",
             "[id]",
@@ -301,6 +289,7 @@ public static class CommandLibrary
                 ctx.Renderer.Success(
                     $"Resumed session {id}: {ctx.Runtime.Session.OriginalHistory.Count} message(s), " +
                     $"~{ctx.Runtime.Session.EstimatedTokens:N0} tokens");
+                ctx.Renderer.RenderHistory(ctx.Runtime.Session.OriginalHistory);
                 return Task.FromResult(CommandOutcome.Continue);
             },
             word => runtime.Store.List().Select(s => s.Id)

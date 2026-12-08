@@ -6,6 +6,7 @@ using Altlas.Gui.Models;
 using Altlas.Gui.Services;
 using Altlas.Host;
 using Avalonia.Threading;
+using Microsoft.Extensions.AI;
 
 namespace Altlas.Gui.ViewModels;
 
@@ -77,7 +78,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
         new("thinking", "[level]", "Show or set reasoning effort (alias: think)"),
         new("compact", "", "Compress the conversation now (alias: compress)"),
         new("undo", "", "Undo the file changes of the last turn (alias: revert)"),
-        new("save", "[id]", "Save the current session (alias: persist)"),
         new("agents", "", "Reload instructions from AGENTS.md"),
         new("config", "", "Show the active configuration"),
         new("exit", "", "Exit Altlas (alias: quit)"),
@@ -293,6 +293,19 @@ public partial class MainViewModel : ObservableObject, IDisposable
         else if (string.IsNullOrEmpty(result.Text) && result.ToolCalls == 0)
             Items.Add(new SystemMessageItem("The model returned an empty response.", SystemNoticeKind.Info));
 
+        // Auto-save after every turn so a crash never loses the conversation.
+        if (_service is not null && _service.Runtime.Session.OriginalHistory.Count > 0)
+        {
+            try
+            {
+                _service.SaveSession();
+            }
+            catch (Exception ex) when (ex is System.IO.IOException or System.UnauthorizedAccessException)
+            {
+                Items.Add(new SystemMessageItem($"Could not save the session: {ex.Message}", SystemNoticeKind.Warning));
+            }
+        }
+
         RefreshChangedFiles();
         RefreshSessionList();
     });
@@ -380,27 +393,45 @@ public partial class MainViewModel : ObservableObject, IDisposable
         Items.Clear();
         _currentThinking = null;
         _currentAssistant = null;
-        foreach (var msg in _service.Runtime.Session.OriginalHistory)
-            LoadHistoryMessage(msg);
+        LoadHistory(_service.Runtime.Session.OriginalHistory);
 
         Items.Add(new SystemMessageItem($"Resumed {row.Id} · {_service.Runtime.Session.OriginalHistory.Count} message(s).",
             SystemNoticeKind.Success));
         ScrollToEndRequested?.Invoke();
     }
 
-    private void LoadHistoryMessage(Microsoft.Extensions.AI.ChatMessage msg)
+    /// <summary>
+    /// Replays a persisted conversation into the transcript. Sessions are stored as plain text
+    /// (SessionStore flattens tool calls/results into "[call ...]" / "[result ...]" lines), so
+    /// each message is rendered by role — user prompt, assistant answer, or a tool card — and
+    /// nothing is hidden. Mirrors the CLI's HistoryRenderer.
+    /// </summary>
+    private void LoadHistory(IReadOnlyList<ChatMessage> messages)
     {
-        var role = msg.Role.Value;
-        var text = SessionManager.Describe(msg);
-        if (string.IsNullOrWhiteSpace(text)) return;
+        foreach (var msg in messages)
+        {
+            var role = msg.Role.Value;
+            var text = string.IsNullOrWhiteSpace(msg.Text) ? SessionManager.Describe(msg) : msg.Text;
+            if (string.IsNullOrWhiteSpace(text))
+                continue;
 
-        if (role.Equals("user", StringComparison.OrdinalIgnoreCase))
-            Items.Add(new UserMessageItem(text));
-        else if (role.Equals("assistant", StringComparison.OrdinalIgnoreCase))
-            Items.Add(new AssistantMessageItem { Markdown = text });
-        else if (role.Equals("tool", StringComparison.OrdinalIgnoreCase))
-            Items.Add(new SystemMessageItem(text, SystemNoticeKind.Info));
+            if (role.Equals("user", StringComparison.OrdinalIgnoreCase))
+                Items.Add(new UserMessageItem(text));
+            else if (role.Equals("assistant", StringComparison.OrdinalIgnoreCase))
+                Items.Add(new AssistantMessageItem { Markdown = text });
+            else if (role.Equals("tool", StringComparison.OrdinalIgnoreCase))
+            {
+                var card = new ToolCallItem("tool", string.Empty);
+                card.Complete(Preview(text), Preview(text, 6000), TimeSpan.Zero, ToolOutcome.Success);
+                Items.Add(card);
+            }
+            else
+                Items.Add(new SystemMessageItem($"[{role}] {text}", SystemNoticeKind.Info));
+        }
     }
+
+    private static string Preview(string value, int max = 800) =>
+        value.Length > max ? value[..max] + $"\n… [truncated {value.Length - max} chars]" : value;
 
     [RelayCommand]
     private void SelectModel(ModelRow? row)
@@ -470,20 +501,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
             ? $"Instructions reloaded: {report.FileCount} AGENTS.md, {report.Characters:N0} chars"
             : "No AGENTS.md found — environment block only",
             SystemNoticeKind.Success));
-    }
-
-    [RelayCommand]
-    private void SaveSession()
-    {
-        if (_service is null) return;
-        if (_service.Runtime.Session.OriginalHistory.Count == 0)
-        {
-            Items.Add(new SystemMessageItem("Nothing to save.", SystemNoticeKind.Info));
-            return;
-        }
-        var id = _service.SaveSession();
-        Items.Add(new SystemMessageItem($"Session saved: {id}", SystemNoticeKind.Success));
-        RefreshSessionList();
     }
 
     [RelayCommand]
@@ -627,10 +644,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
             case "revert":
                 Undo();
                 break;
-            case "save":
-            case "persist":
-                SaveSession();
-                break;
             case "agents":
             case "instructions":
                 ReloadInstructions();
@@ -653,7 +666,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     }
 
     private string HelpText() =>
-        "Commands: /help /clear /model [ref] /thinking [level] /compact /undo /save /agents /config /exit\n" +
+        "Commands: /help /clear /model [ref] /thinking [level] /compact /undo /agents /config /exit\n" +
         "Anything else is sent to the model.";
 
     private string ConfigText()

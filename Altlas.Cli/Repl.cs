@@ -201,6 +201,26 @@ public sealed class Repl : IDisposable
         {
             _turnCts.Dispose();
             _turnCts = null;
+            PersistSession();
+        }
+    }
+
+    /// <summary>
+    /// Saves the session after every turn so a crash or kill never loses the conversation.
+    /// Reuses the id from the first save; silent unless saving fails.
+    /// </summary>
+    private void PersistSession()
+    {
+        if (_runtime.Session.OriginalHistory.Count == 0)
+            return;
+
+        try
+        {
+            _runtime.SaveSession();
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or System.UnauthorizedAccessException)
+        {
+            _renderer.Warn($"Could not save the session: {ex.Message}");
         }
     }
 
