@@ -22,6 +22,7 @@ A general-purpose AI Agent CLI built on .NET 10, C#, and Microsoft Agent Framewo
 - **AGENTS.md** — Project-level instructions loaded automatically and injected as the agent's system prompt
 - **Environment Awareness** — Auto-detects OS and shell (PowerShell vs bash), appended to the system prompt so the LLM never uses wrong-shell syntax
 - **Extensible** — Tool registry pattern makes it easy to add new tools
+- **Desktop GUI** — Avalonia 12 desktop client (`Altlas.Gui`) reusing the same engine via `Altlas.Host`: streaming Markdown chat, tool-call cards, session sidebar, model switching, diff view
 
 ## Quick Start
 
@@ -31,6 +32,9 @@ dotnet build
 
 # Run
 dotnet run --project Altlas.Cli
+
+# Run the desktop GUI (Avalonia)
+dotnet run --project Altlas.Gui
 
 # One-shot (no REPL)
 dotnet run --project Altlas.Cli -- -p "summarize README.md"
@@ -152,28 +156,27 @@ Some OpenAI-compatible endpoints deviate from the standard. Use `Compat` on the 
 | Field | Default | Description |
 |---|---|---|
 | `SupportsDeveloperRole` | `true` | Endpoint accepts the `developer` role (reasoning models' system prompts). Note: Microsoft's SDK auto-detects from URL; flag stored for documentation. |
-| `SupportsReasoningEffort` | `true` | Endpoint supports `reasoning_effort` parameter. |
 | `MaxTokensField` | auto | `max_completion_tokens` (OpenAI new) or `max_tokens` (standard). |
 
-### Thinking level maps (`ThinkingLevelMap`)
+### Supported effort levels (`SupportsReasoningEffort`)
 
-Different providers accept different effort values. Map Altlas levels to provider values per model:
+Declare the effort levels a model accepts. The value is sent to the API verbatim, so
+no per-level mapping is needed:
 
 ```json
 {
   "Id": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
-  "ThinkingLevelMap": {
-    "minimal": "none",
-    "low": "low",
-    "medium": "medium",
-    "high": "high",
-    "xhigh": "max",
-    "max": "max"
-  }
+  "ThinkingEffort": "high",
+  "SupportsReasoningEffort": ["off", "low", "high", "max"]
 }
 ```
 
-Unmapped levels use the default Altlas mapping (`minimal`→Low, `medium`→Medium, `high`→High, `xhigh`/`max`→ExtraHigh).
+`/thinking` only accepts levels from this list, and Tab completion offers the same.
+When omitted (or empty), the built-in levels are used:
+`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`.
+
+Levels map to the SDK enum as: `off`/`none`→None, `minimal`/`low`→Low, `medium`→Medium,
+`high`→High, `xhigh`/`max`→ExtraHigh.
 
 ### Provider / Model separation
 
@@ -190,8 +193,8 @@ Models under the same provider only need their `Id` — no duplication.
 | `Name` | Model | ❌ | Display name (defaults to `Id`) |
 | `MaxContextTokens` | Model | ❌ | Context window for compression threshold (defaults to 128000) |
 | `Reasoning` | Model | ❌ | Whether the model supports reasoning/thinking |
-| `ThinkingEffort` | Model | ❌ | Default thinking level: `minimal`/`low`/`medium`/`high`/`xhigh`/`max` |
-| `ThinkingLevelMap` | Model | ❌ | Per-level map: Altlas level → provider value (e.g. `{"minimal": "none"}`) |
+| `ThinkingEffort` | Model | ❌ | Default thinking level (must be listed in `SupportsReasoningEffort`) |
+| `SupportsReasoningEffort` | Model | ❌ | Effort levels the model accepts, e.g. `["off", "low", "high", "max"]` (built-in levels when omitted) |
 | `MaxTokens` | Model | ❌ | Max output tokens (provider default if omitted) |
 | `Compat` | Provider | ❌ | Endpoint compatibility overrides |
 | `Headers` | Model | ❌ | Per-model header overrides |
@@ -280,7 +283,7 @@ Every command works with or without a leading slash (`/model` and `model` are th
 | `/history` | `hist` | Show the conversation history as a table |
 | `/clear` | `reset`, `new` | Clear the conversation |
 | `/model [ref]` | `m` | List models (with each provider's key source) or switch (`provider:model`) |
-| `/thinking [lvl]` | `think`, `t` | Show or set reasoning effort (`off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`) |
+| `/thinking [lvl]` | `think`, `t` | Show or set reasoning effort (levels come from the model's `SupportsReasoningEffort`) |
 | `/agents` | `instructions` | Reload AGENTS.md without restarting |
 | `/subagents` | `sub`, `sa` | List background subagent tasks (state, agent, elapsed) |
 | `/commands` | `cmds`, `bg` | List background commands (state, elapsed) |
@@ -462,13 +465,29 @@ Altlas/
 ├── Altlas.Cli/           # CLI entry point
 │   ├── Program.cs             # Argument parsing, startup, one-shot mode, `init`
 │   ├── CliOptions.cs          # Option parsing
-│   ├── ConfigLocator.cs       # Config resolution order + template
-│   ├── AgentRuntime.cs        # Model/session/engine state, rebuilt on switch
+│   ├── AgentRuntime.cs        # (moved to Altlas.Host)
 │   ├── Repl.cs                # Loop, commands, status line, Ctrl+C
 │   ├── CommandRegistry.cs     # Commands, aliases, typo suggestions
 │   └── ToolPresentation.cs    # Renderer bridge for tool traffic
 │   └── appsettings.json
-└── Altlas.Tests/         # Unit tests (323 tests)
+├── Altlas.Host/          # Headless engine host (class library)
+│   ├── AgentRuntime.cs        # Model/session/engine state, rebuilt on switch
+│   ├── ModelManager.cs        # Provider/model selection
+│   ├── ConfigLocator.cs       # Config resolution order + template
+│   └── SubagentFactory.cs     # Background subagent construction
+├── Altlas.Gui/           # Desktop GUI (Avalonia 12 + CommunityToolkit.Mvvm)
+│   ├── Models/                # ChatItem hierarchy: User / Assistant / Thinking / ToolCall / System
+│   ├── Services/
+│   │   └── AgentSessionService.cs  # Main-thread-safe facade over AgentRuntime (events)
+│   ├── ViewModels/
+│   │   ├── MainViewModel.cs        # Chat flow, sessions, models, background tasks, diff
+│   │   └── ChatItemCollection.cs
+│   ├── Views/
+│   │   ├── MainWindow.axaml/.cs
+│   │   └── (chat bubbles, tool cards, input bar)
+│   ├── Behaviors/ Converters/ Styles/
+│   └── Altlas.Gui.csproj
+└── Altlas.Tests/         # Unit tests (322 tests)
     ├── AgentEngineTests.cs
     ├── AgentStreamingTests.cs
     ├── AgentsMdLoaderTests.cs
@@ -516,7 +535,7 @@ var myTool = AIFunctionFactory.Create(
 dotnet test
 ```
 
-294 tests cover the engine, tools, configuration, session persistence, the renderer,
+322 tests cover the engine, tools, configuration, session persistence, the renderer,
 Markdown streaming, the line editor, snapshots and CLI parsing.
 
 See `docs/ux-research-and-plan.md` for the UX audit that motivated these changes.

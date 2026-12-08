@@ -194,7 +194,7 @@ public class ModelConfigTests
     }
 
     [Fact]
-    public void ModelEntry_ThinkingLevelMap_Deserializes()
+    public void ModelEntry_SupportsReasoningEffort_Deserializes()
     {
         var json = """
         {
@@ -206,7 +206,7 @@ public class ModelConfigTests
               "Models": [{
                 "Id": "deepseek-chat",
                 "Reasoning": true,
-                "ThinkingLevelMap": { "minimal": "none", "high": "high" },
+                "SupportsReasoningEffort": ["off", "low", "high", "max"],
                 "MaxTokens": 65536
               }]
             }
@@ -221,8 +221,24 @@ public class ModelConfigTests
         Assert.False(provider.Compat!.SupportsDeveloperRole);
 
         var model = provider.Models[0];
-        Assert.Equal("none", model.ThinkingLevelMap!["minimal"]);
+        Assert.Equal(new[] { "off", "low", "high", "max" }, model.SupportsReasoningEffort);
+        Assert.Equal(new[] { "off", "low", "high", "max" }, model.ThinkingEfforts);
+        Assert.Equal(new[] { "off", "low", "high", "max" }, model.ThinkingEffortChoices);
         Assert.Equal(65_536, model.MaxTokens);
+    }
+
+    [Fact]
+    public void ModelEntry_ThinkingEfforts_FallsBackToBuiltIn()
+    {
+        var entry = new ModelEntry { Id = "gpt-4o" };
+
+        Assert.Null(entry.SupportsReasoningEffort);
+        Assert.Equal(ModelEntry.SupportedThinkingEfforts, entry.ThinkingEfforts);
+        Assert.Equal(ModelEntry.SupportedThinkingEfforts, entry.ThinkingEffortChoices);
+
+        // An empty list also falls back to the built-in levels
+        entry.SupportsReasoningEffort = new List<string>();
+        Assert.Equal(ModelEntry.SupportedThinkingEfforts, entry.ThinkingEfforts);
     }
 
     [Fact]
@@ -230,7 +246,6 @@ public class ModelConfigTests
     {
         var compat = new CompatConfig();
         Assert.True(compat.SupportsDeveloperRole);
-        Assert.True(compat.SupportsReasoningEffort);
         Assert.Null(compat.MaxTokensField);
     }
 
@@ -248,6 +263,7 @@ public class ModelConfigTests
                 "Id": "gpt-6-luna",
                 "Reasoning": true,
                 "ThinkingEffort": "xhigh",
+                "SupportsReasoningEffort": ["off", "low", "high", "xhigh"],
                 "MaxContextTokens": 256000
               }]
             },
@@ -270,6 +286,7 @@ public class ModelConfigTests
         var model = config.Providers["foundry"]!.Models[0];
         Assert.True(model.Reasoning);
         Assert.Equal("xhigh", model.ThinkingEffort);
+        Assert.Equal(new[] { "off", "low", "high", "xhigh" }, model.ThinkingEfforts);
         Assert.Equal(256_000, model.EffectiveMaxContextTokens);
     }
 

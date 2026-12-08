@@ -1,4 +1,5 @@
 using Altlas.Core;
+using Altlas.Core.Configuration;
 using Altlas.Core.Subagents;
 using Altlas.Tools;
 using Microsoft.Extensions.AI;
@@ -14,7 +15,7 @@ public class ToolRegistryTests
     {
         var tools = ToolRegistry.CreateTools("/tmp");
 
-        Assert.Equal(12, tools.Count);
+        Assert.Equal(13, tools.Count);
         var names = tools.Select(t => t.Tool.Name).ToList();
         Assert.Contains("ReadFile", names);
         Assert.Contains("WriteFile", names);
@@ -28,6 +29,7 @@ public class ToolRegistryTests
         Assert.Contains("CleanupBackgroundCommands", names);
         Assert.Contains("Grep", names);
         Assert.Contains("Glob", names);
+        Assert.Contains("ListDirectory", names);
     }
 
     [Fact]
@@ -206,29 +208,69 @@ public class AgentEngineTests
     }
 
     [Fact]
-    public void MapEffort_AppliesThinkingLevelMap()
+    public void SetThinking_UsesModelDeclaredEfforts()
+    {
+        var mockClient = new MockChatClient("Test response");
+        var session = new SessionManager();
+        var tools = ToolRegistry.CreateTools("/tmp");
+        var engine = new AgentEngine(mockClient, session, tools);
+
+        // A model that only declares off/low/high/max
+        engine.SupportedEfforts = new[] { "off", "low", "high", "max" };
+
+        Assert.True(engine.SetThinking("high"));
+        Assert.Equal("high", engine.ThinkingEffort);
+
+        Assert.True(engine.SetThinking("low"));
+        Assert.Equal("low", engine.ThinkingEffort);
+
+        // "medium" is not declared by this model
+        Assert.False(engine.SetThinking("medium"));
+        Assert.Equal("low", engine.ThinkingEffort);
+
+        // "off" disables reasoning
+        Assert.True(engine.SetThinking("off"));
+        Assert.Null(engine.ThinkingEffort);
+
+        // null also disables reasoning
+        Assert.True(engine.SetThinking("high"));
+        Assert.True(engine.SetThinking(null));
+        Assert.Null(engine.ThinkingEffort);
+    }
+
+    [Fact]
+    public void SetThinking_DefaultsToBuiltInLevels()
+    {
+        var mockClient = new MockChatClient("Test response");
+        var session = new SessionManager();
+        var tools = ToolRegistry.CreateTools("/tmp");
+        var engine = new AgentEngine(mockClient, session, tools);
+
+        Assert.Equal(ModelEntry.SupportedThinkingEfforts, engine.SupportedEfforts);
+
+        Assert.True(engine.SetThinking("xhigh"));
+        Assert.Equal("xhigh", engine.ThinkingEffort);
+
+        Assert.False(engine.SetThinking("bogus"));
+        Assert.Equal("xhigh", engine.ThinkingEffort);
+    }
+
+    [Fact]
+    public void ResolveEffort_MapsLevelsToEnum()
     {
         var mockClient = new MockChatClient("Test response");
         var session = new SessionManager();
         var tools = ToolRegistry.CreateTools("/tmp");
         var engine = new TestableEngine(mockClient, session, tools);
 
-        // modelscope-style: minimal maps to "none"
-        engine.ThinkingLevelMap = new Dictionary<string, string>
-        {
-            ["minimal"] = "none",
-            ["low"] = "low",
-            ["medium"] = "medium",
-            ["high"] = "high",
-        };
+        Assert.Equal(ReasoningEffort.None, engine.ResolveEffortPublic("off"));
+        Assert.Equal(ReasoningEffort.Low, engine.ResolveEffortPublic("low"));
+        Assert.Equal(ReasoningEffort.Medium, engine.ResolveEffortPublic("medium"));
+        Assert.Equal(ReasoningEffort.High, engine.ResolveEffortPublic("high"));
+        Assert.Equal(ReasoningEffort.ExtraHigh, engine.ResolveEffortPublic("max"));
 
-        Assert.Equal(ReasoningEffort.None, engine.MapEffortPublic("minimal"));
-        Assert.Equal(ReasoningEffort.Low, engine.MapEffortPublic("low"));
-        Assert.Equal(ReasoningEffort.Medium, engine.MapEffortPublic("medium"));
-        Assert.Equal(ReasoningEffort.High, engine.MapEffortPublic("high"));
-
-        // Unmapped level falls back to default mapping
-        Assert.Equal(ReasoningEffort.ExtraHigh, engine.MapEffortPublic("max"));
+        // Unknown level falls back to Medium
+        Assert.Equal(ReasoningEffort.Medium, engine.ResolveEffortPublic("bogus"));
     }
 
     [Fact]
@@ -249,14 +291,14 @@ public class AgentEngineTests
     }
 
     /// <summary>
-    /// Exposes the private MapEffort for testing.
+    /// Exposes the protected ResolveEffort for testing.
     /// </summary>
     private sealed class TestableEngine : AgentEngine
     {
         public TestableEngine(IChatClient client, SessionManager session, IList<ToolRegistration> tools)
             : base(client, session, tools) { }
 
-        public ReasoningEffort MapEffortPublic(string effort) => MapEffort(effort);
+        public ReasoningEffort ResolveEffortPublic(string effort) => ResolveEffort(effort);
     }
 
     /// <summary>

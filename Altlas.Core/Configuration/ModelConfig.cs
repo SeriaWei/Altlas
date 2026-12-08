@@ -29,7 +29,7 @@ public sealed class ModelEntry
     public bool Reasoning { get; set; }
 
     /// <summary>
-    /// Default thinking effort level: "minimal", "low", "medium", "high", "xhigh", "max".
+    /// Default thinking effort level. Must be one of <see cref="SupportedThinkingEfforts"/>.
     /// Null = don't send reasoning parameters (provider default).
     /// </summary>
     public string? ThinkingEffort { get; set; }
@@ -40,11 +40,32 @@ public sealed class ModelEntry
     public int? MaxTokens { get; set; }
 
     /// <summary>
-    /// Per-level mapping from Altlas thinking levels to provider-specific values.
-    /// Example: { "minimal": "none" } means Altlas "minimal" sends "none" to the provider.
-    /// Levels left out use the default mapping.
+    /// Effort levels this model accepts, sent to the API verbatim.
+    /// Example: ["off", "low", "high", "max"].
+    /// When null or empty, <see cref="ThinkingEfforts"/> (the built-in levels) is used.
     /// </summary>
-    public Dictionary<string, string>? ThinkingLevelMap { get; set; }
+    public List<string>? SupportsReasoningEffort { get; set; }
+
+    /// <summary>
+    /// Built-in effort levels used when a model does not declare its own.
+    /// </summary>
+    public static readonly IReadOnlyList<string> SupportedThinkingEfforts =
+        new[] { "off", "minimal", "low", "medium", "high", "xhigh", "max" };
+
+    /// <summary>
+    /// Gets the effort levels offered for this model: the configured
+    /// <see cref="SupportsReasoningEffort"/> list, or the built-in levels when unset.
+    /// </summary>
+    public IReadOnlyList<string> ThinkingEfforts =>
+        SupportsReasoningEffort is { Count: > 0 }
+            ? SupportsReasoningEffort.Select(e => e.ToLowerInvariant()).ToList()
+            : SupportedThinkingEfforts;
+
+    /// <summary>
+    /// Gets the effort levels offered for this model, prefixed with "off".
+    /// </summary>
+    public IReadOnlyList<string> ThinkingEffortChoices =>
+        ThinkingEfforts.Contains("off") ? ThinkingEfforts : new[] { "off" }.Concat(ThinkingEfforts).ToList();
 
     /// <summary>
     /// Optional custom HTTP headers that override the provider's headers for this model.
@@ -112,11 +133,6 @@ public sealed class CompatConfig
     /// is stored for documentation and future use.
     /// </summary>
     public bool SupportsDeveloperRole { get; set; } = true;
-
-    /// <summary>
-    /// Whether the endpoint supports the reasoning_effort parameter.
-    /// </summary>
-    public bool SupportsReasoningEffort { get; set; } = true;
 
     /// <summary>
     /// Which request field to use for max output tokens:

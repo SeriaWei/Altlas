@@ -144,7 +144,7 @@ public sealed class AgentRuntime : IDisposable
             recorder: _recorder);
 
         engine.ThinkingEffort = Model.ThinkingEffort;
-        engine.ThinkingLevelMap = Model.ThinkingLevelMap;
+        engine.SupportedEfforts = Model.ThinkingEfforts;
         engine.MaxTokens = Model.MaxTokens;
 
         return engine;

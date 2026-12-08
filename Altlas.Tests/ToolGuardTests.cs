@@ -21,6 +21,7 @@ public class ToolPolicyTests
     [InlineData("ReadFile", false)]
     [InlineData("Grep", false)]
     [InlineData("Glob", false)]
+    [InlineData("ListDirectory", false)]
     [InlineData("GetBackgroundCommandOutput", false)]
     [InlineData("ListBackgroundCommands", false)]
     public void Policy_ClassifiesMutatingTools(string tool, bool expected)

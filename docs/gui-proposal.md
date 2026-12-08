@@ -3,6 +3,11 @@
 > 调研基线：通读 Altlas 全部源码（AgentRuntime / Repl / CommandLibrary / IRenderer / IToolObserver /
 > SessionStore / SubagentManager）+ 2026-12 各 .NET GUI 技术栈现状核实。
 > 结论先行：**推荐 Avalonia UI 12 桌面应用（方案 A）**，以 `Altlas.Gui` 新项目接入，核心引擎零改动。
+>
+> **实施状态（2026-12 更新）**：方案已落地。`Altlas.Host` 抽取完成（Cli 行为零变化，322 测试全绿），
+> `Altlas.Gui` 已实现 P1–P3：消息流（用户/助手/思考/工具卡片）、流式 Markdown、输入框（斜杠命令补全）、
+> 状态栏、会话侧栏（new/resume/save）、模型切换弹窗、thinking 等级、Diff 视图、
+> 后台任务面板、深/浅主题。实施细节见 §八。
 
 ---
 
@@ -235,3 +240,31 @@ summary / elapsed / outcome（`ToolResultInfo` 已带全部字段，`RawResult` 
 - **MAUI Blazor Hybrid**：桌面端本质是 WebView2 壳，体积大、逐 token 流式经 JS 桥接有额外延迟；跨平台收益集中在移动端，而 agent 工具没有移动端需求。
 - **WinUI 3**：Windows 原生体验最好，但绑死 Windows，与项目跨 shell/跨平台基因冲突。若明确只做 Windows，可作为 A 的等价替换，ViewModel 层设计不变。
 - **本地 Web（`altlas serve`）**：暂缓而非否决。P4 之后若需要"远程机器跑 agent + 浏览器看"，基于 `AgentSessionService` 的事件流加一个 SSE/WebSocket 端点即可，前端直接复用 §3 的界面设计。
+
+---
+
+## 八、实施记录（方案落地后的实际情况）
+
+### 8.1 与方案的差异
+
+- **P0 重构**：`Altlas.Host` 抽取按计划完成（`AgentRuntime` / `ModelManager` / `ConfigLocator` / `SubagentFactory` 四件套搬入），Cli 改为引用 Host，行为零变化，测试数从 ~311 增至 322。
+- **P1 MVP**：`AgentSessionService`（§4.2 的设计基本原样落地，唯一调整是构造后通过 `runtime.Guard.AddObserver(this)` 注册 observer，因为 service 由 runtime 构造而来）与 `MainViewModel` 完成；流式渲染采用 §4.3 的"Draft + DispatcherTimer 批量提交"策略。
+- **P2 会话/模型**：会话侧栏、模型切换弹窗、thinking 等级、斜杠命令（help/clear/model/thinking/compact/undo/agents/config/exit）全部 ViewModel 化，未复用 Cli 的 `CommandLibrary` handler（按 §六风险表的对策执行）。
+- **P3 增值**：Diff 视图（基于 turn 级快照）、后台任务面板（subagent + 后台命令）、深/浅主题切换均已实现。
+- **P4 打磨**：尚未开始（输入历史、粘贴大文本折叠、代码块复制、self-contained 发布）。
+
+### 8.2 关键实现位置
+
+| 模块 | 文件 |
+|---|---|
+| 引擎门面（事件流） | `Altlas.Gui/Services/AgentSessionService.cs` |
+| 聊天流 / 会话 / 模型 / diff VM | `Altlas.Gui/ViewModels/MainViewModel.cs` |
+| 消息项层次 | `Altlas.Gui/Models/`（User / Assistant / Thinking / ToolCall / System） |
+| 主窗口布局 | `Altlas.Gui/Views/MainWindow.axaml` |
+| 依赖 | Avalonia 12.2.1 + Markdown.Avalonia.Tight 12.0.2 + CommunityToolkit.Mvvm 8.4.2 |
+
+### 8.3 后续
+
+- P4 打磨（发布单文件、图标、错误横幅）；
+- 若需要 Web 版：`AgentSessionService` 的事件流直接加 SSE 端点即可，§3 界面设计可复用。
+

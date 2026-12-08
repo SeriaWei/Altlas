@@ -81,7 +81,7 @@ public sealed class SubagentFactory
                 instructions: instructions);
 
             engine.ThinkingEffort = subagentModel.ThinkingEffort;
-            engine.ThinkingLevelMap = subagentModel.ThinkingLevelMap;
+            engine.SupportedEfforts = subagentModel.ThinkingEfforts;
             engine.MaxTokens = subagentModel.MaxTokens;
 
             var sw = System.Diagnostics.Stopwatch.StartNew();

@@ -93,29 +93,27 @@ public static class CommandLibrary
         registry.Register(new Command(
             "thinking", ["think", "t"],
             "Show or set the reasoning effort",
-            "[off|minimal|low|medium|high|xhigh|max]",
+            "[level]",
             ctx =>
             {
-                var levels = new[] { "off", "none", "minimal", "low", "medium", "high", "xhigh", "max" };
-
                 if (ctx.Arguments.Count == 0)
                 {
                     ctx.Renderer.Info($"Thinking effort: {runtime.ThinkingEffort ?? "off"}");
+                    ctx.Renderer.Info($"Supported: {string.Join(", ", runtime.Model.ThinkingEffortChoices)}");
                     return Task.FromResult(CommandOutcome.Continue);
                 }
 
                 var level = ctx.Arguments[0].ToLowerInvariant();
-                if (!levels.Contains(level))
+                if (!runtime.Engine.SetThinking(level))
                 {
-                    ctx.Renderer.Error($"Invalid level '{level}'. Use: off, minimal, low, medium, high, xhigh, max.");
+                    ctx.Renderer.Error($"Invalid level '{level}'. Use: {string.Join(", ", runtime.Model.ThinkingEffortChoices)}.");
                     return Task.FromResult(CommandOutcome.Continue);
                 }
 
-                runtime.Engine.ThinkingEffort = level is "off" or "none" ? null : level;
                 ctx.Renderer.Success($"Thinking effort: {runtime.ThinkingEffort ?? "off"}");
                 return Task.FromResult(CommandOutcome.Continue);
             },
-            word => new[] { "off", "minimal", "low", "medium", "high", "xhigh", "max" }
+            word => runtime.Model.ThinkingEffortChoices
                 .Where(l => l.StartsWith(word, StringComparison.OrdinalIgnoreCase))));
 
         registry.Register(new Command(
@@ -380,13 +378,14 @@ public static class CommandLibrary
                     model.DisplayName,
                     model.Reasoning ? "yes" : "no",
                     model.ThinkingEffort ?? "-",
+                    string.Join(",", model.ThinkingEfforts),
                     $"{model.EffectiveMaxContextTokens:N0}",
                     providerId == ctx.Runtime.Models.ProviderId && model.Id == ctx.Runtime.Model.Id ? "active" : "",
                 });
             }
         }
 
-        ctx.Renderer.Table("Models", ["Reference", "Name", "Reasoning", "Thinking", "Context", ""], rows);
+        ctx.Renderer.Table("Models", ["Reference", "Name", "Reasoning", "Thinking", "Supported efforts", "Context", ""], rows);
 
         ctx.Renderer.WriteLine();
         foreach (var report in ctx.Runtime.Credentials.Reports)

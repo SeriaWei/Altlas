@@ -21,6 +21,12 @@ public sealed class AgentSessionService : IToolObserver, IDisposable
     public AgentSessionService(AgentRuntime runtime)
     {
         _runtime = runtime;
+
+        // Register as the tool observer so ToolGuard routes OnCall/OnResult to our events.
+        // (AgentSessionService implements IToolObserver; the runtime's constructor takes
+        //  the observer, but we're constructed from the runtime itself, so we register after.)
+        _runtime.Guard.AddObserver(this);
+
         _runtime.SetCallbacks(
             onThinking: chunk => ThinkingChunk?.Invoke(chunk),
             onText: chunk => TextChunk?.Invoke(chunk),
@@ -91,7 +97,14 @@ public sealed class AgentSessionService : IToolObserver, IDisposable
     public bool TrySelectModel(string modelRef, out string? error)
         => _runtime.TrySelectModel(modelRef, out error);
 
-    public void SetThinking(string? effort) => _runtime.Engine.ThinkingEffort = effort;
+    public void SetThinking(string? effort)
+    {
+        if (_runtime.Engine.SetThinking(effort)) return;
+
+        throw new ArgumentOutOfRangeException(nameof(effort),
+            $"'{effort}' is not supported by {_runtime.Model.DisplayName}. " +
+            $"Use: {string.Join(", ", _runtime.Model.ThinkingEffortChoices)}.");
+    }
 
     public void SetShowReasoning(bool show) => _runtime.ShowReasoning = show;
 

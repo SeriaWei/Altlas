@@ -44,15 +44,15 @@ public class AgentEngine : IDisposable
     public string Instructions => _agent.Instructions ?? string.Empty;
 
     /// <summary>
-    /// Current thinking effort level ("minimal", "low", "medium", "high", "xhigh", "max"),
-    /// or null if reasoning is disabled.
+    /// Current thinking effort level, or null if reasoning is disabled.
+    /// Must be one of the levels declared by the active model.
     /// </summary>
     public string? ThinkingEffort { get; set; }
 
     /// <summary>
-    /// Per-model thinking level map (Altlas level → provider value).
+    /// Effort levels the active model accepts. The value is sent to the API verbatim.
     /// </summary>
-    public Dictionary<string, string>? ThinkingLevelMap { get; set; }
+    public IReadOnlyList<string> SupportedEfforts { get; set; } = ModelEntry.SupportedThinkingEfforts;
 
     /// <summary>
     /// Maximum output tokens. Null = provider default.
@@ -149,7 +149,7 @@ public class AgentEngine : IDisposable
             runOptions.ChatOptions ??= new ChatOptions();
             runOptions.ChatOptions.Reasoning = new ReasoningOptions
             {
-                Effort = MapEffort(effort),
+                Effort = ResolveEffort(effort),
             };
         }
 
@@ -228,26 +228,44 @@ public class AgentEngine : IDisposable
     }
 
     /// <summary>
-    /// Maps Altlas thinking levels to Microsoft.Extensions.AI ReasoningEffort,
-    /// applying the model's per-level map first (Altlas level → provider value → enum).
+    /// Maps a thinking level to Microsoft.Extensions.AI ReasoningEffort.
+    /// Levels the active model does not declare are rejected by <see cref="SetThinking"/>;
+    /// anything unrecognized falls back to Medium.
     /// </summary>
-    protected internal ReasoningEffort MapEffort(string effort)
+    protected internal ReasoningEffort ResolveEffort(string effort) => effort.ToLowerInvariant() switch
     {
-        // Apply per-model thinking level map: Altlas level → provider value
-        var mapped = ThinkingLevelMap != null &&
-                    ThinkingLevelMap.TryGetValue(effort.ToLowerInvariant(), out var providerValue)
-            ? providerValue.ToLowerInvariant()
-            : effort.ToLowerInvariant();
+        "off" or "none" => ReasoningEffort.None,
+        "minimal" or "low" => ReasoningEffort.Low,
+        "medium" => ReasoningEffort.Medium,
+        "high" => ReasoningEffort.High,
+        "xhigh" or "max" or "extra_high" => ReasoningEffort.ExtraHigh,
+        _ => ReasoningEffort.Medium,
+    };
 
-        return mapped switch
+    /// <summary>
+    /// Sets the thinking effort, rejecting levels the active model does not declare.
+    /// Returns false when <paramref name="effort"/> is unsupported.
+    /// </summary>
+    public bool SetThinking(string? effort)
+    {
+        if (effort is null)
         {
-            "off" or "none" => ReasoningEffort.None,
-            "minimal" or "low" => ReasoningEffort.Low,
-            "medium" => ReasoningEffort.Medium,
-            "high" => ReasoningEffort.High,
-            "xhigh" or "max" or "extra_high" => ReasoningEffort.ExtraHigh,
-            _ => ReasoningEffort.Medium,
-        };
+            ThinkingEffort = null;
+            return true;
+        }
+
+        var level = effort.ToLowerInvariant();
+        if (level is "off" or "none")
+        {
+            ThinkingEffort = null;
+            return true;
+        }
+
+        if (!SupportedEfforts.Contains(level))
+            return false;
+
+        ThinkingEffort = level;
+        return true;
     }
 
     public void Dispose()

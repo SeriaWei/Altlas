@@ -110,8 +110,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public bool CanSendAsync => !IsBusy && !string.IsNullOrWhiteSpace(InputText);
     public bool IsIdle => !IsBusy;
 
-    public string[] ThinkingLevels { get; } =
-        ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+    /// <summary>Effort levels offered by the active model (falls back to the built-in list).</summary>
+    public IReadOnlyList<string> ThinkingLevels =>
+        _service?.Runtime.Model.ThinkingEffortChoices ?? ModelEntry.SupportedThinkingEfforts;
 
     private MainViewModel(AgentSessionService? service) => _service = service;
 
@@ -454,7 +455,17 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private void SetThinking(string? level)
     {
         if (_service is null || level is null) return;
-        _service.SetThinking(level is "off" or "none" ? null : level);
+
+        try
+        {
+            _service.SetThinking(level);
+        }
+        catch (ArgumentOutOfRangeException ex)
+        {
+            Items.Add(new SystemMessageItem(ex.Message, SystemNoticeKind.Error));
+            return;
+        }
+
         Items.Add(new SystemMessageItem($"Thinking effort: {_service.ThinkingEffort ?? "off"}",
             SystemNoticeKind.Success));
         RefreshStatus();
@@ -634,7 +645,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
             case "think":
             case "t":
                 if (parts.Length > 1) SetThinking(parts[1]);
-                else Items.Add(new SystemMessageItem($"Thinking: {_service?.ThinkingEffort ?? "off"}", SystemNoticeKind.Info));
+                else Items.Add(new SystemMessageItem(
+                    $"Thinking: {_service?.ThinkingEffort ?? "off"}\nSupported: {string.Join(", ", ThinkingLevels)}",
+                    SystemNoticeKind.Info));
                 break;
             case "compact":
             case "compress":

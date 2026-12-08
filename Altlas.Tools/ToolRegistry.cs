@@ -45,12 +45,13 @@ public static class ToolRegistry
         var executeCommandTool = new ExecuteCommandTool(workingDirectory);
         var grepTool = new GrepTool(workingDirectory);
         var globTool = new GlobTool(workingDirectory);
+        var listDirectoryTool = new ListDirectoryTool(workingDirectory);
 
         var readFile = CreateFunction(
             typeof(ReadFileTool).GetMethod(nameof(ReadFileTool.Read))!,
             readFileTool,
             "ReadFile",
-            "Read a file's contents with line numbers. Supports offset/limit for large files.");
+            "Read a file's contents with line numbers. Supports offset/limit for large files. Not for directories — use ListDirectory to list a directory's contents.");
 
         var writeFile = CreateFunction(
             typeof(WriteFileTool).GetMethod(nameof(WriteFileTool.Write))!,
@@ -121,6 +122,12 @@ public static class ToolRegistry
             "Glob",
             "Find files by glob pattern. Supports ** (recursive), *, ?, and {a,b} braces (e.g. \"**/*.cs\", \"{src,tests}/**/*.{cs,js}\").");
 
+        var listDirectory = CreateFunction(
+            typeof(ListDirectoryTool).GetMethod(nameof(ListDirectoryTool.List))!,
+            listDirectoryTool,
+            "ListDirectory",
+            "List the files and subdirectories directly inside one directory (like ls), with sizes. Use Glob for recursive pattern searches instead.");
+
         var registrations = new List<ToolRegistration>
         {
             new(readFile, readFileTool),
@@ -135,6 +142,7 @@ public static class ToolRegistry
             new(backgroundCleanup, backgroundCommandTool),
             new(grep, grepTool),
             new(glob, globTool),
+            new(listDirectory, listDirectoryTool),
         };
 
         // Register subagent tools when a manager is provided.
@@ -239,7 +247,7 @@ public static class ToolRegistry
         {
             ["ReadFile"] = new(StringComparer.Ordinal)
             {
-                ["path"] = "File path to read, relative to the working directory or absolute.",
+                ["path"] = "Path to a file (not a directory), relative to the working directory or absolute. To list a directory's contents use ListDirectory instead.",
                 ["encoding"] = "Character encoding name for decoding the file, e.g. 'utf-8', 'utf-16', 'gb2312'. Defaults to 'utf-8'.",
                 ["offset"] = "0-based index of the first line to read; 0 starts at the top of the file. Defaults to 0.",
                 ["limit"] = "Maximum number of lines to return. -1 returns every remaining line, which is the default; prefer a positive value plus offset for large files.",
@@ -298,6 +306,12 @@ public static class ToolRegistry
                 ["pattern"] = "Glob pattern matched against paths relative to the working directory, using '/' separators. Supports '**' (recursive), '*', '?', '{a,b}' brace expansion, and character classes like '[abc]' or '[!abc]'.",
                 ["path"] = "Directory to search recursively, relative to the working directory or absolute. Defaults to '.' (the working directory).",
                 ["maxResults"] = "Maximum number of file paths to return. Defaults to 50.",
+            },
+            ["ListDirectory"] = new(StringComparer.Ordinal)
+            {
+                ["path"] = "Directory to list, relative to the working directory or absolute. Defaults to '.' (the working directory).",
+                ["includeHidden"] = "Include hidden entries: names starting with '.' and files/directories carrying the Windows hidden attribute. Defaults to false.",
+                ["maxEntries"] = "Maximum number of entries (directories + files) to return. Defaults to 200; omitted entries are reported in the result.",
             },
             ["StartSubagent"] = new(StringComparer.Ordinal)
             {

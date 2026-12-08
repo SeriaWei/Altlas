@@ -737,6 +737,142 @@ public class GlobToolTests
     }
 }
 
+public class ListDirectoryToolTests
+{
+    private readonly string _testDir;
+
+    public ListDirectoryToolTests()
+    {
+        _testDir = Path.Combine(Path.GetTempPath(), "altlas_tests_" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(_testDir);
+    }
+
+    [Fact]
+    public async Task List_FilesAndDirectories()
+    {
+        Directory.CreateDirectory(Path.Combine(_testDir, "src"));
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "a.txt"), "hello");
+
+        var tool = new ListDirectoryTool(_testDir);
+        var result = await tool.List();
+
+        Assert.Contains("src/", result);
+        Assert.Contains("a.txt", result);
+        Assert.Contains("Subdirectories (1)", result);
+        Assert.Contains("Files (1)", result);
+    }
+
+    [Fact]
+    public async Task List_OnlyTopLevel_NoRecursion()
+    {
+        var sub = Path.Combine(_testDir, "src");
+        Directory.CreateDirectory(sub);
+        await File.WriteAllTextAsync(Path.Combine(sub, "nested.txt"), "x");
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "top.txt"), "x");
+
+        var tool = new ListDirectoryTool(_testDir);
+        var result = await tool.List();
+
+        Assert.Contains("top.txt", result);
+        Assert.DoesNotContain("nested.txt", result);
+    }
+
+    [Fact]
+    public async Task List_HiddenEntries_ExcludedByDefault()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_testDir, ".hidden"), "x");
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "visible.txt"), "x");
+
+        var tool = new ListDirectoryTool(_testDir);
+
+        var result = await tool.List();
+        Assert.DoesNotContain(".hidden", result);
+        Assert.Contains("visible.txt", result);
+
+        var withHidden = await tool.List(includeHidden: true);
+        Assert.Contains(".hidden", withHidden);
+    }
+
+    [Fact]
+    public async Task List_RespectsMaxEntries()
+    {
+        for (var i = 0; i < 10; i++)
+            await File.WriteAllTextAsync(Path.Combine(_testDir, $"file{i}.txt"), "x");
+
+        var tool = new ListDirectoryTool(_testDir);
+        var result = await tool.List(maxEntries: 3);
+
+        Assert.Contains("more entries omitted", result);
+        Assert.Contains("7 more entries omitted", result);
+    }
+
+    [Fact]
+    public async Task List_NonExistentDirectory_ReturnsError()
+    {
+        var tool = new ListDirectoryTool(_testDir);
+        var result = await tool.List("nonexistent");
+
+        Assert.Contains("ERROR", result);
+    }
+
+    [Fact]
+    public async Task List_RelativePath_Works()
+    {
+        var sub = Path.Combine(_testDir, "sub");
+        Directory.CreateDirectory(sub);
+        await File.WriteAllTextAsync(Path.Combine(sub, "inner.txt"), "x");
+
+        var tool = new ListDirectoryTool(_testDir);
+        var result = await tool.List("sub");
+
+        Assert.Contains("inner.txt", result);
+    }
+
+    [Fact]
+    public async Task List_EmptyDirectory_ReturnsNoneMarkers()
+    {
+        var tool = new ListDirectoryTool(_testDir);
+        var result = await tool.List();
+
+        Assert.Contains("(none)", result);
+    }
+
+    [Fact]
+    public void FormatSize_HumanReadable()
+    {
+        Assert.Equal("0 B", ListDirectoryTool.FormatSize(0));
+        Assert.Equal("512 B", ListDirectoryTool.FormatSize(512));
+        Assert.Equal("1.0 KB", ListDirectoryTool.FormatSize(1024));
+        Assert.Equal("1.5 MB", ListDirectoryTool.FormatSize((long)(1.5 * 1024 * 1024)));
+        Assert.Equal("2.0 GB", ListDirectoryTool.FormatSize(2L * 1024 * 1024 * 1024));
+    }
+
+    [Fact]
+    public void FormatResult_SingleLineSummary()
+    {
+        var tool = new ListDirectoryTool(_testDir);
+        var summary = tool.FormatResult("Directory: C:\\proj\nSubdirectories (2):\n  a/\n  b/\nFiles (3):\n  x.txt  (1 B)\n  y.txt  (2 B)\n  z.txt  (3 B)");
+
+        Assert.DoesNotContain("\n", summary);
+        Assert.Contains("2 dirs, 3 files", summary);
+    }
+
+    [Fact]
+    public void FormatResult_PassesThroughErrors()
+    {
+        var tool = new ListDirectoryTool(_testDir);
+        var summary = tool.FormatResult("[ERROR] Directory not found: x");
+
+        Assert.Equal("[ERROR] Directory not found: x", summary);
+    }
+
+    internal void Dispose()
+    {
+        if (Directory.Exists(_testDir))
+            Directory.Delete(_testDir, true);
+    }
+}
+
 public class ExecuteCommandToolTests
 {
     private readonly string _testDir;
