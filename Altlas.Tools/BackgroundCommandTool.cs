@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
 using Altlas.Core;
@@ -29,13 +30,9 @@ public sealed class BackgroundCommandTool : IToolFormatter
         _manager = manager;
     }
 
-    /// <summary>
-    /// Starts a command in the background so long-running work (builds, tests, dev
-    /// servers) does not block the conversation. Returns immediately with a task id;
-    /// use GetBackgroundCommandOutput to read results later.
-    /// </summary>
-    /// <param name="command">Shell command to run in the background.</param>
-    public string StartBackground(string command)
+    [Description("Start a command in the background and return a task id.")]
+    public string StartBackground(
+        [Description("Command to run in the background.")] string command)
     {
         if (string.IsNullOrWhiteSpace(command))
             return "[ERROR] Empty command.";
@@ -58,17 +55,11 @@ public sealed class BackgroundCommandTool : IToolFormatter
         return sb.ToString();
     }
 
-    /// <summary>
-    /// Reads the current state and accumulated output of a background command.
-    /// </summary>
-    /// <param name="id">The task id returned by StartBackground.</param>
-    /// <param name="tail">Only return the last N characters of output (0 returns everything, up to the cap).</param>
-    /// <param name="waitSeconds">Block up to this many seconds for the command to exit, returning as soon as it does.</param>
-    /// <param name="ct">Propagated from the agent run; cancelling ends the wait early.</param>
+    [Description("Read a background command's state and output by id.")]
     public async Task<string> Output(
-        string id,
-        int tail = 0,
-        int waitSeconds = 0,
+        [Description("Task id from StartBackgroundCommand.")] string id,
+        [Description("Last N characters of output. Default: 0 (all).")] int tail = 0,
+        [Description("Seconds to wait for exit. Default: 0 (no wait).")] int waitSeconds = 0,
         CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(id))
@@ -107,9 +98,7 @@ public sealed class BackgroundCommandTool : IToolFormatter
         return sb.ToString();
     }
 
-    /// <summary>
-    /// Lists all tracked background commands, newest first.
-    /// </summary>
+    [Description("List background commands, newest first.")]
     public string List()
     {
         var all = _manager.All;
@@ -125,11 +114,9 @@ public sealed class BackgroundCommandTool : IToolFormatter
         return sb.ToString();
     }
 
-    /// <summary>
-    /// Kills a running background command (its whole process tree).
-    /// </summary>
-    /// <param name="id">The task id returned by StartBackground.</param>
-    public string Kill(string id)
+    [Description("Kill a running background command and its process tree.")]
+    public string Kill(
+        [Description("Task id from StartBackgroundCommand.")] string id)
     {
         if (string.IsNullOrWhiteSpace(id))
             return "[ERROR] Missing task id.";
@@ -140,7 +127,7 @@ public sealed class BackgroundCommandTool : IToolFormatter
             : $"[ERROR] No running background command with id '{id}' (already finished or unknown).";
     }
 
-    /// <summary>Discards finished tasks from tracking. Running tasks are untouched.</summary>
+    [Description("Remove finished background commands from tracking. Running tasks are unaffected.")]
     public string Cleanup()
     {
         var before = _manager.All.Count;

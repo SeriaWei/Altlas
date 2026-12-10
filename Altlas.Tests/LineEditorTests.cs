@@ -19,7 +19,11 @@ public sealed class FakeConsoleInput : IConsoleInput
     {
         foreach (var c in text)
         {
-            var key = char.IsLetter(c) ? (ConsoleKey)char.ToUpperInvariant(c) : ConsoleKey.NoName;
+            // Only ASCII letters map onto a real ConsoleKey value; anything else (CJK,
+            // emoji, punctuation) arrives with ConsoleKey.NoName, like a real IME commit.
+            var key = c is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z')
+                ? (ConsoleKey)char.ToUpperInvariant(c)
+                : ConsoleKey.NoName;
             _keys.Enqueue(new ConsoleKeyInfo(c, key, false, false, false));
         }
 
@@ -28,7 +32,12 @@ public sealed class FakeConsoleInput : IConsoleInput
 
     public FakeConsoleInput Add(ConsoleKey key, ConsoleModifiers modifiers = 0)
     {
-        _keys.Enqueue(new ConsoleKeyInfo('\0', key, false, false, modifiers.HasFlag(ConsoleModifiers.Control)));
+        _keys.Enqueue(new ConsoleKeyInfo(
+            '\0',
+            key,
+            modifiers.HasFlag(ConsoleModifiers.Shift),
+            modifiers.HasFlag(ConsoleModifiers.Alt),
+            modifiers.HasFlag(ConsoleModifiers.Control)));
         return this;
     }
 
@@ -338,5 +347,98 @@ public class LineEditorTests
 
         // With Interactive false the editor must not touch the keyboard at all.
         Assert.False(editor.Interactive);
+    }
+
+    [Fact]
+    public void LongInput_WrapsOntoMultipleRows()
+    {
+        // Typing past the row width now soft-wraps onto extra visual rows instead of
+        // scrolling horizontally, so the full value is submitted when Enter is pressed.
+        var input = new FakeConsoleInput().Add(new string('1', 200)).Add(ConsoleKey.Enter);
+        var (editor, writer, _) = Create(input);
+
+        var read = editor.Read("> ");
+
+        Assert.Equal(new string('1', 200), read.Text);
+
+        // Every physical row is bounded by the terminal width (none overflows the screen).
+        foreach (var frame in writer.ToString().Split('\r'))
+        foreach (var line in frame.Split('\n'))
+        {
+            var visible = Ansi.Strip(line).TrimEnd('\x1b', '[', 'K');
+            Assert.True(visible.Length <= Caps.Width, $"row too long ({visible.Length}): {visible}");
+        }
+    }
+
+    [Fact]
+    public void WideCharacters_PlaceTheCaretAtTheVisualEnd()
+    {
+        // Each CJK character occupies two terminal columns, so the caret must move two
+        // columns per character instead of appearing halfway through the line.
+        var input = new FakeConsoleInput().Add("看一下").Add(ConsoleKey.Enter);
+        var (editor, writer, _) = Create(input);
+
+        editor.Read("> ");
+
+        // Prompt "> " is 2 cells and three wide characters take 6 more: 1-based column 9.
+        Assert.Contains("\x1b[9G", writer.ToString());
+    }
+
+    [Fact]
+    public void WideInput_WrapsAtTheTerminalWidth()
+    {
+        // 60 wide characters plus the 2-cell prompt exceed the 100-column console, so the
+        // editor must wrap based on display width rather than character count.
+        var typed = new string('看', 60);
+        var input = new FakeConsoleInput().Add(typed).Add(ConsoleKey.Enter);
+        var (editor, writer, _) = Create(input);
+
+        var read = editor.Read("> ");
+
+        Assert.Equal(typed, read.Text);
+
+        foreach (var frame in writer.ToString().Split('\r'))
+        foreach (var line in frame.Split('\n'))
+        {
+            var visible = Ansi.Strip(line).TrimEnd('\x1b', '[', 'K');
+            Assert.True(
+                DisplayWidth.Of(visible) <= Caps.Width,
+                $"row too wide ({DisplayWidth.Of(visible)}): {visible}");
+        }
+    }
+
+    [Fact]
+    public void ShiftEnter_InsertsANewline_InsteadOfSubmitting()
+    {
+        var input = new FakeConsoleInput()
+            .Add("first")
+            .Add(ConsoleKey.Enter, ConsoleModifiers.Shift)
+            .Add("second")
+            .Add(ConsoleKey.Enter);
+
+        var (editor, writer, _) = Create(input);
+
+        var read = editor.Read("> ");
+
+        Assert.Equal("first\nsecond", read.Text);
+        // Two physical rows were drawn for the two logical lines.
+        Assert.Contains('\n', writer.ToString());
+    }
+
+    [Fact]
+    public void MultiLineInput_WrapsLongEmbeddedLines()
+    {
+        var longLine = new string('x', 90);
+        var input = new FakeConsoleInput()
+            .Add(longLine)
+            .Add(ConsoleKey.Enter, ConsoleModifiers.Shift)
+            .Add("tail")
+            .Add(ConsoleKey.Enter);
+
+        var (editor, _, _) = Create(input);
+
+        var read = editor.Read("> ");
+
+        Assert.Equal($"{longLine}\ntail", read.Text);
     }
 }

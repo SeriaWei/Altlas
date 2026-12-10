@@ -183,8 +183,17 @@ public sealed class LineEditor : IDisposable, IPrompt
     {
         if (key.Key == ConsoleKey.Enter)
         {
-            // A trailing backslash continues the line: multi-line prompts stay on one
-            // visual row, with the newline shown as a marker.
+            // Shift+Enter (or Alt+Enter) inserts a soft newline so the user can keep typing
+            // on the next row and only submits when a bare Enter is pressed.
+            if (key.Modifiers.HasFlag(ConsoleModifiers.Shift) || key.Modifiers.HasFlag(ConsoleModifiers.Alt))
+            {
+                _buffer.Insert(_cursor, '\n');
+                _cursor++;
+                return null;
+            }
+
+            // A trailing backslash also continues the line: the newline is inserted instead
+            // of submitting, and it is shown on its own row like Shift+Enter.
             if (_cursor == _buffer.Count && _cursor > 0 && _buffer[_cursor - 1] == '\\')
             {
                 _buffer.RemoveAt(_cursor - 1);
@@ -193,6 +202,7 @@ public sealed class LineEditor : IDisposable, IPrompt
             }
 
             var text = new string(_buffer.ToArray());
+            FinishBlock();
             _out.WriteLine();
             _out.Flush();
             return new LineRead(LineReadStatus.Submitted, text);
@@ -403,33 +413,208 @@ public sealed class LineEditor : IDisposable, IPrompt
 
     // ---------------------------------------------------------------- drawing
 
+    /// <summary>Row of the drawn block the terminal caret currently sits on.</summary>
+    private int _caretRow;
+
+    /// <summary>Number of physical rows the previous frame occupied.</summary>
+    private int _drawnRows;
+
+    /// <summary>
+    /// The wrapped edit block: each physical row's text, the caret's row and its column
+    /// within that row.
+    /// </summary>
+    private sealed record BlockLayout(IReadOnlyList<string> Rows, int CaretRow, int CaretColumn);
+
     private void Draw(string prompt)
     {
-        var text = VisualText();
+        var layout = LayoutBlock(prompt, StatusProvider?.Invoke());
+        var rowCount = layout.Rows.Count;
 
         var sb = new StringBuilder();
-        sb.Append('\r');
-        sb.Append(prompt);
-        sb.Append(StyledVisualText(text));
 
-        var status = StatusProvider?.Invoke();
-        if (!string.IsNullOrEmpty(status))
-            sb.Append(_capabilities.Ansi ? Ansi.Dim($" {status}") : $" {status}");
+        // Return to the top of the block so every row can be repainted in place.
+        if (_caretRow > 0)
+            sb.Append($"\x1b[{_caretRow}A");
 
-        sb.Append(Ansi.ClearToEndOfLine);
+        for (var i = 0; i < rowCount; i++)
+        {
+            sb.Append('\r');
+            sb.Append(Ansi.ClearToEndOfLine);
+            sb.Append(layout.Rows[i]);
+            // Move down without scrolling (a bare '\n' at the bottom would scroll).
+            if (i < rowCount - 1)
+                sb.Append("\r\x1b[1B");
+        }
 
-        // The terminal now sits past the last character; step back to the caret.
-        // Only the buffer counts here - the prompt is already to the left of it,
-        // including it would park the caret on top of the prompt glyph.
-        var fromEnd = VisualLength - VisualCursor;
-        if (fromEnd > 0)
-            sb.Append($"\x1b[{fromEnd}D");
+        // When the block shrank, blank out the rows it used to occupy.
+        for (var i = rowCount; i < _drawnRows; i++)
+        {
+            sb.Append("\r\x1b[1B");
+            sb.Append('\r');
+            sb.Append(Ansi.ClearToEndOfLine);
+        }
+
+        var bottom = Math.Max(rowCount, _drawnRows);
+        // Back to the top of the block, then down to the caret's row and across to it.
+        if (bottom > 1)
+            sb.Append($"\x1b[{bottom - 1}A");
+        if (layout.CaretRow > 0)
+            sb.Append($"\x1b[{layout.CaretRow}B");
+        if (layout.CaretColumn > 0)
+            sb.Append($"\x1b[{layout.CaretColumn + 1}G");
 
         _out.Write(sb.ToString());
         _out.Flush();
+
+        _drawnRows = rowCount;
+        _caretRow = layout.CaretRow;
     }
 
-    /// <summary>Clears the edit row and moves the caret to the start of the line.</summary>
+    /// <summary>
+    /// Wraps the buffer into physical rows. The first row is prefixed with the prompt and
+    /// so holds one fewer column of text; continuation rows use the full width. Real
+    /// newlines (Shift+Enter / trailing backslash) split lines; long runs soft-wrap,
+    /// preferring a space when one is near.
+    /// </summary>
+    private BlockLayout LayoutBlock(string prompt, string? status)
+    {
+        var width = Math.Max(1, _capabilities.Width);
+        var statusText = string.IsNullOrEmpty(status) ? string.Empty : $" {status}";
+        var statusWidth = VisibleWidth(statusText);
+        var marker = Marker;
+
+        var rows = new List<string>();
+        var caretRow = 0;
+        var caretColumn = 0;
+        var isFirst = true;
+
+        // Split the buffer into logical lines on embedded newlines, then wrap each.
+        var lineStart = 0;
+        for (var i = 0; i <= _buffer.Count; i++)
+        {
+            if (i != _buffer.Count && _buffer[i] != '\n')
+                continue;
+
+            WrapLogicalLine(lineStart, i);
+            lineStart = i + 1;
+            isFirst = false;
+        }
+
+        if (rows.Count == 0)
+            rows.Add(prompt);
+
+        // The status rides on the block's final row when it fits.
+        if (statusText.Length > 0 && rows.Count > 0)
+        {
+            var last = rows[^1];
+            if (VisibleWidth(last) + statusWidth <= width)
+                rows[^1] = last + (_capabilities.Ansi ? Ansi.Dim(statusText) : statusText);
+        }
+
+        return new BlockLayout(rows, caretRow, caretColumn);
+
+        void WrapLogicalLine(int start, int end)
+        {
+            var promptPrefix = isFirst ? prompt : string.Empty;
+            var promptLength = VisibleWidth(promptPrefix);
+            var capacity = Math.Max(1, width - promptLength);
+            var rowStart = start;
+            var column = 0;
+            var breakAfter = -1;   // buffer index just past the last space in this row
+            var promptOnRow = isFirst;   // only the block's first physical row shows the prompt
+
+            for (var j = start; j < end; j++)
+            {
+                var charWidth = WidthAt(j);
+
+                // Wrap before adding a character that would not fit on this row. Measuring
+                // the width of the incoming character matters: a wide (CJK) glyph needs two
+                // columns and must not spill past the terminal edge.
+                if (column > 0 && column + charWidth > capacity)
+                {
+                    var cut = breakAfter > rowStart ? breakAfter : j;
+                    rows.Add((promptOnRow ? prompt : string.Empty) + BuildText(rowStart, cut));
+
+                    rowStart = cut;
+                    column = WidthBetween(cut, j);
+                    capacity = width;
+                    promptOnRow = false;
+                    breakAfter = -1;
+                }
+
+                if (j == _cursor)
+                {
+                    caretRow = rows.Count;
+                    caretColumn = column + (promptOnRow ? promptLength : 0);
+                }
+
+                if (_buffer[j] == ' ')
+                    breakAfter = j + 1;
+
+                column += charWidth;
+            }
+
+            // Caret resting at the end of this logical line.
+            if (_cursor == end)
+            {
+                caretRow = rows.Count;
+                caretColumn = column + (promptOnRow ? promptLength : 0);
+            }
+
+            rows.Add((promptOnRow ? prompt : string.Empty) + BuildText(rowStart, end));
+        }
+
+        string BuildText(int from, int to)
+        {
+            var sbText = new StringBuilder(to - from);
+            for (var k = from; k < to; k++)
+                sbText.Append(_buffer[k] == '\n' ? marker : _buffer[k].ToString());
+            return sbText.ToString();
+        }
+
+        // Terminal columns occupied by the character starting at a buffer index. A
+        // surrogate pair is measured as one rune; its low half takes no extra space.
+        int WidthAt(int index)
+        {
+            var c = _buffer[index];
+            if (char.IsLowSurrogate(c) && index > 0 && char.IsHighSurrogate(_buffer[index - 1]))
+                return 0;
+            if (char.IsHighSurrogate(c) && index + 1 < _buffer.Count && char.IsLowSurrogate(_buffer[index + 1]))
+                return DisplayWidth.Of(new Rune(c, _buffer[index + 1]));
+            if (char.IsSurrogate(c))
+                return 0;
+            return DisplayWidth.Of(new Rune(c));
+        }
+
+        int WidthBetween(int from, int to)
+        {
+            var total = 0;
+            for (var k = from; k < to; k++)
+                total += WidthAt(k);
+            return total;
+        }
+    }
+
+    /// <summary>
+    /// Moves the caret to the row just below the drawn block and resets block tracking, so
+    /// the caller's newline starts a fresh prompt cleanly rather than cutting through the
+    /// middle of a wrapped block.
+    /// </summary>
+    private void FinishBlock()
+    {
+        if (_drawnRows > 1)
+        {
+            var down = (_drawnRows - 1) - _caretRow;
+            if (down > 0)
+                _out.Write($"\x1b[{down}B");
+        }
+
+        _out.Flush();
+        _drawnRows = 0;
+        _caretRow = 0;
+    }
+
+    /// <summary>Clears the edit rows and moves the caret to the start of the line.</summary>
     private void ClearLine(string prompt)
     {
         _ = prompt;
@@ -437,65 +622,45 @@ public sealed class LineEditor : IDisposable, IPrompt
     }
 
     /// <summary>
-    /// Clears the row the input is drawn on without advancing to a new line. Call this
-    /// before writing output from outside the editor (e.g. a background-task notification)
-    /// so the text does not get glued onto the half-typed prompt.
+    /// Erases every row the editor has drawn and returns the caret to the start of the
+    /// prompt row. Call this before writing output from outside the editor (e.g. a
+    /// background-task notification) so the text does not get glued onto the prompt.
     /// </summary>
     public void ClearInputRow()
     {
-        _out.Write($"\r{Ansi.ClearToEndOfLine}");
+        var sb = new StringBuilder();
+        if (_caretRow > 0)
+            sb.Append($"\x1b[{_caretRow}A");
+
+        for (var i = 0; i < _drawnRows; i++)
+        {
+            sb.Append('\r');
+            sb.Append(Ansi.ClearToEndOfLine);
+            if (i < _drawnRows - 1)
+                sb.Append("\r\x1b[1B");
+        }
+
+        if (_drawnRows > 1)
+            sb.Append($"\x1b[{_drawnRows - 1}A");
+        sb.Append('\r');
+
+        _out.Write(sb.ToString());
         _out.Flush();
+
+        _drawnRows = 0;
+        _caretRow = 0;
     }
 
-    /// <summary>Newline marker, so the edit row stays a single visual line.</summary>
+    /// <summary>Newline marker shown where the buffer holds an embedded newline.</summary>
     private string Marker => _theme.Unicode ? "\u23ce" : "\\n";
 
-    private string VisualText()
-    {
-        if (_buffer.Count == 0)
-            return string.Empty;
-
-        var marker = Marker;
-        var sb = new StringBuilder(_buffer.Count + 4);
-
-        foreach (var c in _buffer)
-            sb.Append(c == '\n' ? marker : c.ToString());
-
-        return sb.ToString();
-    }
-
-    private string StyledVisualText(string text) =>
-        text.Length > 0 && _capabilities.Ansi ? Ansi.Gray(text) : text;
-
-    /// <summary>Visible width of the whole buffer (a newline marker may be wider than one char).</summary>
-    private int VisualLength
-    {
-        get
-        {
-            var marker = Marker;
-            var width = 0;
-
-            foreach (var c in _buffer)
-                width += c == '\n' ? marker.Length : 1;
-
-            return width;
-        }
-    }
-
-    /// <summary>Visible position of the caret inside the buffer.</summary>
-    private int VisualCursor
-    {
-        get
-        {
-            var marker = Marker;
-            var width = 0;
-
-            for (var i = 0; i < _cursor; i++)
-                width += _buffer[i] == '\n' ? marker.Length : 1;
-
-            return width;
-        }
-    }
+    /// <summary>
+    /// Number of terminal columns <paramref name="text"/> occupies once ANSI escape
+    /// sequences are removed. Accounts for wide (CJK/emoji) characters so the prompt and
+    /// status are measured the same way the terminal draws them.
+    /// </summary>
+    private static int VisibleWidth(string text) =>
+        string.IsNullOrEmpty(text) ? 0 : DisplayWidth.Of(Ansi.Strip(text));
 
     private LineRead ReadPlain()
     {

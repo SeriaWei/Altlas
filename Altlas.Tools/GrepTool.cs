@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Text;
 using System.Text.RegularExpressions;
 using Altlas.Core;
@@ -16,26 +17,16 @@ public sealed class GrepTool : IToolFormatter
         _workingDirectory = workingDirectory;
     }
 
-    /// <summary>
-    /// Searches file contents using a regex pattern.
-    /// </summary>
-    /// <param name="pattern">Regex pattern to search for.</param>
-    /// <param name="path">Directory to search in. Default: "." (working directory).</param>
-    /// <param name="include">File name/path glob filter, e.g. "*.cs", "**/*.cs", "{src,tests}/**/*.cs". Default: "*" (all files).</param>
-    /// <param name="maxResults">Maximum number of matched lines. Default: 50.</param>
-    /// <param name="showLineNumbers">If true, prefix each result with "file:line: " format. Default: true.</param>
-    /// <param name="ignoreCase">Case-insensitive matching (grep -i). Default: false.</param>
-    /// <param name="context">Show this many lines of context around each match (grep -C). Default: 0.</param>
-    /// <param name="filesOnly">List only file names containing matches (grep -l). Default: false.</param>
+    [Description("Search file contents by regex. Output: file:line: content.")]
     public Task<string> Search(
-        string pattern,
-        string path = ".",
-        string include = "*",
-        int maxResults = 50,
-        bool showLineNumbers = true,
-        bool ignoreCase = false,
-        int context = 0,
-        bool filesOnly = false)
+        [Description("Regex to match on each line.")] string pattern,
+        [Description("Directory to search. Default: '.'.")] string path = ".",
+        [Description("Glob filter on file paths, e.g. '*.cs'. Default: '*'.")] string include = "*",
+        [Description("Max matched lines. Default: 50.")] int maxResults = 50,
+        [Description("Prefix hits with 'file:line:'. Default: true.")] bool showLineNumbers = true,
+        [Description("Case-insensitive match. Default: false.")] bool ignoreCase = false,
+        [Description("Context lines before/after each hit. Default: 0.")] int context = 0,
+        [Description("Return only file names. Default: false.")] bool filesOnly = false)
     {
         var searchPath = Path.IsPathRooted(path)
             ? path

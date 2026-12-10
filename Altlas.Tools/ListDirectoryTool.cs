@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Text;
 using Altlas.Core;
 
@@ -19,16 +20,11 @@ public sealed class ListDirectoryTool : IToolFormatter
         _workingDirectory = workingDirectory;
     }
 
-    /// <summary>
-    /// Lists the files and subdirectories of a directory.
-    /// </summary>
-    /// <param name="path">Directory to list, relative to the working directory or absolute. Defaults to "." (the working directory).</param>
-    /// <param name="includeHidden">Whether to include hidden entries (names starting with '.'). Defaults to false.</param>
-    /// <param name="maxEntries">Maximum number of entries to return. Defaults to 200. Larger directories report how many were omitted.</param>
+    [Description("List files and folders directly inside a directory (like ls).")]
     public Task<string> List(
-        string path = ".",
-        bool includeHidden = false,
-        int maxEntries = 200)
+        [Description("Directory to list. Default: '.'.")] string path = ".",
+        [Description("Include hidden entries. Default: false.")] bool includeHidden = false,
+        [Description("Max entries to return. Default: 200.")] int maxEntries = 200)
     {
         var searchPath = Path.IsPathRooted(path)
             ? path

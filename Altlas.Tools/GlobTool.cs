@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Text;
 using Altlas.Core;
 
@@ -15,17 +16,11 @@ public sealed class GlobTool : IToolFormatter
         _workingDirectory = workingDirectory;
     }
 
-    /// <summary>
-    /// Searches for files matching a glob pattern.
-    /// </summary>
-    /// <param name="pattern">Glob pattern (e.g. "**/*.cs", "*.txt", "{src,tests}/**/*.cs", "*.[ch]s").
-    /// Supports ** (recursive), *, ?, {a,b} brace expansion, and [abc]/[a-z]/[!abc] character classes.</param>
-    /// <param name="path">Directory to search in. Default: "." (working directory).</param>
-    /// <param name="maxResults">Maximum number of results. Default: 50.</param>
+    [Description("Find files by glob pattern (supports **, *, ?, {a,b}).")]
     public Task<string> Search(
-        string pattern,
-        string path = ".",
-        int maxResults = 50)
+        [Description("Glob pattern relative to the working directory, e.g. '**/*.cs'.")] string pattern,
+        [Description("Directory to search. Default: '.'.")] string path = ".",
+        [Description("Max paths to return. Default: 50.")] int maxResults = 50)
     {
         var searchPath = Path.IsPathRooted(path)
             ? path

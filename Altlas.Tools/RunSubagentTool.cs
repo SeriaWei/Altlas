@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Text;
 using Altlas.Core;
 using Altlas.Core.Subagents;
@@ -29,19 +30,10 @@ public sealed class RunSubagentTool : IToolFormatter
         _manager = manager ?? throw new ArgumentNullException(nameof(manager));
     }
 
-    /// <summary>
-    /// Starts a subagent task in the background. Returns immediately with a task id.
-    /// The result is delivered automatically when the task finishes; no polling needed.
-    /// </summary>
-    /// <param name="task">The task for the subagent to complete. Be specific and self-contained.</param>
-    /// <param name="agent">
-    /// Name of a configured subagent to use. Omit (or pass "general-purpose") for the built-in
-    /// default. Unknown names fall back to the default instead of failing, so a wrong guess
-    /// never blocks the task.
-    /// </param>
+    [Description("Start a subagent in the background. Do not poll; the result arrives automatically.")]
     public string Start(
-        string task,
-        string? agent = null)
+        [Description("Self-contained task, including goal and relevant files.")] string task,
+        [Description("Subagent name. Omit for the default.")] string? agent = null)
     {
         if (string.IsNullOrWhiteSpace(task))
             return "[ERROR] Task cannot be empty.";
@@ -71,13 +63,9 @@ public sealed class RunSubagentTool : IToolFormatter
         }
     }
 
-    /// <summary>
-    /// Gets the current state and result of a background subagent task.
-    /// Returns immediately - never blocks. Normally unnecessary because results are
-    /// delivered automatically; kept for recovering a missed result.
-    /// </summary>
-    /// <param name="id">The task id returned by StartSubagent.</param>
-    public string GetResult(string id)
+    [Description("Get a subagent task's state/result by id. Rarely needed; results arrive automatically.")]
+    public string GetResult(
+        [Description("Task id from StartSubagent.")] string id)
     {
         if (string.IsNullOrWhiteSpace(id))
             return "[ERROR] Task id cannot be empty.";
@@ -89,9 +77,7 @@ public sealed class RunSubagentTool : IToolFormatter
         return FormatTaskState(task);
     }
 
-    /// <summary>
-    /// Lists all background subagent tasks, newest first.
-    /// </summary>
+    [Description("List background subagent tasks, newest first.")]
     public string List()
     {
         var tasks = _manager.List();
@@ -121,11 +107,9 @@ public sealed class RunSubagentTool : IToolFormatter
         return sb.ToString().TrimEnd();
     }
 
-    /// <summary>
-    /// Cancels a running background subagent task.
-    /// </summary>
-    /// <param name="id">The task id.</param>
-    public string Cancel(string id)
+    [Description("Cancel a running subagent task by id.")]
+    public string Cancel(
+        [Description("Task id from StartSubagent.")] string id)
     {
         if (string.IsNullOrWhiteSpace(id))
             return "[ERROR] Task id cannot be empty.";

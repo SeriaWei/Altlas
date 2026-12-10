@@ -24,7 +24,7 @@ public sealed class Theme
     /// <summary>Prefix of the live indicator shown at the prompt while background work runs.</summary>
     public string BusyIcon => Unicode ? "⏳ " : "* ";
     /// <summary>Separator between the parts of the live busy indicator.</summary>
-    public string StatusSeparator => Unicode ? " ﾷ " : " | ";
+    public string StatusSeparator => Unicode ? " · " : " | ";
     public string ThinkingOpen => Unicode ? "── thinking ──" : "-- thinking --";
     public string ThinkingClose => Unicode ? "── end thinking ──" : "-- end thinking --";
     public string Ellipsis => "...";

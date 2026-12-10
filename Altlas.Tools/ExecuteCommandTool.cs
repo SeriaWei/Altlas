@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
 using Altlas.Core;
@@ -25,13 +26,11 @@ public sealed class ExecuteCommandTool : IToolFormatter
         _workingDirectory = workingDirectory;
     }
 
-    /// <summary>
-    /// Runs a command in the platform shell (PowerShell on Windows, bash elsewhere).
-    /// </summary>
-    /// <param name="command">Shell command to run.</param>
-    /// <param name="timeoutSeconds">Kill the command after this many seconds. 0 or less disables the timeout.</param>
-    /// <param name="ct">Propagated from the agent run; cancelling terminates the command.</param>
-    public async Task<string> Execute(string command, int timeoutSeconds = 60, CancellationToken ct = default)
+    [Description("Run a shell command and return stdout/stderr.")]
+    public async Task<string> Execute(
+        [Description("Command to run (PowerShell on Windows, bash elsewhere). Use StartBackgroundCommand for long-running work.")] string command,
+        [Description("Seconds before kill. Default: 60; <=0 disables.")] int timeoutSeconds = 60,
+        CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(command))
             return "[ERROR] Empty command.";

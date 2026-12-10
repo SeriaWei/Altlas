@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using Altlas.Core;
 
 namespace Altlas.Tools;
@@ -15,19 +16,12 @@ public sealed class FilePatchTool : IToolFormatter
         _workingDirectory = workingDirectory;
     }
 
-    /// <summary>
-    /// Replaces lines [startLine..endLine] (inclusive, 1-based) with newContent.
-    /// Lines outside the range are preserved.
-    /// </summary>
-    /// <param name="path">File path (relative to working directory or absolute).</param>
-    /// <param name="startLine">1-based start line number (inclusive).</param>
-    /// <param name="endLine">1-based end line number (inclusive). Must be >= startLine.</param>
-    /// <param name="newContent">The new content to replace the range with.</param>
+    [Description("Replace a 1-based, inclusive range of lines with new content.")]
     public Task<string> Patch(
-        string path,
-        int startLine,
-        int endLine,
-        string newContent)
+        [Description("File path, relative to the working directory or absolute.")] string path,
+        [Description("First line to replace (1-based).")] int startLine,
+        [Description("Last line to replace (1-based, inclusive). Must be >= startLine.")] int endLine,
+        [Description("Replacement lines separated by '\\n'. Other lines are kept.")] string newContent)
     {
         var fullPath = Path.IsPathRooted(path)
             ? path

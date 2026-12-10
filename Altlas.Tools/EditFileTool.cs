@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using Altlas.Core;
 
 namespace Altlas.Tools;
@@ -14,20 +15,12 @@ public sealed class EditFileTool : IToolFormatter
         _workingDirectory = workingDirectory;
     }
 
-    /// <summary>
-    /// Replaces the first (or all) occurrence(s) of oldString with newString in a file.
-    /// When replaceAll=false and multiple matches exist, returns an error so the caller
-    /// can provide a more unique oldString or use replaceAll=true.
-    /// </summary>
-    /// <param name="path">File path (relative to working directory or absolute).</param>
-    /// <param name="oldString">The exact string to find.</param>
-    /// <param name="newString">The replacement string.</param>
-    /// <param name="replaceAll">If true, replaces all occurrences. If false, replaces only the first. Default: false.</param>
+    [Description("Replace an exact string in a file.")]
     public Task<string> Edit(
-        string path,
-        string oldString,
-        string newString,
-        bool replaceAll = false)
+        [Description("File path, relative to the working directory or absolute.")] string path,
+        [Description("Exact text to replace, including whitespace. Add context to make it unique.")] string oldString,
+        [Description("Replacement text.")] string newString,
+        [Description("Replace all matches. Default: false.")] bool replaceAll = false)
     {
         var fullPath = Path.IsPathRooted(path)
             ? path

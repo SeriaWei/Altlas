@@ -82,7 +82,7 @@ public class ToolRegistryTests
                 Assert.True(
                     hasDescription,
                     $"{function.Name}.{parameter.Name} has no description in its JSON schema. " +
-                    "Add it to ToolRegistry.ParameterDescriptions.");
+                    "Add [Description] to the tool method parameter.");
             }
         }
     }

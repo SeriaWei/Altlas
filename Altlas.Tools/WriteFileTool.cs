@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using Altlas.Core;
 
 namespace Altlas.Tools;
@@ -14,7 +15,10 @@ public sealed class WriteFileTool : IToolFormatter
         _workingDirectory = workingDirectory;
     }
 
-    public Task<string> Write(string path, string content)
+    [Description("Write a file, creating parent directories as needed.")]
+    public Task<string> Write(
+        [Description("File path, relative to the working directory or absolute.")] string path,
+        [Description("Full file contents; existing content is replaced.")] string content)
     {
         var fullPath = Path.IsPathRooted(path)
             ? path

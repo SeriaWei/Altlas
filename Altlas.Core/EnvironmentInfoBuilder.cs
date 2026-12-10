@@ -19,15 +19,10 @@ public static class EnvironmentInfoBuilder
         var isWindows = OperatingSystem.IsWindows();
 
         var sb = new StringBuilder();
-        sb.AppendLine("## Runtime Environment (auto-generated)");
+        sb.AppendLine("## Environment");
         sb.AppendLine();
         sb.AppendLine($"- OS: {RuntimeInformation.OSDescription} ({RuntimeInformation.OSArchitecture})");
         sb.AppendLine($"- Shell: {(isWindows ? "PowerShell" : "bash")}");
-        sb.AppendLine(isWindows
-            ? "- Commands run in PowerShell. Use PowerShell syntax (Get-ChildItem, $env:VAR, |, -and, -not). Avoid bash syntax (ls, $VAR, &&, ;)."
-            : "- Commands run in bash. Use bash syntax (ls, $VAR, &&, ;). PowerShell cmdlets are not available.");
-        sb.AppendLine("- ExecuteCommand blocks the turn and is killed after 60s by default. For work that runs longer (builds, test suites, dev servers, watchers) use StartBackgroundCommand and read results with GetBackgroundCommandOutput.");
-        sb.AppendLine($"- .NET runtime: {RuntimeInformation.FrameworkDescription}");
         sb.AppendLine($"- Working directory: {GetFullPathSafe(workingDirectory)}");
         sb.AppendLine();
 

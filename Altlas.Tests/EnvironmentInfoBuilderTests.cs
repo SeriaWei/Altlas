@@ -5,14 +5,14 @@ namespace Altlas.Tests;
 public class EnvironmentInfoBuilderTests
 {
     [Fact]
-    public void Build_AlwaysContainsRuntimeEnvironmentBlock()
+    public void Build_AlwaysContainsEnvironmentBlock()
     {
         var dir = Directory.CreateTempSubdirectory("altlas-env-");
         try
         {
             var block = EnvironmentInfoBuilder.Build(dir.FullName);
 
-            Assert.Contains("Runtime Environment", block);
+            Assert.Contains("## Environment", block);
             Assert.Contains("- OS:", block);
             Assert.Contains("- Shell:", block);
             Assert.Contains("- Working directory:", block);
@@ -33,22 +33,11 @@ public class EnvironmentInfoBuilderTests
         if (OperatingSystem.IsWindows())
         {
             Assert.Contains("PowerShell", block);
-            Assert.Contains("Avoid bash syntax", block);
         }
         else
         {
             Assert.Contains("bash", block);
-            Assert.Contains("PowerShell cmdlets are not available", block);
         }
-    }
-
-    [Fact]
-    public void Build_PointsLongRunsAtBackgroundCommands()
-    {
-        var block = EnvironmentInfoBuilder.Build(Environment.CurrentDirectory);
-
-        Assert.Contains("StartBackgroundCommand", block);
-        Assert.Contains("GetBackgroundCommandOutput", block);
     }
 
     [Fact]
@@ -56,6 +45,6 @@ public class EnvironmentInfoBuilderTests
     {
         // Should not throw even for an unusable path; falls back gracefully.
         var block = EnvironmentInfoBuilder.Build("::invalid::path::");
-        Assert.Contains("Runtime Environment", block);
+        Assert.Contains("## Environment", block);
     }
 }

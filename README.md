@@ -244,24 +244,21 @@ C:\Projects\my-app\src\AGENTS.md       ← loaded last (takes precedence)
 - Instructions are loaded at startup and re-applied when switching models.
 - Use the `agents` command to reload after editing the file (no restart needed).
 
-### Runtime environment block (auto-appended)
+### Environment block (auto-appended)
 
 After the AGENTS.md content, Altlas appends an auto-generated environment block so
 the LLM knows which shell it is running in:
 
 ```
-## Runtime Environment (auto-generated)
+## Environment
 
 - OS: Microsoft Windows 11.0.22631 (X64)
 - Shell: PowerShell
-- Commands run in PowerShell. Use PowerShell syntax (Get-ChildItem, $env:VAR, |, -and, -not). Avoid bash syntax (ls, $VAR, &&, ;).
-- ExecuteCommand blocks the turn and is killed after 60s by default. For work that runs longer (builds, test suites, dev servers, watchers) use StartBackgroundCommand and read results with GetBackgroundCommandOutput.
-- .NET runtime: .NET 10.0.0
 - Working directory: C:\Projects\my-app
 ```
 
 This prevents the LLM from using bash syntax on Windows (or vice versa) when invoking
-the ExecuteCommand tool, and tells it when to hand long work to a background task.
+the ExecuteCommand tool.
 
 Example `AGENTS.md`:
 

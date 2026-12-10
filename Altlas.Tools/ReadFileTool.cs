@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Text;
 
 using Altlas.Core;
@@ -17,18 +18,12 @@ public sealed class ReadFileTool : IToolFormatter
         _workingDirectory = workingDirectory;
     }
 
-    /// <summary>
-    /// Reads a file and returns content with line numbers (like a code editor).
-    /// </summary>
-    /// <param name="path">File path (relative to working directory or absolute).</param>
-    /// <param name="encoding">File encoding. Default: utf-8.</param>
-    /// <param name="offset">0-based line offset to start reading from. Default: 0.</param>
-    /// <param name="limit">Maximum number of lines to read. -1 = all remaining lines. Default: -1.</param>
+    [Description("Read a file with line numbers. Use offset/limit for large files.")]
     public Task<string> Read(
-        string path,
-        string encoding = "utf-8",
-        int offset = 0,
-        int limit = -1)
+        [Description("File path, relative to the working directory or absolute.")] string path,
+        [Description("Text encoding. Default: utf-8.")] string encoding = "utf-8",
+        [Description("0-based first line. Default: 0.")] int offset = 0,
+        [Description("Max lines; -1 = all remaining. Default: -1.")] int limit = -1)
     {
         var fullPath = Path.IsPathRooted(path)
             ? path
