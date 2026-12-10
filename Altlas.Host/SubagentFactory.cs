@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using Microsoft.Extensions.AI;
 using Altlas.Core;
 using Altlas.Core.Configuration;
 using Altlas.Core.Subagents;
@@ -11,6 +13,22 @@ namespace Altlas.Host;
 /// </summary>
 public sealed class SubagentFactory
 {
+    private const string DefaultInstructions =
+        "You are a subagent. Complete the given task using the available tools. " +
+        "Return a concise final answer when done.";
+
+    /// <summary>
+    /// Tools that would let a subagent spawn more subagents. They are always removed
+    /// so delegation cannot recurse without bound.
+    /// </summary>
+    private static readonly HashSet<string> SubagentToolNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "StartSubagent",
+        "GetSubagentResult",
+        "ListSubagents",
+        "CancelSubagent",
+    };
+
     private readonly AppConfig _config;
     private readonly string _workingDirectory;
 
@@ -41,8 +59,8 @@ public sealed class SubagentFactory
     }
 
     /// <summary>
-    /// Builds the subagent runner. Each task gets an isolated session and engine
-    /// using the subagent's configured model or inheriting the main model.
+    /// Builds the subagent runner. Each task gets an isolated session, engine, chat
+    /// client, and background-command manager, all disposed when the task ends.
     /// </summary>
     public SubagentRunner BuildRunner()
     {
@@ -50,50 +68,70 @@ public sealed class SubagentFactory
         {
             var (subagentModel, subagentProvider) = ResolveSubagentModel(definition);
 
-            // Create isolated chat client and session for the subagent
-            var chatClient = ChatClientFactory.CreateChatClient(subagentProvider, subagentModel);
-            var session = new SessionManager(_config.CompressionThreshold, subagentModel.EffectiveMaxContextTokens);
+            IChatClient? chatClient = null;
+            AgentEngine? engine = null;
+            var background = new BackgroundCommandManager(_workingDirectory);
 
-            // Build tools for the subagent (filtered by AllowedTools if specified)
-            var allTools = ToolRegistry.CreateTools(_workingDirectory, null);
-            var filteredTools = definition.AllowedTools is { Count: > 0 }
-                ? allTools.Where(t => definition.AllowedTools.Contains(t.Tool.Name, StringComparer.OrdinalIgnoreCase)).ToList()
-                : allTools;
+            try
+            {
+                chatClient = ChatClientFactory.CreateChatClient(subagentProvider, subagentModel);
+                var session = new SessionManager(
+                    _config.CompressionThreshold,
+                    subagentModel.EffectiveMaxContextTokens);
 
-            // Remove subagent tools from subagent's tool list to prevent recursion
-            filteredTools = filteredTools
-                .Where(t => !t.Tool.Name.StartsWith("StartSubagent", StringComparison.OrdinalIgnoreCase) &&
-                           !t.Tool.Name.StartsWith("GetSubagentResult", StringComparison.OrdinalIgnoreCase) &&
-                           !t.Tool.Name.StartsWith("ListSubagents", StringComparison.OrdinalIgnoreCase) &&
-                           !t.Tool.Name.StartsWith("CancelSubagent", StringComparison.OrdinalIgnoreCase))
-                .ToList();
+                // Build tools for the subagent (filtered by AllowedTools if specified).
+                var allTools = ToolRegistry.CreateTools(_workingDirectory, background);
+                var filteredTools = definition.AllowedTools is { Count: > 0 }
+                    ? allTools
+                        .Where(t => definition.AllowedTools.Contains(t.Tool.Name, StringComparer.OrdinalIgnoreCase))
+                        .ToList()
+                    : allTools;
 
-            // Build instructions: subagent instructions + task
-            var instructions = string.IsNullOrWhiteSpace(definition.Instructions)
-                ? "You are a subagent. Complete the given task using the available tools. Return a concise final answer when done."
-                : definition.Instructions;
+                // Remove subagent tools to prevent recursion.
+                filteredTools = filteredTools
+                    .Where(t => !SubagentToolNames.Contains(t.Tool.Name))
+                    .ToList();
 
-            // Create engine and run
-            var engine = new AgentEngine(
-                chatClient,
-                session,
-                filteredTools,
-                instructions: instructions);
+                // Reuse the same project/environment instructions as the main agent so
+                // the subagent knows the OS, shell, and working directory.
+                var role = string.IsNullOrWhiteSpace(definition.Instructions)
+                    ? DefaultInstructions
+                    : definition.Instructions;
+                var instructions = AgentInstructions.Compose(_workingDirectory, role);
 
-            engine.ThinkingEffort = subagentModel.ThinkingEffort;
-            engine.SupportedEfforts = subagentModel.ThinkingEfforts;
-            engine.MaxTokens = subagentModel.MaxTokens;
+                engine = new AgentEngine(
+                    chatClient,
+                    session,
+                    filteredTools,
+                    instructions: instructions);
 
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            var resultText = await engine.RunAsync(taskDescription, ct);
-            sw.Stop();
+                engine.ThinkingEffort = subagentModel.ThinkingEffort;
+                engine.SupportedEfforts = subagentModel.ThinkingEfforts;
+                engine.MaxTokens = subagentModel.MaxTokens;
+                engine.MaxTurns = definition.MaxTurns > 0 ? definition.MaxTurns : null;
 
-            return new SubagentRunOutcome(
-                resultText,
-                1, // Single turn for now
-                0, // Tool calls not tracked in single RunAsync
-                sw.Elapsed,
-                false);
+                var sw = Stopwatch.StartNew();
+                var turn = await engine.RunTurnAsync(taskDescription, ct);
+                sw.Stop();
+
+                return new SubagentRunOutcome(
+                    turn.Text,
+                    turn.Turns,
+                    turn.ToolCalls,
+                    sw.Elapsed,
+                    turn.Cancelled)
+                {
+                    LimitReached = turn.LimitReached,
+                };
+            }
+            finally
+            {
+                engine?.Dispose();
+                (chatClient as IDisposable)?.Dispose();
+
+                // Kills any background command the subagent left running.
+                background.Dispose();
+            }
         });
     }
 

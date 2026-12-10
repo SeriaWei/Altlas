@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using Altlas.Core;
 using Altlas.Core.Configuration;
@@ -20,6 +21,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private readonly object _streamGate = new();
     private DispatcherTimer? _flushTimer;
     private DispatcherTimer? _statusTimer;
+
+    // Completed subagent results waiting to be injected into the main conversation.
+    // Delivery starts a new turn, so it is deferred while a turn is already running.
+    private readonly ConcurrentQueue<SubagentTask> _pendingSubagentResults = new();
+    private bool _deliveringSubagentResults;
 
     public ChatItemCollection Items { get; } = new();
     public ObservableCollection<SessionRow> Sessions { get; } = new();
@@ -263,24 +269,66 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     private void OnSubagentCompleted(SubagentTask task) => OnUi(() =>
     {
-        var kind = task.State switch
-        {
-            SubagentState.Completed => SystemNoticeKind.Success,
-            SubagentState.Failed => SystemNoticeKind.Error,
-            _ => SystemNoticeKind.Warning,
-        };
-        var detail = task.State switch
-        {
-            SubagentState.Completed => task.Result?.Result ?? "",
-            SubagentState.Failed => task.Error ?? "",
-            _ => "",
-        };
-        var line = $"Subagent '{task.Definition.Name}' {task.State.ToString().ToLowerInvariant()} · {task.Elapsed.TotalSeconds:0.#}s";
-        if (!string.IsNullOrWhiteSpace(detail))
-            line += "\n\n" + detail;
-        Items.Add(new SystemMessageItem(line, kind));
+        // Show the same one-line status the CLI prints; the result itself is delivered
+        // to the model below, and its reply is what the user sees next.
+        Items.Add(new SystemMessageItem(
+            SubagentNotifications.FormatCompletionLine(task),
+            task.State == SubagentState.Completed
+                ? SystemNoticeKind.Success
+                : task.State == SubagentState.Failed
+                    ? SystemNoticeKind.Error
+                    : SystemNoticeKind.Warning));
+
+        _pendingSubagentResults.Enqueue(task);
         RefreshStatus();
+        _ = DeliverPendingSubagentResultsAsync();
     });
+
+    /// <summary>
+    /// Injects completed subagent results into the main conversation and runs a turn so
+    /// the model can act on them. Deferred while another turn is active; <see cref="OnTurnEnded"/>
+    /// calls it again once the turn finishes. All calls happen on the UI thread.
+    /// </summary>
+    private async Task DeliverPendingSubagentResultsAsync()
+    {
+        if (_service is null || _deliveringSubagentResults || IsBusy || _service.IsTurnActive)
+            return;
+
+        if (_pendingSubagentResults.IsEmpty)
+            return;
+
+        _deliveringSubagentResults = true;
+
+        try
+        {
+            var delivered = new List<SubagentTask>();
+            while (_pendingSubagentResults.TryDequeue(out var task))
+                delivered.Add(task);
+
+            if (delivered.Count == 0)
+                return;
+
+            var message = SubagentNotifications.BuildMessage(delivered);
+            await _service.RunTurnAsync(message, isNotification: true);
+        }
+        catch (Exception ex)
+        {
+            Items.Add(new SystemMessageItem(
+                $"Could not deliver subagent result: {ex.GetType().Name}: {ex.Message}",
+                SystemNoticeKind.Error));
+        }
+        finally
+        {
+            _deliveringSubagentResults = false;
+
+            // More results may have arrived while the delivery turn was running.
+            if (_service is not null &&
+                !_pendingSubagentResults.IsEmpty &&
+                !IsBusy &&
+                !_service.IsTurnActive)
+                _ = DeliverPendingSubagentResultsAsync();
+        }
+    }
 
     private void OnTurnEnded(TurnResult result) => OnUi(() =>
     {
@@ -309,6 +357,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
         RefreshChangedFiles();
         RefreshSessionList();
+
+        // A subagent may have finished while this turn was running; deliver it now.
+        _ = DeliverPendingSubagentResultsAsync();
     });
 
     private void FlushStreaming()

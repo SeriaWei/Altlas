@@ -76,6 +76,21 @@ public sealed class SessionManager
     }
 
     /// <summary>
+    /// Adds a system message to both original and compressed history. Used for
+    /// background notifications that the model should react to without treating
+    /// them as a user utterance.
+    /// </summary>
+    public void AddSystemMessage(string content)
+    {
+        if (string.IsNullOrEmpty(content))
+            return;
+
+        var msg = new ChatMessage(ChatRole.System, content);
+        _originalHistory.Add(msg);
+        _compressedHistory.Add(msg);
+    }
+
+    /// <summary>
     /// Adds an assistant response to both histories. Empty responses are ignored.
     /// </summary>
     public void AddAssistantMessage(string content)

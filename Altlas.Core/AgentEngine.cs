@@ -19,7 +19,14 @@ public sealed record TurnResult(
     int ToolCalls,
     TimeSpan Elapsed,
     int EstimatedTokens,
-    bool Cancelled);
+    bool Cancelled)
+{
+    /// <summary>Number of model requests (agent turns) made during this run.</summary>
+    public int Turns { get; init; }
+
+    /// <summary>True when the run stopped because it reached <see cref="AgentEngine.MaxTurns"/>.</summary>
+    public bool LimitReached { get; init; }
+}
 
 /// <summary>
 /// Core agent engine that orchestrates the LLM conversation loop,
@@ -27,7 +34,9 @@ public sealed record TurnResult(
 /// </summary>
 public class AgentEngine : IDisposable
 {
+    private readonly IChatClient _rawChatClient;
     private readonly IChatClient _chatClient;
+    private readonly TurnTrackingChatClient _turnTracker;
     private readonly SessionManager _session;
     private readonly ChatClientAgent _agent;
     private readonly ToolRecorder _recorder;
@@ -59,6 +68,16 @@ public class AgentEngine : IDisposable
     /// </summary>
     public int? MaxTokens { get; set; }
 
+    /// <summary>
+    /// Maximum model requests (agent turns) allowed per run. Null = provider/SDK default.
+    /// Used by subagents to enforce their configured turn budget.
+    /// </summary>
+    public int? MaxTurns
+    {
+        get => _turnTracker.MaxCalls;
+        set => _turnTracker.MaxCalls = value;
+    }
+
     public AgentEngine(
         IChatClient chatClient,
         SessionManager session,
@@ -72,8 +91,11 @@ public class AgentEngine : IDisposable
         Action<CompressionReport>? onCompression = null,
         ToolRecorder? recorder = null)
     {
-        _chatClient = onThinking is null ? chatClient
-            : new ThinkingRevealChatClient(chatClient, onThinking);
+        _rawChatClient = chatClient;
+        _turnTracker = new TurnTrackingChatClient(chatClient);
+        _chatClient = onThinking is null
+            ? _turnTracker
+            : new ThinkingRevealChatClient(_turnTracker, onThinking);
         _session = session;
         _onText = onText;
         _onCompression = onCompression;
@@ -124,18 +146,33 @@ public class AgentEngine : IDisposable
     /// structured result. Tool calls and results are recorded into the session so later
     /// turns see what actually happened.
     /// </summary>
-    public async Task<TurnResult> RunTurnAsync(string userMessage, CancellationToken ct = default)
+    public Task<TurnResult> RunTurnAsync(string userMessage, CancellationToken ct = default)
+        => RunTurnAsync(userMessage, ChatRole.User, ct);
+
+    /// <summary>
+    /// Injects a system notification and runs a turn so the model can react to it.
+    /// Used for background subagent completions, which are not user messages.
+    /// </summary>
+    public Task<TurnResult> RunNotificationAsync(string message, CancellationToken ct = default)
+        => RunTurnAsync(message, ChatRole.System, ct);
+
+    private async Task<TurnResult> RunTurnAsync(string message, ChatRole role, CancellationToken ct)
     {
         var sw = Stopwatch.StartNew();
         _recorder.BeginTurn();
         _turnIndex++;
+        _turnTracker.Reset();
 
-        _session.AddUserMessage(userMessage);
+        if (role == ChatRole.User)
+            _session.AddUserMessage(message);
+        else
+            _session.AddSystemMessage(message);
 
-        // Check if compression is needed before sending
+        // Check if compression is needed before sending. Use the raw client so the
+        // compression request is not counted as an agent turn.
         if (_session.ShouldCompress())
         {
-            var report = await _session.CompressAsync(_chatClient, ct);
+            var report = await _session.CompressAsync(_rawChatClient, ct);
             _onCompression?.Invoke(report);
         }
 
@@ -170,6 +207,7 @@ public class AgentEngine : IDisposable
         var responseText = new StringBuilder();
         var toolCalls = new List<FunctionCallContent>();
         var cancelled = false;
+        var limitReached = false;
 
         try
         {
@@ -197,6 +235,12 @@ public class AgentEngine : IDisposable
         {
             cancelled = true;
         }
+        catch (Exception ex) when (_turnTracker.LimitReached && TurnTrackingChatClient.IsLimitException(ex))
+        {
+            // The turn budget is a normal stop condition, not a failure. Keep the text
+            // and tool traffic collected so far.
+            limitReached = true;
+        }
 
         var finalText = responseText.ToString();
 
@@ -219,12 +263,20 @@ public class AgentEngine : IDisposable
 
         sw.Stop();
 
+        var turns = limitReached
+            ? Math.Max(0, _turnTracker.Calls - 1)
+            : _turnTracker.Calls;
+
         return new TurnResult(
             finalText,
             toolCalls.Count,
             sw.Elapsed,
             _session.EstimatedTokens,
-            cancelled);
+            cancelled)
+        {
+            Turns = turns,
+            LimitReached = limitReached,
+        };
     }
 
     /// <summary>

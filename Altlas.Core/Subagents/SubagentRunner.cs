@@ -1,5 +1,5 @@
 using System.Diagnostics;
-using Microsoft.Extensions.AI;
+using System.Globalization;
 
 namespace Altlas.Core.Subagents;
 
@@ -13,6 +13,9 @@ public sealed class SubagentRunner
 {
     /// <summary>Default cap on agent turns per subagent run.</summary>
     public const int DefaultMaxTurns = 25;
+
+    /// <summary>Default cap on wall-clock seconds per subagent run.</summary>
+    public const int DefaultTimeoutSeconds = 600;
 
     /// <summary>Default cap on characters returned to the main agent.</summary>
     public const int DefaultMaxResultChars = 16_000;
@@ -47,11 +50,11 @@ public sealed class SubagentRunner
             ? definition.MaxResultChars
             : DefaultMaxResultChars;
 
-        var result = outcome.Text ?? string.Empty;
-        var truncated = result.Length > maxChars;
-        if (truncated)
-            result = result[..maxChars] + "\n\n[Truncated: subagent result exceeded " +
-                     $"{maxChars:N0} characters]";
+        var text = outcome.Text ?? string.Empty;
+        if (outcome.LimitReached)
+            text += "\n\n[Stopped: reached the maximum number of agent turns]";
+
+        var (result, truncated) = TruncateAtTextElement(text, maxChars);
 
         return new SubagentResult(
             definition.Name,
@@ -60,7 +63,28 @@ public sealed class SubagentRunner
             outcome.ToolCalls,
             outcome.Elapsed,
             outcome.Cancelled,
-            truncated);
+            truncated)
+        {
+            LimitReached = outcome.LimitReached,
+        };
+    }
+
+    /// <summary>
+    /// Truncates text without splitting a UTF-16 surrogate pair or a grapheme cluster.
+    /// </summary>
+    internal static (string Text, bool Truncated) TruncateAtTextElement(string text, int maxChars)
+    {
+        if (maxChars <= 0 || text.Length <= maxChars)
+            return (text, false);
+
+        var starts = StringInfo.ParseCombiningCharacters(text);
+        var keep = 0;
+        while (keep < starts.Length && starts[keep] < maxChars)
+            keep++;
+
+        var cut = keep < starts.Length ? starts[keep] : text.Length;
+        var kept = text[..cut];
+        return (kept + $"\n\n[Truncated: subagent result exceeded {maxChars:N0} characters]", true);
     }
 }
 
@@ -77,4 +101,8 @@ public sealed record SubagentRunOutcome(
     int Turns,
     int ToolCalls,
     TimeSpan Elapsed,
-    bool Cancelled);
+    bool Cancelled)
+{
+    /// <summary>True when the run stopped at the configured turn limit.</summary>
+    public bool LimitReached { get; init; }
+}

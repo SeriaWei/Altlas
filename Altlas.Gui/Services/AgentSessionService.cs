@@ -57,20 +57,30 @@ public sealed class AgentSessionService : IToolObserver, IDisposable
     public IReadOnlyList<ToolRegistration> Tools => (IReadOnlyList<ToolRegistration>)_runtime.Tools;
     public IReadOnlyList<string> ModelRefs => _runtime.Config.GetAllModelRefs().ToList();
 
-    /// <summary>Runs one agent turn. Safe to await; raises TurnStarted/TurnEnded and streams.</summary>
-    public async Task RunTurnAsync(string input, CancellationToken externalCt = default)
+    /// <summary>
+    /// Runs one agent turn. Safe to await; raises TurnStarted/TurnEnded and streams.
+    /// When <paramref name="isNotification"/> is true the input is injected as a system
+    /// message instead of a user message.
+    /// </summary>
+    public async Task RunTurnAsync(
+        string input,
+        CancellationToken externalCt = default,
+        bool isNotification = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
         _turnCts?.Dispose();
         _turnCts = CancellationTokenSource.CreateLinkedTokenSource(externalCt);
         _turnActive = true;
-        _runtime.Snapshots.BeginTurn();
+        if (!isNotification)
+            _runtime.Snapshots.BeginTurn();
         TurnStarted?.Invoke();
 
         try
         {
-            var result = await _runtime.Engine.RunTurnAsync(input, _turnCts.Token);
+            var result = isNotification
+                ? await _runtime.Engine.RunNotificationAsync(input, _turnCts.Token)
+                : await _runtime.Engine.RunTurnAsync(input, _turnCts.Token);
             TurnEnded?.Invoke(result);
         }
         catch (OperationCanceledException)

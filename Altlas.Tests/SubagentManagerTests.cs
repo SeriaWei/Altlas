@@ -205,6 +205,103 @@ public class SubagentManagerTests
         var completed = await seen.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(SubagentState.Failed, completed.State);
     }
+
+    [Fact]
+    public async Task CancelledOutcome_MarksCancelled_AndKeepsPartialResult()
+    {
+        // The agent engine reports cancellation through the outcome instead of throwing.
+        // The manager must not treat that as success.
+        var runner = new SubagentRunner((_, _, _) =>
+            Task.FromResult(new SubagentRunOutcome("partial answer", 1, 0, TimeSpan.Zero, true)));
+        using var mgr = new SubagentManager(runner);
+
+        var seen = new TaskCompletionSource<SubagentTask>();
+        mgr.TaskCompleted += t => seen.TrySetResult(t);
+
+        mgr.Start(Def(), "cancelled task");
+
+        var completed = await seen.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(SubagentState.Cancelled, completed.State);
+        Assert.Equal("partial answer", completed.Result!.Result);
+    }
+
+    [Fact]
+    public async Task TaskCompleted_TimesOutLongRunningTask()
+    {
+        var runner = new SubagentRunner(async (_, _, ct) =>
+        {
+            await Task.Delay(Timeout.Infinite, ct);
+            return new SubagentRunOutcome("never", 0, 0, TimeSpan.Zero, false);
+        });
+        using var mgr = new SubagentManager(runner);
+
+        var seen = new TaskCompletionSource<SubagentTask>();
+        mgr.TaskCompleted += t => seen.TrySetResult(t);
+
+        var def = new SubagentDefinition { Name = "slow", TimeoutSeconds = 1 };
+        mgr.Start(def, "slow task");
+
+        var completed = await seen.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(SubagentState.Failed, completed.State);
+        Assert.Contains("Timed out", completed.Error);
+    }
+
+    [Fact]
+    public async Task Start_QueuesTaskWhenConcurrencyLimitIsReached()
+    {
+        var firstTcs = new TaskCompletionSource<SubagentRunOutcome>();
+        var secondTcs = new TaskCompletionSource<SubagentRunOutcome>();
+        var secondStarted = new TaskCompletionSource();
+        var calls = 0;
+
+        var runner = new SubagentRunner((_, _, _) =>
+        {
+            var call = Interlocked.Increment(ref calls);
+            if (call == 1)
+                return firstTcs.Task;
+
+            secondStarted.TrySetResult();
+            return secondTcs.Task;
+        });
+
+        using var mgr = new SubagentManager(runner, maxConcurrent: 1);
+
+        var firstId = mgr.Start(Def("first"), "first task");
+        var secondId = mgr.Start(Def("second"), "second task");
+
+        Assert.Equal(SubagentState.Running, mgr.Get(firstId)!.State);
+        Assert.Equal(SubagentState.Queued, mgr.Get(secondId)!.State);
+
+        var seen = new TaskCompletionSource<SubagentTask>();
+        mgr.TaskCompleted += t =>
+        {
+            if (t.Id == secondId)
+                seen.TrySetResult(t);
+        };
+
+        firstTcs.SetResult(new SubagentRunOutcome("first", 1, 0, TimeSpan.Zero, false));
+        await secondStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(SubagentState.Running, mgr.Get(secondId)!.State);
+
+        secondTcs.SetResult(new SubagentRunOutcome("second", 1, 0, TimeSpan.Zero, false));
+        var completed = await seen.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(SubagentState.Completed, completed.State);
+        Assert.Equal("second", completed.Result!.Result);
+    }
+
+    [Fact]
+    public void TruncatesWithoutSplittingSurrogatePairs()
+    {
+        var text = "😀" + new string('x', 100);
+
+        var (result, truncated) = SubagentRunner.TruncateAtTextElement(text, 2);
+
+        Assert.True(truncated);
+        Assert.StartsWith("😀", result);
+        Assert.DoesNotContain("x", result.Split('\n')[0]);
+        Assert.Contains("Truncated", result);
+    }
 }
 
 /// <summary>

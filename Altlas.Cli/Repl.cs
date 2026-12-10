@@ -158,16 +158,20 @@ public sealed class Repl : IDisposable
 
     // ------------------------------------------------------------- turn handling
 
-    private async Task RunTurnAsync(string input)
+    private async Task RunTurnAsync(string input, bool isNotification = false)
     {
-        _runtime.Snapshots.BeginTurn();
+        if (!isNotification)
+            _runtime.Snapshots.BeginTurn();
+
         _turnCts = new CancellationTokenSource();
 
         _renderer.TurnStarted();
 
         try
         {
-            var result = await _runtime.Engine.RunTurnAsync(input, _turnCts.Token);
+            var result = isNotification
+                ? await _runtime.Engine.RunNotificationAsync(input, _turnCts.Token)
+                : await _runtime.Engine.RunTurnAsync(input, _turnCts.Token);
 
             _renderer.ThinkingEnded();
             _renderer.AnswerEnded();
@@ -512,67 +516,10 @@ public sealed class Repl : IDisposable
         _editor.ClearInputRow();
 
         foreach (var task in delivered)
-            _renderer.Info(FormatCompletionLine(task));
+            _renderer.Info(SubagentNotifications.FormatCompletionLine(task));
 
-        var message = BuildNotificationMessage(delivered);
-        await RunTurnAsync(message);
-    }
-
-    private static string FormatCompletionLine(SubagentTask task) => task.State switch
-    {
-        SubagentState.Completed when task.Result is { } r =>
-            $"Subagent {task.Id} ({task.Definition.Name}) finished: " +
-            $"{r.Turns} turn(s), {r.ToolCalls} tool call(s), {r.Elapsed.TotalSeconds:0.#}s",
-        SubagentState.Failed =>
-            $"Subagent {task.Id} ({task.Definition.Name}) failed: {Summarize(task.Error, 120)}",
-        SubagentState.Cancelled =>
-            $"Subagent {task.Id} ({task.Definition.Name}) was cancelled",
-        _ =>
-            $"Subagent {task.Id} ({task.Definition.Name}) is {task.State}",
-    };
-
-    /// <summary>
-    /// Builds the message handed to the main agent's model describing completed subagents.
-    /// Results are the payload the agent needs; failures/cancellations are summarized.
-    /// </summary>
-    private static string BuildNotificationMessage(IReadOnlyList<SubagentTask> tasks)
-    {
-        var sb = new StringBuilder();
-        sb.Append("[System notification] The following background subagent task(s) finished. ");
-        sb.Append("Use their results to continue; no need to call GetSubagentResult for these ids.\n\n");
-
-        foreach (var task in tasks)
-        {
-            sb.Append("### ").Append(task.Id).Append(" (").Append(task.Definition.Name).Append(") - ")
-              .Append(task.State).Append('\n');
-
-            switch (task.State)
-            {
-                case SubagentState.Completed when task.Result is { } r:
-                    sb.Append("Task: ").Append(Summarize(task.TaskDescription, 200)).Append('\n');
-                    sb.Append(r.Truncated ? "Result (truncated):\n" : "Result:\n").Append(r.Result).Append('\n');
-                    break;
-                case SubagentState.Failed:
-                    sb.Append("Error: ").Append(task.Error).Append('\n');
-                    break;
-                case SubagentState.Cancelled:
-                    sb.Append("The task was cancelled before it produced a result.\n");
-                    break;
-            }
-
-            sb.Append('\n');
-        }
-
-        return sb.ToString().TrimEnd();
-    }
-
-    private static string Summarize(string? text, int max)
-    {
-        if (string.IsNullOrEmpty(text))
-            return "(none)";
-
-        var flat = text.Replace("\r", string.Empty).Replace("\n", " ");
-        return flat.Length > max ? flat[..(max - 1)] + "…" : flat;
+        var message = SubagentNotifications.BuildMessage(delivered);
+        await RunTurnAsync(message, isNotification: true);
     }
 
     public void Dispose()

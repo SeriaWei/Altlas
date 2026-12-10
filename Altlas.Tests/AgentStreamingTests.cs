@@ -70,6 +70,41 @@ public class AgentStreamingTests
     }
 
     [Fact]
+    public async Task RunTurnAsync_StopsAtMaxTurns()
+    {
+        // A tool-calling loop would normally continue until the model stops. With a
+        // turn limit, the next model request is rejected and the turn reports the limit.
+        var client = new ToolCallingChatClient();
+        var session = new SessionManager();
+        var engine = new AgentEngine(client, session, ToolRegistry.CreateTools(Path.GetTempPath()))
+        {
+            MaxTurns = 1,
+        };
+
+        var result = await engine.RunTurnAsync("loop");
+
+        Assert.True(result.LimitReached);
+        Assert.Equal(1, result.Turns);
+        Assert.Equal(1, result.ToolCalls);
+    }
+
+    [Fact]
+    public async Task RunNotification_UsesSystemRole()
+    {
+        var client = new StreamingChatClient(["ack"]);
+        var session = new SessionManager();
+        var engine = new AgentEngine(client, session, ToolRegistry.CreateTools(Path.GetTempPath()));
+
+        var result = await engine.RunNotificationAsync("[System notification] done");
+
+        Assert.Equal("ack", result.Text);
+        Assert.Contains(session.OriginalHistory, m =>
+            m.Role == ChatRole.System && m.Text == "[System notification] done");
+        Assert.DoesNotContain(session.OriginalHistory, m =>
+            m.Role == ChatRole.User && m.Text == "[System notification] done");
+    }
+
+    [Fact]
     public async Task RunTurnAsync_ReportsCancelled()
     {
         var client = new HangingChatClient();

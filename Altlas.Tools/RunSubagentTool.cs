@@ -38,14 +38,7 @@ public sealed class RunSubagentTool : IToolFormatter
         if (string.IsNullOrWhiteSpace(task))
             return "[ERROR] Task cannot be empty.";
 
-        var definition = ResolveDefinition(agent);
-        if (definition is null)
-        {
-            var available = _definitions.Count == 0
-                ? "none configured"
-                : string.Join(", ", _definitions.Keys);
-            return $"[ERROR] Subagent '{agent}' not found. Available: {available}";
-        }
+        var (definition, warning) = ResolveDefinition(agent);
 
         try
         {
@@ -54,6 +47,8 @@ public sealed class RunSubagentTool : IToolFormatter
             var sb = new StringBuilder();
             sb.AppendLine($"[Started: {taskId} | agent: {definition.Name}]");
             sb.AppendLine($"Task: {Summarize(task, 120)}");
+            if (warning is not null)
+                sb.AppendLine($"[Warning] {warning}");
             sb.AppendLine("The subagent is running in the background. Its result will be delivered automatically when it finishes - do not poll for it.");
             return sb.ToString();
         }
@@ -121,22 +116,28 @@ public sealed class RunSubagentTool : IToolFormatter
     }
 
     /// <summary>
-    /// Resolves the agent name to a definition. Models frequently pass "general-purpose" (the
-    /// documented default) even when nothing is configured, so that name - and any unknown name -
-    /// falls back to the built-in default instead of failing. Only a configured name that exists
-    /// is used as-is; a miss is reported through <see cref="Start"/> only when it cannot fall back.
+    /// Resolves the agent name to a definition. Models frequently pass "general-purpose"
+    /// (the documented default) even when nothing is configured, so that name - and any
+    /// unknown name - falls back to the built-in default instead of failing. An unknown
+    /// name is reported through the returned warning instead of being silently ignored.
     /// </summary>
-    private SubagentDefinition? ResolveDefinition(string? agent)
+    private (SubagentDefinition Definition, string? Warning) ResolveDefinition(string? agent)
     {
         if (string.IsNullOrWhiteSpace(agent) ||
             string.Equals(agent.Trim(), DefaultAgentName, StringComparison.OrdinalIgnoreCase))
         {
             // Default: first configured definition, or the built-in general-purpose fallback.
-            return _definitions.Values.FirstOrDefault()
-                ?? CreateDefaultDefinition();
+            return (_definitions.Values.FirstOrDefault() ?? CreateDefaultDefinition(), null);
         }
 
-        return _definitions.TryGetValue(agent, out var def) ? def : CreateDefaultDefinition();
+        if (_definitions.TryGetValue(agent, out var def))
+            return (def, null);
+
+        var available = _definitions.Count == 0
+            ? "none configured"
+            : string.Join(", ", _definitions.Keys);
+        return (CreateDefaultDefinition(),
+            $"Unknown subagent '{agent}'; using '{DefaultAgentName}'. Available: {available}.");
     }
 
     /// <summary>Name of the built-in fallback subagent; also accepted as an explicit agent value.</summary>
@@ -171,6 +172,8 @@ public sealed class RunSubagentTool : IToolFormatter
 
             case SubagentState.Completed when task.Result is { } result:
                 sb.AppendLine($"Completed in {result.Turns} turn(s), {result.ToolCalls} tool call(s).");
+                if (result.LimitReached)
+                    sb.AppendLine("[Stopped at the configured turn limit]");
                 sb.AppendLine();
                 sb.Append(result.Result);
                 if (result.Truncated)
@@ -179,6 +182,12 @@ public sealed class RunSubagentTool : IToolFormatter
 
             case SubagentState.Failed:
                 sb.AppendLine($"Failed: {task.Error}");
+                break;
+
+            case SubagentState.Cancelled when task.Result is { } partial && !string.IsNullOrWhiteSpace(partial.Result):
+                sb.AppendLine("Task was cancelled before completion. Partial result:");
+                sb.AppendLine();
+                sb.Append(partial.Result);
                 break;
 
             case SubagentState.Cancelled:

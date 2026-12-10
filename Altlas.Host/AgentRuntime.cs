@@ -209,12 +209,7 @@ public sealed class AgentRuntime : IDisposable
     }
 
     /// <summary>Composes the system instructions: AGENTS.md plus the runtime environment block.</summary>
-    private string ComposeInstructions()
-    {
-        var agentsMd = AgentsMdLoader.LoadInstructions(WorkingDirectory);
-        var env = EnvironmentInfoBuilder.Build(WorkingDirectory);
-        return string.IsNullOrEmpty(agentsMd) ? env : agentsMd + "\n\n" + env;
-    }
+    private string ComposeInstructions() => AgentInstructions.Compose(WorkingDirectory);
 
     private string ResolvePath(string path) =>
         System.IO.Path.IsPathRooted(path)
