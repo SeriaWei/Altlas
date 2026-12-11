@@ -92,6 +92,9 @@ public sealed class AgentRuntime : IDisposable
     /// <summary>Convenience: current chat client.</summary>
     public IChatClient ChatClient => _models.ChatClient;
 
+    /// <summary>Client used for compaction summaries (the active client unless configured otherwise).</summary>
+    public IChatClient CompactionChatClient => _models.CompactionChatClient;
+
     /// <summary>Convenience: model reference string.</summary>
     public string ModelRef => _models.ModelRef;
 
@@ -155,7 +158,8 @@ public sealed class AgentRuntime : IDisposable
             onText: chunk => _onText?.Invoke(chunk),
             guard: Guard,
             onCompression: report => _onCompression?.Invoke(report),
-            recorder: _recorder);
+            recorder: _recorder,
+            compactionChatClient: CompactionChatClient);
 
         engine.ThinkingEffort = Model.ThinkingEffort;
         engine.SupportedEfforts = Model.ThinkingEfforts;
@@ -178,8 +182,14 @@ public sealed class AgentRuntime : IDisposable
         Persist(path => ConfigWriter.SaveDefaultModel(path, _models.ProviderId, Model.Id));
 
         // A new context window means a new compression budget for the same history.
+        // Carry the compaction checkpoint over so switching models does not throw away
+        // the summary or re-expand the context.
         var session = new SessionManager(Config.CompressionThreshold, Model.EffectiveMaxContextTokens);
-        session.ReplaceHistory(Session.OriginalHistory);
+        session.Restore(
+            Session.OriginalHistory,
+            Session.CompressionSummary,
+            Session.CompactionThrough,
+            Session.CompressionCount);
         session.ReplaceTranscript(Session.Transcript);
         Session = session;
         _transcriptObserver.Session = Session;

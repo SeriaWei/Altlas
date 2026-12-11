@@ -161,7 +161,7 @@ public class AgentEngineTests
     public async Task RunAsync_TriggersCompression_WhenThresholdExceeded()
     {
         // Test compression directly through SessionManager
-        var mockClient = new MockChatClient("Summary");
+        var mockClient = new MockChatClient("Summary of the conversation so far.");
         var session = new SessionManager(
             compressionThreshold: 0.01,
             maxContextTokens: 1000);

@@ -140,8 +140,11 @@ public class SessionManagerTests
 
         Assert.NotNull(session.CompressionSummary);
         Assert.Contains("test summary", session.CompressionSummary!);
-        // Should keep last 4 messages uncompressed
-        Assert.True(session.CompressedHistory.Count <= 4);
+        Assert.True(session.IsCompressed);
+        Assert.True(session.CompactionThrough > 0);
+        Assert.True(session.CompressedHistory.Count < session.OriginalHistory.Count);
+        // A retained tail always begins at a real user turn, not an orphaned tool result.
+        Assert.Equal(ChatRole.User, session.CompressedHistory[0].Role);
     }
 
     [Fact]
@@ -169,11 +172,108 @@ public class SessionManagerTests
         }
 
         var originalCount = session.OriginalHistory.Count;
-        var mockClient = new MockChatClient("Summary");
+        var mockClient = new MockChatClient("Summary of the conversation so far.");
         await session.CompressAsync(mockClient);
 
         // Original history must be untouched
         Assert.Equal(originalCount, session.OriginalHistory.Count);
+    }
+
+    [Fact]
+    public async Task CompressAsync_DoesNothing_WhenTailCoversTheHistory()
+    {
+        var session = new SessionManager(compressionThreshold: 0.01, maxContextTokens: 100_000);
+        session.AddUserMessage("hi");
+        session.AddAssistantMessage("hello");
+
+        var report = await session.CompressAsync(new MockChatClient("unused summary text"));
+
+        Assert.False(report.Performed);
+        Assert.False(session.IsCompressed);
+        Assert.Equal(2, session.CompressedHistory.Count);
+    }
+
+    [Fact]
+    public async Task CompressAsync_EmptySummary_LeavesHistoryUntouched()
+    {
+        var session = new SessionManager(compressionThreshold: 0.01, maxContextTokens: 400);
+        for (var i = 0; i < 8; i++)
+        {
+            session.AddUserMessage($"Question {i} " + new string('q', 80));
+            session.AddAssistantMessage($"Answer {i} " + new string('a', 80));
+        }
+
+        var before = session.CompressedHistory.Count;
+        var tokensBefore = session.EstimatedTokens;
+
+        await Assert.ThrowsAsync<CompressionException>(
+            () => session.CompressAsync(new MockChatClient(string.Empty)));
+
+        Assert.False(session.IsCompressed);
+        Assert.Equal(0, session.CompactionThrough);
+        Assert.Equal(before, session.CompressedHistory.Count);
+        Assert.Equal(tokensBefore, session.EstimatedTokens);
+    }
+
+    [Fact]
+    public async Task CompressAsync_MergesThePreviousSummary()
+    {
+        var session = new SessionManager(compressionThreshold: 0.01, maxContextTokens: 400);
+
+        for (var i = 0; i < 6; i++)
+        {
+            session.AddUserMessage($"First batch question {i} " + new string('q', 200));
+            session.AddAssistantMessage($"First batch answer {i} " + new string('a', 200));
+        }
+
+        var first = new MockChatClient("FIRST-SUMMARY with enough characters to be accepted.");
+        await session.CompressAsync(first);
+        Assert.True(session.IsCompressed);
+
+        for (var i = 0; i < 6; i++)
+        {
+            session.AddUserMessage($"Second batch question {i} " + new string('q', 200));
+            session.AddAssistantMessage($"Second batch answer {i} " + new string('a', 200));
+        }
+
+        var second = new MockChatClient("SECOND-SUMMARY with enough characters to be accepted.");
+        await session.CompressAsync(second);
+
+        Assert.Contains(second.Prompts, p => p.Contains("FIRST-SUMMARY"));
+        Assert.Contains(second.Prompts, p => p.Contains("Second batch question"));
+        Assert.Equal("SECOND-SUMMARY with enough characters to be accepted.", session.CompressionSummary);
+    }
+
+    [Fact]
+    public async Task CompressAsync_NeverStartsWithAnOrphanedToolResult()
+    {
+        var session = new SessionManager(compressionThreshold: 0.01, maxContextTokens: 400);
+
+        for (var i = 0; i < 8; i++)
+        {
+            session.AddUserMessage($"Run tool {i} " + new string('q', 40));
+            session.AddAssistantMessage(string.Empty);
+            session.AddToolCalls(
+                new[] { new FunctionCallContent($"c{i}", "ReadFile",
+                    new Dictionary<string, object?> { ["path"] = $"f{i}.txt" }) },
+                new[] { $"c{i}" });
+            session.AddToolResults(new[] { new string('r', 120) }, new[] { $"c{i}" });
+        }
+
+        var report = await session.CompressAsync(
+            new MockChatClient("A detailed summary of the tool work performed."));
+
+        Assert.True(report.Performed);
+        Assert.True(session.IsCompressed);
+        Assert.NotEmpty(session.CompressedHistory);
+        Assert.Equal(ChatRole.User, session.CompressedHistory[0].Role);
+    }
+
+    [Fact]
+    public void EstimateTextTokens_CountsChineseCharacters()
+    {
+        Assert.InRange(SessionManager.EstimateTextTokens(new string('你', 400)), 395, 405);
+        Assert.InRange(SessionManager.EstimateTextTokens(new string('a', 360)), 95, 105);
     }
 
     /// <summary>
@@ -188,11 +288,19 @@ public class SessionManagerTests
         _response = response;
     }
 
+    /// <summary>Every user prompt sent, for asserting on summary input.</summary>
+    public List<string> Prompts { get; } = new();
+
+    public string? LastPrompt => Prompts.Count == 0 ? null : Prompts[^1];
+
     public Task<ChatResponse> GetResponseAsync(
         IEnumerable<ChatMessage> messages,
         ChatOptions? options = null,
         CancellationToken ct = default)
     {
+        var list = messages.ToList();
+        Prompts.Add(list.LastOrDefault(m => m.Role == ChatRole.User)?.Text ?? string.Empty);
+
         var response = new ChatResponse(
             new ChatMessage(ChatRole.Assistant, _response));
         return Task.FromResult(response);

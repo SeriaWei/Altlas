@@ -162,6 +162,13 @@ public sealed class AppConfig
     public double CompressionThreshold { get; set; } = 0.7;
 
     /// <summary>
+    /// Optional model reference used for compaction summaries, in the same
+    /// "provider:model" form as <see cref="DefaultModel"/>. When null or empty the
+    /// active model is used. A cheaper/faster model here keeps compaction inexpensive.
+    /// </summary>
+    public string? CompactionModel { get; set; }
+
+    /// <summary>
     /// Working directory for file tools.
     /// </summary>
     public string WorkingDirectory { get; set; } = Environment.CurrentDirectory;

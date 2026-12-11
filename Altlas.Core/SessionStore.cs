@@ -12,13 +12,15 @@ namespace Altlas.Core;
 /// <param name="UpdatedUtc">When it was last saved.</param>
 /// <param name="MessageCount">Number of stored messages.</param>
 /// <param name="Title">First user message, truncated.</param>
+/// <param name="IsCompacted">True when the session carries a compaction summary.</param>
 public sealed record SessionInfo(
     string Id,
     string FilePath,
     DateTime CreatedUtc,
     DateTime UpdatedUtc,
     int MessageCount,
-    string Title);
+    string Title,
+    bool IsCompacted = false);
 
 /// <summary>
 /// Persists conversations to <c>~/.altlas/sessions/&lt;workspace&gt;/&lt;id&gt;.jsonl</c> so a session can be
@@ -102,6 +104,20 @@ public sealed class SessionStore
                 Contents: BuildContents(message)))
             .ToList();
 
+        // The compaction checkpoint is stored separately from the messages so the
+        // original history stays complete and the summary survives save/load.
+        var checkpoint = session.CompressionSummary is { Length: > 0 } summary
+            ? new SessionEntry(
+                0,
+                null,
+                null,
+                now,
+                Kind: "compaction",
+                Summary: summary,
+                ThroughIndex: session.CompactionThrough,
+                CompressionCount: session.CompressionCount)
+            : null;
+
         // Display events are written after the model messages. They let a resumed session
         // replay the live view (thinking blocks, tool cards, timings) instead of flattening
         // rich content to text again.
@@ -123,6 +139,8 @@ public sealed class SessionStore
         using var writer = new StreamWriter(path, append: false, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         foreach (var entry in entries)
             writer.WriteLine(JsonSerializer.Serialize(entry, JsonOptions));
+        if (checkpoint is not null)
+            writer.WriteLine(JsonSerializer.Serialize(checkpoint, JsonOptions));
         foreach (var entry in events)
             writer.WriteLine(JsonSerializer.Serialize(entry, JsonOptions));
 
@@ -142,6 +160,9 @@ public sealed class SessionStore
         {
             var messages = new List<ChatMessage>();
             var events = new List<TranscriptEvent>();
+            string? summary = null;
+            var compactionThrough = 0;
+            var compressionCount = 0;
 
             foreach (var line in File.ReadLines(path))
             {
@@ -153,13 +174,23 @@ public sealed class SessionStore
                     continue;
 
                 if (string.Equals(entry.Kind, "event", StringComparison.OrdinalIgnoreCase))
+                {
                     events.Add(RebuildEvent(entry));
+                }
+                else if (string.Equals(entry.Kind, "compaction", StringComparison.OrdinalIgnoreCase))
+                {
+                    summary = entry.Summary;
+                    compactionThrough = entry.ThroughIndex ?? 0;
+                    compressionCount = entry.CompressionCount ?? 1;
+                }
                 else
+                {
                     messages.Add(Rebuild(entry));
+                }
             }
 
             var session = new SessionManager(compressionThreshold, maxContextTokens);
-            session.ReplaceHistory(messages);
+            session.Restore(messages, summary, compactionThrough, compressionCount);
             session.ReplaceTranscript(events);
             return session;
         }
@@ -246,6 +277,7 @@ public sealed class SessionStore
 
             var count = 0;
             string? title = null;
+            var compacted = false;
 
             foreach (var line in File.ReadLines(file))
             {
@@ -259,13 +291,19 @@ public sealed class SessionStore
                 if (string.Equals(entry.Kind, "event", StringComparison.OrdinalIgnoreCase))
                     continue;
 
+                if (string.Equals(entry.Kind, "compaction", StringComparison.OrdinalIgnoreCase))
+                {
+                    compacted = !string.IsNullOrWhiteSpace(entry.Summary);
+                    continue;
+                }
+
                 count++;
 
                 if (title is null && string.Equals(entry.Role, ChatRole.User.Value, StringComparison.Ordinal))
                     title = TruncateTitle(entry.Text ?? string.Empty);
             }
 
-            return new SessionInfo(name, file, created, updated, count, title ?? "(empty)");
+            return new SessionInfo(name, file, created, updated, count, title ?? "(empty)", compacted);
         }
         catch (IOException)
         {
@@ -450,7 +488,9 @@ public sealed class SessionStore
         long? ElapsedMs = null,
         string? Outcome = null,
         string? CallId = null,
-        List<ContentEntry>? Contents = null);
+        List<ContentEntry>? Contents = null,
+        int? ThroughIndex = null,
+        int? CompressionCount = null);
 
     private sealed record ContentEntry(
         string Type,

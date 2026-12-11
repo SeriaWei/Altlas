@@ -18,7 +18,7 @@ A general-purpose AI Agent CLI built on .NET 10, C#, and Microsoft Agent Framewo
 - **Undo** — `/undo` restores the files a turn touched
 - **Session Persistence** — Sessions are saved per workspace under `~/.altlas/sessions/<workspace>`; resume with `/resume` or `--continue`
 - **Rich REPL** — Command history, Tab completion, Ctrl+C to interrupt a turn, status line, `/help`
-- **Session Compression** — Dual-history system: original history for display, compressed summary for LLM context; `/context` shows usage
+- **Session Compression** — Checkpoint-based: the full original history is kept, an LLM summary covers older turns, and a safe turn-aligned tail is sent verbatim; the checkpoint survives save/load and model switches; `CompactionModel` in the config can route summaries to a cheaper model; `/context` shows usage
 - **AGENTS.md** — Project-level instructions loaded automatically and injected as the agent's system prompt
 - **Environment Awareness** — Auto-detects OS and shell (PowerShell vs bash), appended to the system prompt so the LLM never uses wrong-shell syntax
 - **Extensible** — Tool registry pattern makes it easy to add new tools
@@ -290,7 +290,7 @@ Every command works with or without a leading slash (`/model` and `model` are th
 | `/subagents` | `sub`, `sa` | List background subagent tasks (state, agent, elapsed) |
 | `/commands` | `cmds`, `bg` | List background commands (state, elapsed) |
 | `/context` | `ctx` | Token usage, budget, compression state |
-| `/compact` | `compress` | Compress the conversation now |
+| `/compact [focus]` | `compress` | Compress the conversation now (optional focus for the summary); the checkpoint is saved immediately |
 | `/tools` | `tool` | List the tools available to the agent |
 | `/undo` | `revert` | Restore the files changed in the last turn |
 | `/save [id]` | `persist` | Save the session |
@@ -539,7 +539,7 @@ var myTool = AIFunctionFactory.Create(
 dotnet test
 ```
 
-322 tests cover the engine, tools, configuration, session persistence, the renderer,
-Markdown streaming, the line editor, snapshots and CLI parsing.
+376 tests cover the engine, tools, configuration, session persistence, compaction,
+the renderer, Markdown streaming, the line editor, snapshots and CLI parsing.
 
 See `docs/ux-research-and-plan.md` for the UX audit that motivated these changes.

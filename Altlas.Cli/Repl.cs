@@ -51,9 +51,15 @@ public sealed class Repl : IDisposable
         runtime.SetCallbacks(
             onThinking: chunk => _renderer.ThinkingChunk(chunk),
             onText: chunk => _renderer.AnswerChunk(chunk),
-            onCompression: report => _renderer.Info(
-                $"Compacted history: {report.MessagesBefore} -> {report.MessagesAfter} messages, " +
-                $"~{report.TokensBefore:N0} -> ~{report.TokensAfter:N0} tokens"));
+            onCompression: report =>
+            {
+                if (report.Performed)
+                {
+                    _renderer.Info(
+                        $"Compacted history: {report.MessagesBefore} -> {report.MessagesAfter} messages, " +
+                        $"~{report.TokensBefore:N0} -> ~{report.TokensAfter:N0} tokens");
+                }
+            });
 
         _commands = CommandLibrary.Build(runtime, history);
 

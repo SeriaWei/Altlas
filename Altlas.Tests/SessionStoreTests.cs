@@ -157,6 +157,54 @@ public class SessionStoreTests : IDisposable
         Assert.Null(store.Load("broken"));
     }
 
+    [Fact]
+    public async Task Save_Then_Load_RestoresTheCompactionCheckpoint()
+    {
+        var store = new SessionStore(_directory.Path);
+        var session = new SessionManager(compressionThreshold: 0.01, maxContextTokens: 400);
+
+        for (var i = 0; i < 8; i++)
+        {
+            session.AddUserMessage($"Question {i} " + new string('q', 120));
+            session.AddAssistantMessage($"Answer {i} " + new string('a', 120));
+        }
+
+        await session.CompressAsync(new FixedChatClient("A compact summary of the earlier questions."));
+        Assert.True(session.IsCompressed);
+
+        var id = store.Save(session, "compacted");
+        var loaded = store.Load(id);
+
+        Assert.NotNull(loaded);
+        Assert.True(loaded!.IsCompressed);
+        Assert.Equal(session.CompressionSummary, loaded.CompressionSummary);
+        Assert.Equal(session.CompactionThrough, loaded.CompactionThrough);
+        Assert.Equal(session.CompressionCount, loaded.CompressionCount);
+        Assert.Equal(session.CompressedHistory.Count, loaded.CompressedHistory.Count);
+        Assert.Equal(session.EstimatedTokens, loaded.EstimatedTokens);
+
+        var info = Assert.Single(store.List());
+        Assert.True(info.IsCompacted);
+    }
+
+    private sealed class FixedChatClient(string response) : IChatClient
+    {
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken ct = default)
+            => Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, response)));
+
+        public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken ct = default)
+            => throw new NotImplementedException();
+
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+        public void Dispose() { }
+    }
+
     public void Dispose() => _directory.Dispose();
 }
 

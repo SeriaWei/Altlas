@@ -89,14 +89,20 @@ public class AgentEngine : IDisposable
         Action<string>? onText = null,
         ToolGuard? guard = null,
         Action<CompressionReport>? onCompression = null,
-        ToolRecorder? recorder = null)
+        ToolRecorder? recorder = null,
+        IChatClient? compactionChatClient = null)
     {
-        _rawChatClient = chatClient;
-        _turnTracker = new TurnTrackingChatClient(chatClient);
+        // Compaction may be configured to use a cheaper model; fall back to the active one.
+        _rawChatClient = compactionChatClient ?? chatClient;
+        _session = session;
+
+        // Guard each individual request against tool output that grew past the window
+        // inside one turn. The session-level summary still runs between turns.
+        var sizeGuard = new ToolResultElisionChatClient(chatClient, session);
+        _turnTracker = new TurnTrackingChatClient(sizeGuard);
         _chatClient = onThinking is null
             ? _turnTracker
             : new ThinkingRevealChatClient(_turnTracker, onThinking);
-        _session = session;
         _onText = onText;
         _onCompression = onCompression;
 
@@ -169,11 +175,20 @@ public class AgentEngine : IDisposable
             _session.AddSystemMessage(message);
 
         // Check if compression is needed before sending. Use the raw client so the
-        // compression request is not counted as an agent turn.
+        // compression request is not counted as an agent turn. A failed summary must
+        // not kill the turn; the eliding chat client still guards the request size.
         if (_session.ShouldCompress())
         {
-            var report = await _session.CompressAsync(_rawChatClient, ct);
-            _onCompression?.Invoke(report);
+            try
+            {
+                var report = await _session.CompressAsync(_rawChatClient, ct);
+                if (report.Performed)
+                    _onCompression?.Invoke(report);
+            }
+            catch (CompressionException)
+            {
+                // Keep going with the uncompressed history.
+            }
         }
 
         // Get messages for LLM

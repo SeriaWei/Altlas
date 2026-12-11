@@ -152,7 +152,8 @@ public class AgentStreamingTests
             session.AddAssistantMessage("answer " + new string('y', 400));
         }
 
-        var report = await session.CompressAsync(new StreamingChatClient(["summary"]));
+        var report = await session.CompressAsync(
+            new StreamingChatClient(["summary of the conversation so far"]));
 
         Assert.True(report.TokensSaved > 0);
         Assert.Equal(1, session.CompressionCount);

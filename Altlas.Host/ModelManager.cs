@@ -11,6 +11,7 @@ namespace Altlas.Host;
 public sealed class ModelManager
 {
     private readonly AppConfig _config;
+    private IChatClient? _compactionClient;
 
     public ModelManager(AppConfig config)
     {
@@ -25,6 +26,12 @@ public sealed class ModelManager
 
     /// <summary>The chat client for the current model.</summary>
     public IChatClient ChatClient { get; private set; } = null!;
+
+    /// <summary>
+    /// Client used for compaction summaries. Falls back to the active model when
+    /// <see cref="AppConfig.CompactionModel"/> is not configured.
+    /// </summary>
+    public IChatClient CompactionChatClient => _compactionClient ?? ChatClient;
 
     /// <summary>Provider id of the active model.</summary>
     public string ProviderId =>
@@ -53,6 +60,31 @@ public sealed class ModelManager
         Model = resolved.Model;
         Provider = resolved.Provider;
         ChatClient = ChatClientFactory.CreateChatClient(Provider, Model);
+        _compactionClient = CreateCompactionClient();
+    }
+
+    /// <summary>
+    /// Builds the client configured for compaction summaries. Returns null (so the
+    /// active client is used) when no separate compaction model is configured, when it
+    /// resolves to the active model, or when the reference is invalid.
+    /// </summary>
+    private IChatClient? CreateCompactionClient()
+    {
+        if (string.IsNullOrWhiteSpace(_config.CompactionModel))
+            return null;
+
+        var resolved = _config.ResolveModelWithProvider(_config.CompactionModel);
+        if (resolved is null)
+            return null;
+
+        // Reusing the active client avoids a second connection for the same endpoint.
+        if (ReferenceEquals(resolved.Value.Model, Model) &&
+            ReferenceEquals(resolved.Value.Provider, Provider))
+        {
+            return null;
+        }
+
+        return ChatClientFactory.CreateChatClient(resolved.Value.Provider, resolved.Value.Model);
     }
 
     /// <summary>
@@ -69,12 +101,15 @@ public sealed class ModelManager
         }
 
         var previousClient = ChatClient;
+        var previousCompactionClient = _compactionClient;
 
         Model = resolved.Value.Model;
         Provider = resolved.Value.Provider;
         ChatClient = ChatClientFactory.CreateChatClient(Provider, Model);
+        _compactionClient = CreateCompactionClient();
 
-        // The previous client holds an HttpClient; release it now that we switched.
+        // The previous clients hold an HttpClient; release them now that we switched.
+        (previousCompactionClient as IDisposable)?.Dispose();
         (previousClient as IDisposable)?.Dispose();
 
         error = null;
@@ -84,6 +119,8 @@ public sealed class ModelManager
     /// <summary>Disposes the current chat client.</summary>
     public void DisposeClient()
     {
+        (_compactionClient as IDisposable)?.Dispose();
+        _compactionClient = null;
         (ChatClient as IDisposable)?.Dispose();
     }
 }

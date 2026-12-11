@@ -201,33 +201,47 @@ public static class CommandLibrary
                 var session = ctx.Runtime.Session;
                 var rows = new List<IReadOnlyList<string>>
                 {
-                    new[] { "Messages", session.CompressedHistory.Count.ToString(), session.OriginalHistory.Count.ToString() },
+                    new[] { "Messages sent", session.CompressedHistory.Count.ToString(), $"{session.OriginalHistory.Count} stored" },
+                    new[] { "Compacted through", session.CompactionThrough.ToString(), "checkpoint" },
                     new[] { "Estimated tokens", $"{session.EstimatedTokens:N0}", $"{session.MaxContextTokens:N0}" },
                     new[] { "Usage", $"{session.UsageRatio * 100:0.#}%", $"{session.CompressionThreshold * 100:0.#}% threshold" },
                     new[] { "Compressions", session.CompressionCount.ToString(), session.IsCompressed ? "summary active" : "none" },
                 };
 
-                ctx.Renderer.Table("Context (compressed history / total)", ["", "Value", "Limit"], rows);
+                ctx.Renderer.Table("Context (compressed view / total)", ["", "Value", "Limit"], rows);
                 return Task.FromResult(CommandOutcome.Continue);
             }));
 
         registry.Register(new Command(
             "compact", ["compress"],
             "Compress the conversation now",
-            "",
+            "[focus]",
             async ctx =>
             {
-                if (ctx.Runtime.Session.CompressedHistory.Count == 0)
+                var session = ctx.Runtime.Session;
+                if (session.CompressedHistory.Count == 0)
                 {
                     ctx.Renderer.Info("Nothing to compact.");
                     return CommandOutcome.Continue;
                 }
 
-                ctx.Renderer.Info("Compacting...");
-                var report = await ctx.Runtime.Session.CompressAsync(ctx.Runtime.ChatClient);
+                var focus = ctx.Arguments.Count == 0 ? null : string.Join(' ', ctx.Arguments);
+                ctx.Renderer.Info(focus is null ? "Compacting..." : $"Compacting (focus: {focus})...");
+
+                var report = await session.CompressAsync(ctx.Runtime.CompactionChatClient, focus);
+                if (!report.Performed)
+                {
+                    ctx.Renderer.Info("Nothing to compact yet; the current tail already covers the conversation.");
+                    return CommandOutcome.Continue;
+                }
+
                 ctx.Renderer.Success(
                     $"Compacted {report.MessagesBefore} -> {report.MessagesAfter} messages, " +
                     $"~{report.TokensBefore:N0} -> ~{report.TokensAfter:N0} tokens (saved ~{report.TokensSaved:N0})");
+
+                // The checkpoint is part of the session, so write it now instead of
+                // waiting for the next agent turn.
+                PersistSession(ctx);
                 return CommandOutcome.Continue;
             }));
 
@@ -292,9 +306,11 @@ public static class CommandLibrary
                     return Task.FromResult(CommandOutcome.Continue);
                 }
 
+                var resumed = ctx.Runtime.Session;
                 ctx.Renderer.Success(
-                    $"Resumed session {id}: {ctx.Runtime.Session.OriginalHistory.Count} message(s), " +
-                    $"~{ctx.Runtime.Session.EstimatedTokens:N0} tokens");
+                    $"Resumed session {id}: {resumed.OriginalHistory.Count} message(s), " +
+                    $"~{resumed.EstimatedTokens:N0} tokens" +
+                    (resumed.IsCompressed ? ", summary active" : ""));
                 ctx.Renderer.RenderSession(ctx.Runtime.Session);
                 return Task.FromResult(CommandOutcome.Continue);
             },
@@ -419,11 +435,25 @@ public static class CommandLibrary
                 s.Id,
                 s.UpdatedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm"),
                 s.MessageCount.ToString(),
+                s.IsCompacted ? "yes" : "",
                 s.Title,
             })
             .ToList<IReadOnlyList<string>>();
 
-        ctx.Renderer.Table("Saved sessions", ["Id", "Updated", "Messages", "First prompt"], rows);
+        ctx.Renderer.Table("Saved sessions", ["Id", "Updated", "Messages", "Compacted", "First prompt"], rows);
+    }
+
+    /// <summary>Persists the session after a command that mutates persisted state.</summary>
+    private static void PersistSession(CommandContext ctx)
+    {
+        try
+        {
+            ctx.Runtime.SaveSession();
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or System.UnauthorizedAccessException)
+        {
+            ctx.Renderer.Warn($"Could not save the session: {ex.Message}");
+        }
     }
 
     private static string DescribeKeySource(CredentialReport report) => report.Source switch

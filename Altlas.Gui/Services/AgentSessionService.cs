@@ -139,8 +139,10 @@ public sealed class AgentSessionService : IToolObserver, IDisposable
 
     public AgentsMdReport ReloadInstructions() => _runtime.ReloadInstructions();
 
-    public async Task<CompressionReport> CompactAsync(CancellationToken ct = default)
-        => await _runtime.Session.CompressAsync(_runtime.ChatClient, ct);
+    public async Task<CompressionReport> CompactAsync(
+        string? focus = null,
+        CancellationToken ct = default)
+        => await _runtime.Session.CompressAsync(_runtime.CompactionChatClient, focus, ct);
 
     public IReadOnlyList<SubagentTask> ListSubagents() => _runtime.Subagents.List();
     public IReadOnlyList<BackgroundCommand> ListBackgroundCommands() => _runtime.Background.All;

@@ -82,7 +82,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         new("clear", "", "Clear the conversation (alias: new)"),
         new("model", "[ref]", "Show or switch the model (alias: m)"),
         new("thinking", "[level]", "Show or set reasoning effort (alias: think)"),
-        new("compact", "", "Compress the conversation now (alias: compress)"),
+        new("compact", "[focus]", "Compress the conversation now (alias: compress)"),
         new("undo", "", "Undo the file changes of the last turn (alias: revert)"),
         new("agents", "", "Reload instructions from AGENTS.md"),
         new("config", "", "Show the active configuration"),
@@ -259,6 +259,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     private void OnCompressed(CompressionReport report) => OnUi(() =>
     {
+        if (!report.Performed)
+            return;
+
         CloseThinking();
         CloseAnswer();
         Items.Add(new SystemMessageItem(
@@ -599,19 +602,71 @@ public partial class MainViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
-    private async Task CompactAsync()
+    private Task CompactAsync() => CompactCoreAsync(null);
+
+    private async Task CompactCoreAsync(string? focus)
     {
-        if (_service is null) return;
+        if (_service is null)
+            return;
+
+        if (IsBusy || _service.IsTurnActive)
+        {
+            Items.Add(new SystemMessageItem(
+                "Wait for the current turn to finish before compacting.",
+                SystemNoticeKind.Info));
+            return;
+        }
+
         if (_service.Runtime.Session.CompressedHistory.Count == 0)
         {
             Items.Add(new SystemMessageItem("Nothing to compact.", SystemNoticeKind.Info));
             return;
         }
-        var report = await _service.CompactAsync();
+
+        IsBusy = true;
         Items.Add(new SystemMessageItem(
-            $"Compacted {report.MessagesBefore} → {report.MessagesAfter}, saved ~{report.TokensSaved:N0} tokens",
-            SystemNoticeKind.Success));
-        RefreshStatus();
+            focus is null ? "Compacting the conversation..." : $"Compacting (focus: {focus})...",
+            SystemNoticeKind.Info));
+
+        try
+        {
+            var report = await _service.CompactAsync(focus);
+            if (!report.Performed)
+            {
+                Items.Add(new SystemMessageItem(
+                    "Nothing to compact yet; the current tail already covers the conversation.",
+                    SystemNoticeKind.Info));
+                return;
+            }
+
+            Items.Add(new SystemMessageItem(
+                $"Compacted {report.MessagesBefore} → {report.MessagesAfter}, saved ~{report.TokensSaved:N0} tokens",
+                SystemNoticeKind.Success));
+
+            // Persist the checkpoint now, not just at the next turn.
+            try
+            {
+                _service.SaveSession();
+            }
+            catch (Exception ex) when (ex is System.IO.IOException or System.UnauthorizedAccessException)
+            {
+                Items.Add(new SystemMessageItem(
+                    $"Could not save the session: {ex.Message}", SystemNoticeKind.Warning));
+            }
+
+            RefreshStatus();
+            RefreshSessionList();
+        }
+        catch (Exception ex)
+        {
+            Items.Add(new SystemMessageItem(
+                $"/compact failed: {ex.GetType().Name}: {ex.Message}",
+                SystemNoticeKind.Error));
+        }
+        finally
+        {
+            IsBusy = false;
+        }
     }
 
     [RelayCommand]
@@ -778,7 +833,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 break;
             case "compact":
             case "compress":
-                await CompactAsync();
+                await CompactCoreAsync(parts.Length > 1 ? string.Join(' ', parts[1..]) : null);
                 break;
             case "undo":
             case "revert":
@@ -806,7 +861,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     }
 
     private string HelpText() =>
-        "Commands: /help /clear /model [ref] /thinking [level] /compact /undo /agents /config /exit\n" +
+        "Commands: /help /clear /model [ref] /thinking [level] /compact [focus] /undo /agents /config /exit\n" +
         "Anything else is sent to the model.";
 
     private string ConfigText()
