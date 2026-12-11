@@ -274,6 +274,103 @@ public class EditFileToolTests
         Assert.Equal("line1\nLINE2\nline3", content);
     }
 
+    [Fact]
+    public async Task Edit_CrlfFile_LfOldString_Succeeds()
+    {
+        var filePath = Path.Combine(_testDir, "test.txt");
+        await File.WriteAllTextAsync(filePath, "line1\r\nline2\r\nline3");
+
+        var tool = new EditFileTool(_testDir);
+        var result = await tool.Edit("test.txt", "line1\nline2", "ONE\nTWO");
+
+        Assert.Contains("1 occurrence", result);
+        var content = await File.ReadAllTextAsync(filePath);
+        // Replacement uses the file's dominant CRLF; untouched lines keep CRLF.
+        Assert.Equal("ONE\r\nTWO\r\nline3", content);
+    }
+
+    [Fact]
+    public async Task Edit_LfFile_CrlfOldString_Succeeds()
+    {
+        var filePath = Path.Combine(_testDir, "test.txt");
+        await File.WriteAllTextAsync(filePath, "line1\nline2\nline3");
+
+        var tool = new EditFileTool(_testDir);
+        var result = await tool.Edit("test.txt", "line1\r\nline2", "ONE\r\nTWO");
+
+        Assert.Contains("1 occurrence", result);
+        var content = await File.ReadAllTextAsync(filePath);
+        Assert.Equal("ONE\nTWO\nline3", content);
+    }
+
+    [Fact]
+    public async Task Edit_CrlfFile_ExactMatch_StillWorks()
+    {
+        var filePath = Path.Combine(_testDir, "test.txt");
+        await File.WriteAllTextAsync(filePath, "a\r\nb\r\nc");
+
+        var tool = new EditFileTool(_testDir);
+        await tool.Edit("test.txt", "a\r\nb", "x\r\ny");
+
+        var content = await File.ReadAllTextAsync(filePath);
+        Assert.Equal("x\r\ny\r\nc", content);
+    }
+
+    [Fact]
+    public async Task Edit_NormalizedReplaceAll_ReplacesEveryMatch()
+    {
+        var filePath = Path.Combine(_testDir, "test.txt");
+        await File.WriteAllTextAsync(filePath, "x\r\ny\r\nx\r\ny");
+
+        var tool = new EditFileTool(_testDir);
+        var result = await tool.Edit("test.txt", "x\ny", "X\nY", replaceAll: true);
+
+        Assert.Contains("2 occurrence", result);
+        var content = await File.ReadAllTextAsync(filePath);
+        Assert.Equal("X\r\nY\r\nX\r\nY", content);
+    }
+
+    [Fact]
+    public async Task Edit_NormalizedMultipleMatches_ReturnsError_WhenReplaceAllFalse()
+    {
+        var filePath = Path.Combine(_testDir, "test.txt");
+        await File.WriteAllTextAsync(filePath, "x\r\ny\r\nx\r\ny");
+
+        var tool = new EditFileTool(_testDir);
+        var result = await tool.Edit("test.txt", "x\ny", "X\nY");
+
+        Assert.Contains("ERROR", result);
+        Assert.Contains("2 occurrences", result);
+        Assert.Contains("replaceAll=true", result);
+    }
+
+    [Fact]
+    public async Task Edit_MixedLineEndings_ReplacesOnlyMatchedRange()
+    {
+        var filePath = Path.Combine(_testDir, "test.txt");
+        await File.WriteAllTextAsync(filePath, "a\r\nb\nc");
+
+        var tool = new EditFileTool(_testDir);
+        await tool.Edit("test.txt", "a\nb", "X\nY");
+
+        var content = await File.ReadAllTextAsync(filePath);
+        // The untouched "c" line keeps its original LF; the replacement uses
+        // the dominant CRLF.
+        Assert.Equal("X\r\nY\nc", content);
+    }
+
+    [Fact]
+    public async Task Edit_EmptyOldString_ReturnsError()
+    {
+        var filePath = Path.Combine(_testDir, "test.txt");
+        await File.WriteAllTextAsync(filePath, "hello");
+
+        var tool = new EditFileTool(_testDir);
+        var result = await tool.Edit("test.txt", "", "x");
+
+        Assert.Contains("ERROR", result);
+    }
+
     internal void Dispose()
     {
         if (Directory.Exists(_testDir))
@@ -377,6 +474,33 @@ public class FilePatchToolTests
 
         var lines = await File.ReadAllLinesAsync(filePath);
         Assert.Equal(new[] { "keep_a", "replaced", "keep_b" }, lines);
+    }
+
+    [Fact]
+    public async Task Patch_PreservesLfLineEndings()
+    {
+        var filePath = Path.Combine(_testDir, "test.txt");
+        await File.WriteAllTextAsync(filePath, "a\nb\nc");
+
+        var tool = new FilePatchTool(_testDir);
+        await tool.Patch("test.txt", startLine: 2, endLine: 2, "X");
+
+        var content = await File.ReadAllTextAsync(filePath);
+        Assert.Equal("a\nX\nc\n", content);
+        Assert.DoesNotContain("\r", content);
+    }
+
+    [Fact]
+    public async Task Patch_CrlfNewContent_SplitsOnBothLineEndings()
+    {
+        var filePath = Path.Combine(_testDir, "test.txt");
+        await File.WriteAllTextAsync(filePath, "a\nb\nc");
+
+        var tool = new FilePatchTool(_testDir);
+        await tool.Patch("test.txt", startLine: 2, endLine: 2, "x\r\ny");
+
+        var lines = await File.ReadAllLinesAsync(filePath);
+        Assert.Equal(new[] { "a", "x", "y", "c" }, lines);
     }
 
     internal void Dispose()

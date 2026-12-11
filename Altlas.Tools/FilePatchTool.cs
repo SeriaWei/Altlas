@@ -21,7 +21,7 @@ public sealed class FilePatchTool : IToolFormatter
         [Description("File path, relative to the working directory or absolute.")] string path,
         [Description("First line to replace (1-based).")] int startLine,
         [Description("Last line to replace (1-based, inclusive). Must be >= startLine.")] int endLine,
-        [Description("Replacement lines separated by '\\n'. Other lines are kept.")] string newContent)
+        [Description("Replacement lines separated by '\\n' (CRLF is also accepted). Other lines are kept.")] string newContent)
     {
         var fullPath = Path.IsPathRooted(path)
             ? path
@@ -33,6 +33,7 @@ public sealed class FilePatchTool : IToolFormatter
         if (startLine < 1 || endLine < startLine)
             return Task.FromResult($"[ERROR] Invalid line range: start={startLine}, end={endLine}");
 
+        var original = File.ReadAllText(fullPath);
         var lines = File.ReadAllLines(fullPath);
         var totalLines = lines.Length;
 
@@ -41,14 +42,20 @@ public sealed class FilePatchTool : IToolFormatter
 
         var before = lines.Take(startLine - 1).ToList();
         var after = lines.Skip(endLine).ToList();
-        var newLines = newContent.Split('\n');
 
-        var result = before.Concat(newLines).Concat(after).ToArray();
-        File.WriteAllLines(fullPath, result);
+        // Normalize line endings in the replacement so CRLF input doesn't
+        // leave stray '\r' characters at the end of lines.
+        var newLines = LineEndings.Normalize(newContent).Split('\n');
+
+        // Keep the file's existing line-ending style instead of forcing
+        // Environment.NewLine, which would rewrite the whole file's endings.
+        var newLine = LineEndings.Detect(original);
+        var allLines = before.Concat(newLines).Concat(after).ToList();
+        File.WriteAllText(fullPath, string.Join(newLine, allLines) + newLine);
 
         return Task.FromResult(
             $"[OK] Replaced lines {startLine}-{endLine} ({endLine - startLine + 1} lines) " +
-            $"with {newLines.Length} lines in {fullPath}. New total: {result.Length} lines");
+            $"with {newLines.Length} lines in {fullPath}. New total: {allLines.Count} lines");
     }
 
     /// <inheritdoc/>
