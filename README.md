@@ -224,6 +224,11 @@ Models under the same provider only need their `Id` — no duplication.
 [Available models: openai:gpt-4o, openai:gpt-4o-mini, deepseek:deepseek-chat]
 ```
 
+A model switch writes `DefaultModel` back to the loaded config file, and `/thinking`
+writes the level to that model's `ThinkingEffort`, so both survive a restart. If the
+file cannot be written (for example, the installed defaults next to the executable),
+the change still applies for the current run and a warning is printed.
+
 ## AGENTS.md
 
 Altlas reads project-level instructions from `AGENTS.md` files and injects them as the
@@ -279,8 +284,8 @@ Every command works with or without a leading slash (`/model` and `model` are th
 | `/help` | `?`, `commands` | Show commands and keyboard shortcuts |
 | `/history` | `hist` | Show the conversation history as a table |
 | `/clear` | `reset`, `new` | Clear the conversation |
-| `/model [ref]` | `m` | List models (with each provider's key source) or switch (`provider:model`) |
-| `/thinking [lvl]` | `think`, `t` | Show or set reasoning effort (levels come from the model's `SupportsReasoningEffort`) |
+| `/model [ref]` | `m` | List models (with each provider's key source) or switch (`provider:model`); the choice is saved to the config file |
+| `/thinking [lvl]` | `think`, `t` | Show or set reasoning effort (levels come from the model's `SupportsReasoningEffort`); the level is saved to the config file |
 | `/agents` | `instructions` | Reload AGENTS.md without restarting |
 | `/subagents` | `sub`, `sa` | List background subagent tasks (state, agent, elapsed) |
 | `/commands` | `cmds`, `bg` | List background commands (state, elapsed) |
@@ -388,6 +393,8 @@ What keeps a run safe instead:
 ## Sessions
 
 Sessions are stored as JSONL under `~/.altlas/sessions/<workspace>/` (override with `ALTLAS_HOME`), where `<workspace>` is the working directory with every character that is illegal in a directory name replaced by `-` — for example `D:\Projects\Altlas` becomes `D--Projects-Altlas`. Sessions from different workspaces are kept apart, so `/sessions`, `/resume`, and `--continue` only ever see the current workspace's conversations. They are saved automatically on exit and can be saved explicitly with `/save`.
+
+Besides the model history, each session stores the display transcript captured while the turn ran (thinking blocks, tool cards, timings, and outcomes), so `/resume` replays the conversation the way it appeared live. Older sessions that only have flattened text are shown as plain messages.
 
 ```
 > /sessions

@@ -131,7 +131,7 @@ public static class Application
             if (!options.Quiet)
             {
                 renderer.Success($"Resumed session {sessionId}: {runtime.Session.OriginalHistory.Count} message(s)");
-                renderer.RenderHistory(runtime.Session.OriginalHistory);
+                renderer.RenderSession(runtime.Session);
             }
         }
         else if (options.ContinueLatest)
@@ -144,7 +144,7 @@ public static class Application
             else if (!options.Quiet)
             {
                 renderer.Success($"Continuing session {latest.Id}: {runtime.Session.OriginalHistory.Count} message(s)");
-                renderer.RenderHistory(runtime.Session.OriginalHistory);
+                renderer.RenderSession(runtime.Session);
             }
         }
 

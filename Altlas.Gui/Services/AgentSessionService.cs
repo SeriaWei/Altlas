@@ -54,6 +54,9 @@ public sealed class AgentSessionService : IToolObserver, IDisposable
     public string? ThinkingEffort => _runtime.ThinkingEffort;
     public string WorkingDirectory => _runtime.WorkingDirectory;
 
+    /// <summary>Error from the last config-file write, or null when it succeeded.</summary>
+    public string? LastConfigWriteError => _runtime.LastConfigWriteError;
+
     public IReadOnlyList<ToolRegistration> Tools => (IReadOnlyList<ToolRegistration>)_runtime.Tools;
     public IReadOnlyList<string> ModelRefs => _runtime.Config.GetAllModelRefs().ToList();
 
@@ -109,11 +112,10 @@ public sealed class AgentSessionService : IToolObserver, IDisposable
 
     public void SetThinking(string? effort)
     {
-        if (_runtime.Engine.SetThinking(effort)) return;
+        if (_runtime.TrySetThinking(effort, out var error)) return;
 
         throw new ArgumentOutOfRangeException(nameof(effort),
-            $"'{effort}' is not supported by {_runtime.Model.DisplayName}. " +
-            $"Use: {string.Join(", ", _runtime.Model.ThinkingEffortChoices)}.");
+            error ?? $"'{effort}' is not supported by {_runtime.Model.DisplayName}.");
     }
 
     public void SetShowReasoning(bool show) => _runtime.ShowReasoning = show;

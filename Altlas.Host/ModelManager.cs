@@ -28,7 +28,11 @@ public sealed class ModelManager
 
     /// <summary>Provider id of the active model.</summary>
     public string ProviderId =>
-        _config.Providers.FirstOrDefault(p => p.Value.Models.Any(m => m.Id == Model.Id)).Key
+        // Prefer the provider instance the model was resolved from; two providers may
+        // expose models with the same id, and the first one is not necessarily the
+        // provider that was selected.
+        _config.Providers.FirstOrDefault(p => ReferenceEquals(p.Value, Provider)).Key
+        ?? _config.Providers.FirstOrDefault(p => p.Value.Models.Any(m => m.Id == Model.Id)).Key
         ?? _config.Providers.Keys.FirstOrDefault()
         ?? "unknown";
 

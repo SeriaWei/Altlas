@@ -17,11 +17,11 @@ public sealed class GrepTool : IToolFormatter
         _workingDirectory = workingDirectory;
     }
 
-    [Description("Search file contents by regex. Output: file:line: content.")]
+    [Description("Search file contents by regex, recursively through subdirectories. Output: file:line: content.")]
     public Task<string> Search(
         [Description("Regex to match on each line.")] string pattern,
         [Description("Directory to search. Default: '.'.")] string path = ".",
-        [Description("Glob filter on file paths, e.g. '*.cs'. Default: '*'.")] string include = "*",
+        [Description("Glob filter on file names or paths, e.g. '*.cs' matches at any depth. Default: '*'.")] string include = "*",
         [Description("Max matched lines. Default: 50.")] int maxResults = 50,
         [Description("Prefix hits with 'file:line:'. Default: true.")] bool showLineNumbers = true,
         [Description("Case-insensitive match. Default: false.")] bool ignoreCase = false,
@@ -48,12 +48,14 @@ public sealed class GrepTool : IToolFormatter
             return Task.FromResult($"[ERROR] Invalid regex '{pattern}': {ex.Message}");
         }
 
-        // Filter files with the same glob→regex converter used by GlobTool.
+        // Filter files with the same matcher used by GlobTool: a bare pattern such as
+        // "*.cs" is matched against the file name (so nested files are included), while
+        // a pattern with a directory separator is matched against the relative path.
         // Passing patterns like "**/*.cs" straight to Directory.EnumerateFiles
         // throws IOException ("**" is parsed as a subdirectory name).
-        var includeRegex = string.IsNullOrEmpty(include) || include == "*"
+        var includeMatch = string.IsNullOrEmpty(include) || include == "*"
             ? null
-            : new Regex(GlobTool.GlobToRegex(include), RegexOptions.Compiled);
+            : GlobTool.CreatePathMatcher(include);
 
         var results = new List<string>();
         var matchedFiles = new HashSet<string>();
@@ -69,7 +71,7 @@ public sealed class GrepTool : IToolFormatter
             if (results.Count >= maxResults || (filesOnly && matchedFiles.Count >= maxResults)) break;
 
             var relativePath = Path.GetRelativePath(_workingDirectory, file).Replace('\\', '/');
-            if (includeRegex != null && !includeRegex.IsMatch(relativePath))
+            if (includeMatch != null && !includeMatch(relativePath))
                 continue;
 
             if (filesOnly && matchedFiles.Contains(relativePath))

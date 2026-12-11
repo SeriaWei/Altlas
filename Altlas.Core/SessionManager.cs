@@ -31,6 +31,10 @@ public sealed class SessionManager
 
     private readonly List<ChatMessage> _originalHistory = new();
     private readonly List<ChatMessage> _compressedHistory = new();
+    private readonly List<TranscriptEvent> _transcript = new();
+    private readonly StringBuilder _pendingThinking = new();
+    private readonly StringBuilder _pendingAssistant = new();
+    private bool _assistantRecordedThisTurn;
     private string? _compressionSummary;
     private readonly double _compressionThreshold;
     private readonly int _maxContextTokens;
@@ -38,6 +42,12 @@ public sealed class SessionManager
     public IReadOnlyList<ChatMessage> OriginalHistory => _originalHistory;
     public IReadOnlyList<ChatMessage> CompressedHistory => _compressedHistory;
     public string? CompressionSummary => _compressionSummary;
+
+    /// <summary>
+    /// Display-level events captured from the live turn. Persisted with the session so a
+    /// resumed conversation can be replayed with the same thinking blocks and tool cards.
+    /// </summary>
+    public IReadOnlyList<TranscriptEvent> Transcript => _transcript;
 
     /// <summary>Number of compression passes performed on this session.</summary>
     public int CompressionCount { get; private set; }
@@ -70,9 +80,14 @@ public sealed class SessionManager
     /// </summary>
     public void AddUserMessage(string content)
     {
+        FlushThinking();
+        FlushAssistant();
+        _assistantRecordedThisTurn = false;
+
         var msg = new ChatMessage(ChatRole.User, content);
         _originalHistory.Add(msg);
         _compressedHistory.Add(msg);
+        _transcript.Add(new TranscriptEvent(TranscriptEventKind.User, content));
     }
 
     /// <summary>
@@ -85,22 +100,126 @@ public sealed class SessionManager
         if (string.IsNullOrEmpty(content))
             return;
 
+        FlushThinking();
+        FlushAssistant();
+
         var msg = new ChatMessage(ChatRole.System, content);
         _originalHistory.Add(msg);
         _compressedHistory.Add(msg);
+        _transcript.Add(new TranscriptEvent(TranscriptEventKind.System, content));
     }
 
     /// <summary>
     /// Adds an assistant response to both histories. Empty responses are ignored.
+    /// Streamed text is already recorded by <see cref="AppendAssistantText"/>; this only
+    /// adds a display event when no stream was captured (for example non-interactive use).
     /// </summary>
     public void AddAssistantMessage(string content)
     {
+        FlushThinking();
+        FlushAssistant();
+
+        if (!_assistantRecordedThisTurn && !string.IsNullOrEmpty(content))
+            _transcript.Add(new TranscriptEvent(TranscriptEventKind.Assistant, content));
+
+        _assistantRecordedThisTurn = false;
+
         if (string.IsNullOrEmpty(content))
             return;
 
         var msg = new ChatMessage(ChatRole.Assistant, content);
         _originalHistory.Add(msg);
         _compressedHistory.Add(msg);
+    }
+
+    // ------------------------------------------------------------- transcript
+
+    /// <summary>
+    /// Appends streamed assistant text to the current answer block. A tool call, thinking
+    /// block, or new turn closes the block, matching how the live UI groups bubbles.
+    /// </summary>
+    public void AppendAssistantText(string chunk)
+    {
+        if (string.IsNullOrEmpty(chunk))
+            return;
+
+        FlushThinking();
+        _assistantRecordedThisTurn = true;
+        _pendingAssistant.Append(chunk);
+    }
+
+    /// <summary>
+    /// Appends streamed reasoning to the current thinking block.
+    /// </summary>
+    public void AppendThinking(string chunk)
+    {
+        if (string.IsNullOrEmpty(chunk))
+            return;
+
+        FlushAssistant();
+        _pendingThinking.Append(chunk);
+    }
+
+    /// <summary>Closes any open streaming block at the end of a turn.</summary>
+    public void FinishTurn()
+    {
+        FlushThinking();
+        FlushAssistant();
+        _assistantRecordedThisTurn = false;
+    }
+
+    /// <summary>Records a tool call. Called from the runtime's tool observer.</summary>
+    public void RecordToolCall(ToolCallInfo call)
+    {
+        FlushThinking();
+        FlushAssistant();
+        _transcript.Add(new TranscriptEvent(
+            TranscriptEventKind.ToolCall,
+            call.ArgumentSummary,
+            ToolName: call.ToolName));
+    }
+
+    /// <summary>Records a finished tool call, keeping its display metadata.</summary>
+    public void RecordToolResult(ToolResultInfo result)
+    {
+        _transcript.Add(new TranscriptEvent(
+            TranscriptEventKind.ToolResult,
+            Truncate(result.RawResult),
+            ToolName: result.ToolName,
+            Summary: result.Summary,
+            ElapsedMilliseconds: (long)result.Elapsed.TotalMilliseconds,
+            Outcome: result.Outcome));
+    }
+
+    /// <summary>Replaces the display transcript (used when loading a persisted session).</summary>
+    public void ReplaceTranscript(IEnumerable<TranscriptEvent> events)
+    {
+        _transcript.Clear();
+        _transcript.AddRange(events);
+        _pendingThinking.Clear();
+        _pendingAssistant.Clear();
+    }
+
+    private void FlushThinking()
+    {
+        if (_pendingThinking.Length == 0)
+            return;
+
+        _transcript.Add(new TranscriptEvent(
+            TranscriptEventKind.Thinking,
+            _pendingThinking.ToString()));
+        _pendingThinking.Clear();
+    }
+
+    private void FlushAssistant()
+    {
+        if (_pendingAssistant.Length == 0)
+            return;
+
+        _transcript.Add(new TranscriptEvent(
+            TranscriptEventKind.Assistant,
+            _pendingAssistant.ToString()));
+        _pendingAssistant.Clear();
     }
 
     /// <summary>
@@ -234,6 +353,7 @@ public sealed class SessionManager
 
     /// <summary>
     /// Replaces the whole history (used when resuming a persisted session).
+    /// The display transcript is kept separate and replaced with <see cref="ReplaceTranscript"/>.
     /// </summary>
     public void ReplaceHistory(IEnumerable<ChatMessage> messages)
     {
@@ -256,6 +376,10 @@ public sealed class SessionManager
     {
         _originalHistory.Clear();
         _compressedHistory.Clear();
+        _transcript.Clear();
+        _pendingThinking.Clear();
+        _pendingAssistant.Clear();
+        _assistantRecordedThisTurn = false;
         _compressionSummary = null;
         CompressionCount = 0;
     }

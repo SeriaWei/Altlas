@@ -217,6 +217,7 @@ public class AgentEngine : IDisposable
                 if (!string.IsNullOrEmpty(update.Text))
                 {
                     responseText.Append(update.Text);
+                    _session.AppendAssistantText(update.Text);
                     _onText?.Invoke(update.Text);
                 }
 
@@ -261,6 +262,7 @@ public class AgentEngine : IDisposable
             _session.AddToolResults(raw, callIds.Take(raw.Count).ToList());
         }
 
+        _session.FinishTurn();
         sw.Stop();
 
         var turns = limitReached

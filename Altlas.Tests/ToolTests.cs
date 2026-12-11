@@ -509,6 +509,39 @@ public class GrepToolTests
     }
 
     [Fact]
+    public async Task Search_BareIncludeGlob_MatchesNestedFiles()
+    {
+        var sub = Path.Combine(_testDir, "src", "nested");
+        Directory.CreateDirectory(sub);
+        await File.WriteAllTextAsync(Path.Combine(sub, "deep.cs"), "class Deep {}");
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "root.txt"), "class Root {}");
+
+        var tool = new GrepTool(_testDir);
+        var result = await tool.Search("class", include: "*.cs");
+
+        // A bare pattern means "all .cs files", at any depth - not just the root.
+        Assert.Contains("src/nested/deep.cs", result.Replace('\\', '/'));
+        Assert.DoesNotContain("root.txt", result);
+    }
+
+    [Fact]
+    public async Task Search_PathIncludeGlob_NarrowsToDirectory()
+    {
+        var sub = Path.Combine(_testDir, "src", "lib");
+        Directory.CreateDirectory(sub);
+        await File.WriteAllTextAsync(Path.Combine(sub, "deep.cs"), "class Deep {}");
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "src", "top.cs"), "class Top {}");
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "root.cs"), "class Root {}");
+
+        var tool = new GrepTool(_testDir);
+        var result = await tool.Search("class", include: "src/*.cs");
+
+        Assert.Contains("src/top.cs", result.Replace('\\', '/'));
+        Assert.DoesNotContain("src/lib/deep.cs", result.Replace('\\', '/'));
+        Assert.DoesNotContain("root.cs", result);
+    }
+
+    [Fact]
     public async Task Search_IgnoreCase_MatchesRegardlessOfCase()
     {
         await File.WriteAllTextAsync(Path.Combine(_testDir, "t.txt"), "Hello WORLD");
@@ -619,6 +652,39 @@ public class GlobToolTests
 
         Assert.Contains("nested.cs", result);
         Assert.Contains("test.cs", result);
+    }
+
+    [Fact]
+    public async Task Search_BarePattern_MatchesNestedFiles()
+    {
+        var subDir = Path.Combine(_testDir, "src", "nested");
+        Directory.CreateDirectory(subDir);
+        await File.WriteAllTextAsync(Path.Combine(subDir, "deep.cs"), "content");
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "root.txt"), "content");
+
+        var tool = new GlobTool(_testDir);
+        var result = await tool.Search("*.cs");
+
+        // Bare patterns match the file name at any depth.
+        Assert.Contains("src/nested/deep.cs", result.Replace('\\', '/'));
+        Assert.DoesNotContain("root.txt", result);
+    }
+
+    [Fact]
+    public async Task Search_DirectoryPattern_DoesNotCrossSegments()
+    {
+        var subDir = Path.Combine(_testDir, "src", "lib");
+        Directory.CreateDirectory(subDir);
+        await File.WriteAllTextAsync(Path.Combine(subDir, "deep.cs"), "content");
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "src", "top.cs"), "content");
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "root.cs"), "content");
+
+        var tool = new GlobTool(_testDir);
+        var result = await tool.Search("src/*.cs");
+
+        Assert.Contains("src/top.cs", result.Replace('\\', '/'));
+        Assert.DoesNotContain("src/lib/deep.cs", result.Replace('\\', '/'));
+        Assert.DoesNotContain("root.cs", result);
     }
 
     [Fact]

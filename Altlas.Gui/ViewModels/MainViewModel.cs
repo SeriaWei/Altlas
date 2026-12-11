@@ -445,7 +445,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         Items.Clear();
         _currentThinking = null;
         _currentAssistant = null;
-        LoadHistory(_service.Runtime.Session.OriginalHistory);
+        LoadSession(_service.Runtime.Session);
 
         Items.Add(new SystemMessageItem($"Resumed {row.Id} · {_service.Runtime.Session.OriginalHistory.Count} message(s).",
             SystemNoticeKind.Success));
@@ -453,10 +453,82 @@ public partial class MainViewModel : ObservableObject, IDisposable
     }
 
     /// <summary>
-    /// Replays a persisted conversation into the transcript. Sessions are stored as plain text
-    /// (SessionStore flattens tool calls/results into "[call ...]" / "[result ...]" lines), so
-    /// each message is rendered by role — user prompt, assistant answer, or a tool card — and
-    /// nothing is hidden. Mirrors the CLI's HistoryRenderer.
+    /// Replays a loaded session. Newer sessions carry a display transcript captured from the
+    /// live turn (thinking blocks, tool cards, timings); older sessions fall back to messages.
+    /// </summary>
+    private void LoadSession(SessionManager session)
+    {
+        if (session.Transcript.Count > 0)
+            LoadTranscript(session.Transcript);
+        else
+            LoadHistory(session.OriginalHistory);
+    }
+
+    private void LoadTranscript(IReadOnlyList<TranscriptEvent> events)
+    {
+        var running = new List<ToolCallItem>();
+
+        foreach (var ev in events)
+        {
+            switch (ev.Kind)
+            {
+                case TranscriptEventKind.User:
+                    Items.Add(new UserMessageItem(ev.Text));
+                    break;
+
+                case TranscriptEventKind.Assistant:
+                    Items.Add(new AssistantMessageItem { Markdown = ev.Text });
+                    break;
+
+                case TranscriptEventKind.Thinking:
+                {
+                    var thinking = new ThinkingItem { Text = ev.Text };
+                    thinking.Finish();
+                    Items.Add(thinking);
+                    break;
+                }
+
+                case TranscriptEventKind.ToolCall:
+                {
+                    var card = new ToolCallItem(ev.ToolName ?? "tool", ev.Text);
+                    Items.Add(card);
+                    running.Add(card);
+                    break;
+                }
+
+                case TranscriptEventKind.ToolResult:
+                {
+                    var match = running.FirstOrDefault(t => t.ToolName == ev.ToolName)
+                                ?? running.FirstOrDefault();
+                    if (match is not null)
+                    {
+                        running.Remove(match);
+                    }
+                    else
+                    {
+                        match = new ToolCallItem(ev.ToolName ?? "tool", string.Empty);
+                        Items.Add(match);
+                    }
+
+                    match.Complete(
+                        ev.Summary ?? string.Empty,
+                        ev.Text,
+                        TimeSpan.FromMilliseconds(ev.ElapsedMilliseconds),
+                        ev.Outcome);
+                    break;
+                }
+
+                case TranscriptEventKind.System:
+                    Items.Add(new SystemMessageItem(ev.Text, SystemNoticeKind.Info));
+                    break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Replays a persisted conversation that predates display transcripts. Each message is
+    /// rendered by role — user prompt, assistant answer, or a tool card — mirroring the CLI's
+    /// <c>HistoryRenderer.RenderHistory</c> fallback.
     /// </summary>
     private void LoadHistory(IReadOnlyList<ChatMessage> messages)
     {
@@ -493,6 +565,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         {
             Items.Add(new SystemMessageItem($"Switched to {_service.ModelDisplayName} ({_service.ModelRef})",
                 SystemNoticeKind.Success));
+            if (_service.LastConfigWriteError is { } writeError)
+                Items.Add(new SystemMessageItem(writeError, SystemNoticeKind.Warning));
             RefreshModelList();
             RefreshStatus();
         }
@@ -519,6 +593,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
         Items.Add(new SystemMessageItem($"Thinking effort: {_service.ThinkingEffort ?? "off"}",
             SystemNoticeKind.Success));
+        if (_service.LastConfigWriteError is { } writeError)
+            Items.Add(new SystemMessageItem(writeError, SystemNoticeKind.Warning));
         RefreshStatus();
     }
 

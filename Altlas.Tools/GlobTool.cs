@@ -16,9 +16,9 @@ public sealed class GlobTool : IToolFormatter
         _workingDirectory = workingDirectory;
     }
 
-    [Description("Find files by glob pattern (supports **, *, ?, {a,b}).")]
+    [Description("Find files by glob pattern, recursively through subdirectories (supports **, *, ?, {a,b}).")]
     public Task<string> Search(
-        [Description("Glob pattern relative to the working directory, e.g. '**/*.cs'.")] string pattern,
+        [Description("Glob pattern. A bare pattern like '*.cs' matches at any depth; include a directory like 'src/*.cs' to narrow it.")] string pattern,
         [Description("Directory to search. Default: '.'.")] string path = ".",
         [Description("Max paths to return. Default: 50.")] int maxResults = 50)
     {
@@ -36,9 +36,7 @@ public sealed class GlobTool : IToolFormatter
             // contain characters that are invalid in Windows search paths
             // ("**" is parsed as a subdirectory name, "{" is literal), which
             // throws IOException before any file is ever looked at.
-            var regex = new System.Text.RegularExpressions.Regex(
-                GlobToRegex(pattern),
-                System.Text.RegularExpressions.RegexOptions.Compiled);
+            var isMatch = CreatePathMatcher(pattern);
 
             var results = new List<string>();
             var options = new EnumerationOptions
@@ -54,7 +52,7 @@ public sealed class GlobTool : IToolFormatter
 
                 var relativePath = Path.GetRelativePath(_workingDirectory, file)
                     .Replace('\\', '/');
-                if (regex.IsMatch(relativePath))
+                if (isMatch(relativePath))
                     results.Add(relativePath);
             }
 
@@ -67,6 +65,37 @@ public sealed class GlobTool : IToolFormatter
         {
             return Task.FromResult($"[ERROR] Glob failed: {ex.Message}");
         }
+    }
+
+    /// <summary>
+    /// Builds a matcher for a glob against a path relative to the working directory.
+    /// A pattern without a directory separator is matched against the file name only,
+    /// so <c>*.cs</c> finds nested files too (the common intent of "all C# files").
+    /// A pattern containing a separator matches the full relative path, so
+    /// <c>src/*.cs</c> can narrow the search to one directory.
+    /// </summary>
+    internal static Func<string, bool> CreatePathMatcher(string pattern)
+    {
+        var normalized = pattern.Replace('\\', '/');
+        if (normalized.StartsWith("./", StringComparison.Ordinal))
+            normalized = normalized[2..];
+
+        var fileNameOnly = !normalized.Contains('/');
+        var regex = new System.Text.RegularExpressions.Regex(
+            GlobToRegex(normalized),
+            System.Text.RegularExpressions.RegexOptions.Compiled);
+
+        return relativePath =>
+        {
+            var path = relativePath.Replace('\\', '/');
+            if (fileNameOnly)
+            {
+                var slash = path.LastIndexOf('/');
+                if (slash >= 0) path = path[(slash + 1)..];
+            }
+
+            return regex.IsMatch(path);
+        };
     }
 
     /// <summary>

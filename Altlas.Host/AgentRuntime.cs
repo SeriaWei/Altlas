@@ -14,6 +14,7 @@ namespace Altlas.Host;
 public sealed class AgentRuntime : IDisposable
 {
     private readonly ToolRecorder _recorder = new();
+    private readonly SessionTranscriptObserver _transcriptObserver = new();
     private readonly IToolObserver? _toolObserver;
     private readonly ModelManager _models;
     private readonly FileSnapshotStore _snapshots;
@@ -48,7 +49,8 @@ public sealed class AgentRuntime : IDisposable
 
         // Tools run without confirmation; snapshots make the turn reversible with /undo.
         Guard = new ToolGuard(_snapshots, ResolvePath)
-            .AddObserver(_recorder);
+            .AddObserver(_recorder)
+            .AddObserver(_transcriptObserver);
 
         if (toolObserver is not null)
             Guard.AddObserver(toolObserver);
@@ -58,6 +60,7 @@ public sealed class AgentRuntime : IDisposable
         _models.Initialize();
 
         Session = new SessionManager(config.CompressionThreshold, _models.Model.EffectiveMaxContextTokens);
+        _transcriptObserver.Session = Session;
         Instructions = ComposeInstructions();
         Engine = BuildEngine();
     }
@@ -103,6 +106,12 @@ public sealed class AgentRuntime : IDisposable
     public string? ThinkingEffort => Engine.ThinkingEffort;
 
     /// <summary>
+    /// Error from the last attempt to write a runtime choice back to the config file,
+    /// or null when the write succeeded. The choice is still applied when this is set.
+    /// </summary>
+    public string? LastConfigWriteError { get; private set; }
+
+    /// <summary>
     /// When false, reasoning content is not streamed to the UI. Some providers emit
     /// reasoning regardless of the effort parameter, so this is separate from
     /// <see cref="AgentEngine.ThinkingEffort"/>.
@@ -134,8 +143,13 @@ public sealed class AgentRuntime : IDisposable
             onThinking: chunk =>
             {
                 // Read at call time so --no-thinking can be toggled without rebuilding.
+                // Record only what was actually shown, so a resumed transcript matches
+                // the conversation the user watched.
                 if (ShowReasoning)
+                {
+                    Session.AppendThinking(chunk);
                     _onThinking?.Invoke(chunk);
+                }
             },
             instructions: Instructions,
             onText: chunk => _onText?.Invoke(chunk),
@@ -159,12 +173,39 @@ public sealed class AgentRuntime : IDisposable
         if (!_models.TrySelectModel(modelRef, out error))
             return false;
 
+        // Persist the choice so the next launch opens the same model.
+        Config.DefaultModel = _models.ModelRef;
+        Persist(path => ConfigWriter.SaveDefaultModel(path, _models.ProviderId, Model.Id));
+
         // A new context window means a new compression budget for the same history.
         var session = new SessionManager(Config.CompressionThreshold, Model.EffectiveMaxContextTokens);
         session.ReplaceHistory(Session.OriginalHistory);
+        session.ReplaceTranscript(Session.Transcript);
         Session = session;
+        _transcriptObserver.Session = Session;
 
         Engine = BuildEngine();
+        return true;
+    }
+
+    /// <summary>
+    /// Sets the thinking effort and persists it on the active model, so it survives a
+    /// restart and switching away and back. Returns false when the level is unsupported.
+    /// </summary>
+    public bool TrySetThinking(string? effort, out string? error)
+    {
+        if (!Engine.SetThinking(effort))
+        {
+            error = $"Invalid level '{effort}'. Use: {string.Join(", ", Model.ThinkingEffortChoices)}.";
+            return false;
+        }
+
+        // Keep the model entry in sync so BuildEngine (model switch) reuses the level.
+        Model.ThinkingEffort = Engine.ThinkingEffort;
+        Persist(path => ConfigWriter.SaveThinkingEffort(
+            path, _models.ProviderId, Model.Id, Model.ThinkingEffort));
+
+        error = null;
         return true;
     }
 
@@ -180,6 +221,7 @@ public sealed class AgentRuntime : IDisposable
     public void NewSession()
     {
         Session = new SessionManager(Config.CompressionThreshold, Model.EffectiveMaxContextTokens);
+        _transcriptObserver.Session = Session;
         _snapshots.Clear();
         SessionId = null;
         Engine = BuildEngine();
@@ -195,6 +237,7 @@ public sealed class AgentRuntime : IDisposable
             return false;
 
         Session = loaded;
+        _transcriptObserver.Session = Session;
         SessionId = id;
         _snapshots.Clear();
         Engine = BuildEngine();
@@ -216,6 +259,26 @@ public sealed class AgentRuntime : IDisposable
             ? path
             : System.IO.Path.GetFullPath(System.IO.Path.Combine(WorkingDirectory, path));
 
+    /// <summary>
+    /// Runs a config-file write, keeping the failure out of the caller's way: the
+    /// selection is applied in memory regardless, and the error is surfaced separately.
+    /// </summary>
+    private void Persist(Action<string> write)
+    {
+        try
+        {
+            write(ConfigLocation.Path);
+            LastConfigWriteError = null;
+        }
+        catch (Exception ex) when (ex is System.IO.IOException
+            or System.UnauthorizedAccessException
+            or System.Text.Json.JsonException
+            or InvalidOperationException)
+        {
+            LastConfigWriteError = $"Could not update '{ConfigLocation.Path}': {ex.Message}";
+        }
+    }
+
     public void Dispose()
     {
         Engine?.Dispose();
@@ -223,5 +286,18 @@ public sealed class AgentRuntime : IDisposable
         _models.DisposeClient();
         Background.Dispose();
         Subagents.Dispose();
+    }
+
+    /// <summary>
+    /// Stable tool observer: it always forwards to the runtime's current session, so rebuilding
+    /// the engine or switching sessions never registers duplicate observers on the shared guard.
+    /// </summary>
+    private sealed class SessionTranscriptObserver : IToolObserver
+    {
+        public SessionManager? Session { get; set; }
+
+        public void OnCall(ToolCallInfo call) => Session?.RecordToolCall(call);
+
+        public void OnResult(ToolResultInfo result) => Session?.RecordToolResult(result);
     }
 }

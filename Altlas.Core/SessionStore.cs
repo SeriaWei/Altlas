@@ -97,11 +97,33 @@ public sealed class SessionStore
                 index,
                 message.Role.Value,
                 SessionManager.Describe(message),
-                now))
+                now,
+                Kind: "message",
+                Contents: BuildContents(message)))
+            .ToList();
+
+        // Display events are written after the model messages. They let a resumed session
+        // replay the live view (thinking blocks, tool cards, timings) instead of flattening
+        // rich content to text again.
+        var events = session.Transcript
+            .Select(ev => new SessionEntry(
+                0,
+                null,
+                ev.Text,
+                now,
+                Kind: "event",
+                Type: EventTypeName(ev.Kind),
+                ToolName: ev.ToolName,
+                Summary: ev.Summary,
+                ElapsedMs: ev.ElapsedMilliseconds,
+                Outcome: ev.Outcome.ToString(),
+                CallId: ev.CallId))
             .ToList();
 
         using var writer = new StreamWriter(path, append: false, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         foreach (var entry in entries)
+            writer.WriteLine(JsonSerializer.Serialize(entry, JsonOptions));
+        foreach (var entry in events)
             writer.WriteLine(JsonSerializer.Serialize(entry, JsonOptions));
 
         PruneOldSessions();
@@ -119,6 +141,7 @@ public sealed class SessionStore
         try
         {
             var messages = new List<ChatMessage>();
+            var events = new List<TranscriptEvent>();
 
             foreach (var line in File.ReadLines(path))
             {
@@ -129,11 +152,15 @@ public sealed class SessionStore
                 if (entry is null)
                     continue;
 
-                messages.Add(Rebuild(entry));
+                if (string.Equals(entry.Kind, "event", StringComparison.OrdinalIgnoreCase))
+                    events.Add(RebuildEvent(entry));
+                else
+                    messages.Add(Rebuild(entry));
             }
 
             var session = new SessionManager(compressionThreshold, maxContextTokens);
             session.ReplaceHistory(messages);
+            session.ReplaceTranscript(events);
             return session;
         }
         catch (IOException)
@@ -225,14 +252,17 @@ public sealed class SessionStore
                 if (line.Trim().Length == 0)
                     continue;
 
-                count++;
-
                 var entry = JsonSerializer.Deserialize<SessionEntry>(line, JsonOptions);
                 if (entry is null)
                     continue;
 
+                if (string.Equals(entry.Kind, "event", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                count++;
+
                 if (title is null && string.Equals(entry.Role, ChatRole.User.Value, StringComparison.Ordinal))
-                    title = TruncateTitle(entry.Text);
+                    title = TruncateTitle(entry.Text ?? string.Empty);
             }
 
             return new SessionInfo(name, file, created, updated, count, title ?? "(empty)");
@@ -279,10 +309,113 @@ public sealed class SessionStore
             _ => ChatRole.User,
         };
 
-        // Rich tool-call content is flattened back to text: resuming a session does not
-        // need byte-exact reconstruction, only the information the model needs.
-        return new ChatMessage(role, entry.Text);
+        if (entry.Contents is { Count: > 0 })
+        {
+            var contents = new List<AIContent>(entry.Contents.Count);
+
+            foreach (var content in entry.Contents)
+            {
+                switch (content.Type)
+                {
+                    case "text" when !string.IsNullOrEmpty(content.Text):
+                        contents.Add(new TextContent(content.Text));
+                        break;
+
+                    case "call":
+                        contents.Add(new FunctionCallContent(
+                            content.CallId ?? string.Empty,
+                            content.Name ?? string.Empty,
+                            content.Arguments));
+                        break;
+
+                    case "result":
+                        contents.Add(new FunctionResultContent(
+                            content.CallId ?? string.Empty,
+                            content.Result ?? string.Empty));
+                        break;
+                }
+            }
+
+            if (contents.Count > 0)
+                return new ChatMessage(role, contents);
+        }
+
+        // Old sessions only stored flattened text; keeping this path makes them loadable.
+        return new ChatMessage(role, entry.Text ?? string.Empty);
     }
+
+    private static List<ContentEntry>? BuildContents(ChatMessage message)
+    {
+        if (message.Contents.Count == 0)
+            return null;
+
+        var contents = new List<ContentEntry>(message.Contents.Count);
+
+        foreach (var content in message.Contents)
+        {
+            switch (content)
+            {
+                case TextContent text when !string.IsNullOrEmpty(text.Text):
+                    contents.Add(new ContentEntry("text", Text: text.Text));
+                    break;
+
+                case FunctionCallContent call:
+                    contents.Add(new ContentEntry(
+                        "call",
+                        CallId: call.CallId,
+                        Name: call.Name,
+                        Arguments: call.Arguments is null
+                            ? null
+                            : new Dictionary<string, object?>(call.Arguments)));
+                    break;
+
+                case FunctionResultContent result:
+                    contents.Add(new ContentEntry(
+                        "result",
+                        CallId: result.CallId,
+                        Result: result.Result?.ToString()));
+                    break;
+            }
+        }
+
+        return contents.Count == 0 ? null : contents;
+    }
+
+    private static TranscriptEvent RebuildEvent(SessionEntry entry)
+    {
+        var kind = entry.Type?.ToLowerInvariant() switch
+        {
+            "assistant" => TranscriptEventKind.Assistant,
+            "thinking" => TranscriptEventKind.Thinking,
+            "tool_call" => TranscriptEventKind.ToolCall,
+            "tool_result" => TranscriptEventKind.ToolResult,
+            "system" => TranscriptEventKind.System,
+            _ => TranscriptEventKind.User,
+        };
+
+        var outcome = Enum.TryParse<ToolOutcome>(entry.Outcome, ignoreCase: true, out var parsed)
+            ? parsed
+            : ToolOutcome.Success;
+
+        return new TranscriptEvent(
+            kind,
+            entry.Text ?? string.Empty,
+            entry.ToolName,
+            entry.Summary,
+            entry.ElapsedMs ?? 0,
+            outcome,
+            entry.CallId);
+    }
+
+    private static string EventTypeName(TranscriptEventKind kind) => kind switch
+    {
+        TranscriptEventKind.Assistant => "assistant",
+        TranscriptEventKind.Thinking => "thinking",
+        TranscriptEventKind.ToolCall => "tool_call",
+        TranscriptEventKind.ToolResult => "tool_result",
+        TranscriptEventKind.System => "system",
+        _ => "user",
+    };
 
     private static string TruncateTitle(string value)
     {
@@ -307,7 +440,23 @@ public sealed class SessionStore
 
     private sealed record SessionEntry(
         int Index,
-        string Role,
-        string Text,
-        DateTime Timestamp);
+        string? Role,
+        string? Text,
+        DateTime Timestamp,
+        string? Kind = null,
+        string? Type = null,
+        string? ToolName = null,
+        string? Summary = null,
+        long? ElapsedMs = null,
+        string? Outcome = null,
+        string? CallId = null,
+        List<ContentEntry>? Contents = null);
+
+    private sealed record ContentEntry(
+        string Type,
+        string? Text = null,
+        string? CallId = null,
+        string? Name = null,
+        Dictionary<string, object?>? Arguments = null,
+        string? Result = null);
 }

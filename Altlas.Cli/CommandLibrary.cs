@@ -85,6 +85,10 @@ public static class CommandLibrary
 
                 ctx.Renderer.Success($"Switched to {runtime.ModelRef} ({runtime.Model.DisplayName})");
                 ctx.Renderer.Info($"Thinking effort: {runtime.ThinkingEffort ?? "off"} ﾷ context {runtime.Model.EffectiveMaxContextTokens:N0} tokens");
+
+                if (ctx.Runtime.LastConfigWriteError is { } writeError)
+                    ctx.Renderer.Warn(writeError);
+
                 return Task.FromResult(CommandOutcome.Continue);
             },
             word => runtime.Config.GetAllModelRefs()
@@ -104,13 +108,17 @@ public static class CommandLibrary
                 }
 
                 var level = ctx.Arguments[0].ToLowerInvariant();
-                if (!runtime.Engine.SetThinking(level))
+                if (!runtime.TrySetThinking(level, out var thinkingError))
                 {
-                    ctx.Renderer.Error($"Invalid level '{level}'. Use: {string.Join(", ", runtime.Model.ThinkingEffortChoices)}.");
+                    ctx.Renderer.Error(thinkingError ?? $"Invalid level '{level}'.");
                     return Task.FromResult(CommandOutcome.Continue);
                 }
 
                 ctx.Renderer.Success($"Thinking effort: {runtime.ThinkingEffort ?? "off"}");
+
+                if (ctx.Runtime.LastConfigWriteError is { } writeError)
+                    ctx.Renderer.Warn(writeError);
+
                 return Task.FromResult(CommandOutcome.Continue);
             },
             word => runtime.Model.ThinkingEffortChoices
@@ -287,7 +295,7 @@ public static class CommandLibrary
                 ctx.Renderer.Success(
                     $"Resumed session {id}: {ctx.Runtime.Session.OriginalHistory.Count} message(s), " +
                     $"~{ctx.Runtime.Session.EstimatedTokens:N0} tokens");
-                ctx.Renderer.RenderHistory(ctx.Runtime.Session.OriginalHistory);
+                ctx.Renderer.RenderSession(ctx.Runtime.Session);
                 return Task.FromResult(CommandOutcome.Continue);
             },
             word => runtime.Store.List().Select(s => s.Id)

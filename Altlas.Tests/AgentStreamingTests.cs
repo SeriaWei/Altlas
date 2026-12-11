@@ -33,6 +33,21 @@ public class AgentStreamingTests
     }
 
     [Fact]
+    public async Task RunTurnAsync_RecordsStreamedTextInTranscript()
+    {
+        var client = new StreamingChatClient(["Hello", " ", "world"]);
+        var session = new SessionManager();
+        var engine = new AgentEngine(client, session, ToolRegistry.CreateTools(Path.GetTempPath()));
+
+        await engine.RunTurnAsync("hi");
+
+        Assert.Contains(session.Transcript, e =>
+            e.Kind == TranscriptEventKind.User && e.Text == "hi");
+        Assert.Contains(session.Transcript, e =>
+            e.Kind == TranscriptEventKind.Assistant && e.Text == "Hello world");
+    }
+
+    [Fact]
     public async Task RunTurnAsync_RecordsToolCallsAndResultsInHistory()
     {
         var client = new ToolCallingChatClient();
