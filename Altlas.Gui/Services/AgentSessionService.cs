@@ -32,6 +32,8 @@ public sealed class AgentSessionService : IToolObserver, IDisposable
             onText: chunk => TextChunk?.Invoke(chunk),
             onCompression: report => Compressed?.Invoke(report));
         _runtime.Subagents.TaskCompleted += task => SubagentCompleted?.Invoke(task);
+        _runtime.Subagents.TaskStarted += task => SubagentStarted?.Invoke(task);
+        _runtime.Subagents.TaskNotified += (task, message) => SubagentNotified?.Invoke(task, message);
     }
 
     // --- events (may fire on worker threads) ---
@@ -41,6 +43,8 @@ public sealed class AgentSessionService : IToolObserver, IDisposable
     public event Action<ToolResultInfo>? ToolResult;
     public event Action<CompressionReport>? Compressed;
     public event Action<SubagentTask>? SubagentCompleted;
+    public event Action<SubagentTask>? SubagentStarted;
+    public event Action<SubagentTask, string>? SubagentNotified;
     public event Action? TurnStarted;
     public event Action<TurnResult>? TurnEnded;
 
@@ -145,8 +149,19 @@ public sealed class AgentSessionService : IToolObserver, IDisposable
         => await _runtime.Session.CompressAsync(_runtime.CompactionChatClient, focus, ct);
 
     public IReadOnlyList<SubagentTask> ListSubagents() => _runtime.Subagents.List();
+    public SubagentTask? GetSubagent(string id) => _runtime.Subagents.Get(id);
     public IReadOnlyList<BackgroundCommand> ListBackgroundCommands() => _runtime.Background.All;
     public bool CancelSubagent(string id) => _runtime.Subagents.Cancel(id);
+
+    /// <summary>
+    /// Sends a follow-up instruction to a running subagent; delivered at its next turn
+    /// boundary. Returns false when the task is finished or the inbox is full.
+    /// </summary>
+    public bool SendMessageToSubagent(string id, string message) => _runtime.Subagents.SendMessage(id, message);
+
+    /// <summary>Continues a finished subagent task with its history; returns the new id.</summary>
+    public string ResumeSubagent(string id, string instructions) => _runtime.Subagents.Resume(id, instructions);
+
     public bool KillBackgroundCommand(string id) => _runtime.Background.Kill(id);
 
     /// <summary>Live context/session snapshot for the status bar.</summary>

@@ -137,15 +137,67 @@
                 <ItemsControl.ItemTemplate>
                   <DataTemplate x:DataType="vm:SubagentRow">
                     <Border Classes="card" Padding="10,8" Margin="0,2">
-                      <Grid ColumnDefinitions="*,Auto">
-                        <StackPanel Grid.Column="0">
-                          <TextBlock Text="{Binding Agent}" FontSize="12" FontWeight="Medium" />
-                          <TextBlock Text="{Binding Task}" FontSize="11" Foreground="{DynamicResource Brush.TextMuted}"
-                                     MaxLines="1" TextTrimming="CharacterEllipsis" />
+                      <StackPanel Spacing="6">
+                        <!-- Header: click to expand the live transcript -->
+                        <Button Classes="ghost" Padding="0" HorizontalContentAlignment="Left"
+                                Command="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).ToggleSubagentCommand}"
+                                CommandParameter="{Binding}">
+                          <Grid ColumnDefinitions="*,Auto,Auto">
+                            <StackPanel Grid.Column="0" Spacing="2">
+                              <TextBlock Text="{Binding Agent}" FontSize="12" FontWeight="Medium" />
+                              <TextBlock Text="{Binding TaskDescription}" FontSize="11"
+                                         Foreground="{DynamicResource Brush.TextMuted}"
+                                         MaxLines="1" TextTrimming="CharacterEllipsis" />
+                              <TextBlock Text="{Binding ActivityText}" FontSize="11"
+                                         Foreground="{DynamicResource Brush.AccentCyan}"
+                                         IsVisible="{Binding ActivityText, Converter={StaticResource StrVis}}"
+                                         MaxLines="1" TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Top" Margin="8,0,0,0">
+                              <TextBlock Text="{Binding StateText}" FontSize="11"
+                                         Foreground="{DynamicResource Brush.AccentCyan}" HorizontalAlignment="Right" />
+                              <TextBlock FontSize="10" Foreground="{DynamicResource Brush.TextMuted}" HorizontalAlignment="Right">
+                                <Run Text="{Binding ElapsedText}" /><Run Text=" · " /><Run Text="{Binding TurnsText}" />
+                              </TextBlock>
+                            </StackPanel>
+                            <TextBlock Grid.Column="2" FontSize="11" VerticalAlignment="Top" Margin="6,0,0,0"
+                                       Foreground="{DynamicResource Brush.TextMuted}" Text="▸"
+                                       IsVisible="{Binding IsExpanded, Converter={StaticResource BoolVis}, ConverterParameter=invert}" />
+                            <TextBlock Grid.Column="2" FontSize="11" VerticalAlignment="Top" Margin="6,0,0,0"
+                                       Foreground="{DynamicResource Brush.TextMuted}" Text="▾"
+                                       IsVisible="{Binding IsExpanded, Converter={StaticResource BoolVis}}" />
+                          </Grid>
+                        </Button>
+
+                        <!-- Expanded: live transcript + steer / resume box -->
+                        <StackPanel Spacing="6" IsVisible="{Binding IsExpanded, Converter={StaticResource BoolVis}}">
+                          <Border Background="{DynamicResource Brush.SurfaceAlt}" CornerRadius="6" Padding="8">
+                            <ScrollViewer MaxHeight="240">
+                              <ItemsControl ItemsSource="{Binding Lines}">
+                                <ItemsControl.ItemTemplate>
+                                  <DataTemplate x:DataType="vm:SubagentLine">
+                                    <TextBlock FontSize="11" FontFamily="{DynamicResource Font.Mono}"
+                                               TextWrapping="Wrap" Margin="0,1" Text="{Binding Text}"
+                                               Foreground="{DynamicResource Brush.TextSecondary}" />
+                                  </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                              </ItemsControl>
+                            </ScrollViewer>
+                          </Border>
+
+                          <Grid ColumnDefinitions="*,Auto,Auto">
+                            <TextBox Grid.Column="0" Text="{Binding SendInput}" FontSize="12"
+                                     PlaceholderText="Send a follow-up instruction…" />
+                            <Button Grid.Column="1" Classes="ghost" Padding="8,5" Margin="6,0,0,0" Content="{Binding SubmitLabel}"
+                                    Command="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).SubmitSubagentCommand}"
+                                    CommandParameter="{Binding}" />
+                            <Button Grid.Column="2" Classes="ghost" Padding="8,5" Margin="6,0,0,0" Content="✕"
+                                    IsVisible="{Binding IsRunning, Converter={StaticResource BoolVis}}"
+                                    Command="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).CancelSubagentRowCommand}"
+                                    CommandParameter="{Binding}" />
+                          </Grid>
                         </StackPanel>
-                        <TextBlock Grid.Column="1" Text="{Binding State}" FontSize="11"
-                                   Foreground="{DynamicResource Brush.AccentCyan}" VerticalAlignment="Top" />
-                      </Grid>
+                      </StackPanel>
                     </Border>
                   </DataTemplate>
                 </ItemsControl.ItemTemplate>

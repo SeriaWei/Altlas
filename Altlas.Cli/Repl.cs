@@ -27,11 +27,15 @@ public sealed class Repl : IDisposable
     private string? _lastStatusKey;
     private bool _disposed;
 
-    // Background subagent notification plumbing. Completed tasks are queued by the
-    // manager's event (fired on a worker thread) and drained on the main loop thread,
-    // so nothing is printed from a non-main thread and the editor can be woken.
-    private readonly ConcurrentQueue<SubagentTask> _pendingNotifications = new();
+    // Background subagent notification plumbing. Completions and mid-run help requests
+    // are queued by the manager's events (fired on worker threads) and drained on the
+    // main loop thread, so nothing is printed from a non-main thread and the editor can
+    // be woken.
+    private readonly ConcurrentQueue<PendingSubagentEvent> _pendingNotifications = new();
     private volatile bool _wakeRequested;
+
+    /// <summary>A queued subagent notification: a finished task or a mid-run help request.</summary>
+    private readonly record struct PendingSubagentEvent(SubagentTask Task, bool IsHelp, string? HelpMessage);
 
     public Repl(IRenderer renderer, AgentRuntime runtime, LineEditor editor, HistoryStore history)
     {
@@ -47,6 +51,7 @@ public sealed class Repl : IDisposable
         // happens here - the worker thread must never touch the renderer; the drain loop
         // on the main thread does all rendering and session mutation.
         runtime.Subagents.TaskCompleted += OnSubagentCompleted;
+        runtime.Subagents.TaskNotified += OnSubagentNotified;
 
         runtime.SetCallbacks(
             onThinking: chunk => _renderer.ThinkingChunk(chunk),
@@ -492,7 +497,17 @@ public sealed class Repl : IDisposable
     /// </summary>
     private void OnSubagentCompleted(SubagentTask task)
     {
-        _pendingNotifications.Enqueue(task);
+        _pendingNotifications.Enqueue(new PendingSubagentEvent(task, IsHelp: false, null));
+        _wakeRequested = true;
+    }
+
+    /// <summary>
+    /// Called on a worker thread when a running subagent asks for help mid-run. Queued
+    /// and drained like completions; the main agent is notified so it can reply.
+    /// </summary>
+    private void OnSubagentNotified(SubagentTask task, string message)
+    {
+        _pendingNotifications.Enqueue(new PendingSubagentEvent(task, IsHelp: true, message));
         _wakeRequested = true;
     }
 
@@ -510,9 +525,9 @@ public sealed class Repl : IDisposable
         if (_pendingNotifications.IsEmpty)
             return;
 
-        var delivered = new List<SubagentTask>();
-        while (_pendingNotifications.TryDequeue(out var task))
-            delivered.Add(task);
+        var delivered = new List<PendingSubagentEvent>();
+        while (_pendingNotifications.TryDequeue(out var pending))
+            delivered.Add(pending);
 
         if (delivered.Count == 0)
             return;
@@ -521,11 +536,29 @@ public sealed class Repl : IDisposable
         // notification does not get glued onto it.
         _editor.ClearInputRow();
 
-        foreach (var task in delivered)
+        var completions = delivered.Where(d => !d.IsHelp).Select(d => d.Task).ToList();
+        var helps = delivered.Where(d => d.IsHelp).ToList();
+
+        foreach (var task in completions)
             _renderer.Info(SubagentNotifications.FormatCompletionLine(task));
 
-        var message = SubagentNotifications.BuildMessage(delivered);
-        await RunTurnAsync(message, isNotification: true);
+        foreach (var help in helps)
+            _renderer.Info(SubagentNotifications.FormatHelpLine(help.Task, help.HelpMessage!));
+
+        var sb = new StringBuilder();
+        if (completions.Count > 0)
+            sb.Append(SubagentNotifications.BuildMessage(completions));
+
+        if (helps.Count > 0)
+        {
+            if (sb.Length > 0)
+                sb.Append("\n\n");
+
+            sb.Append(string.Join("\n\n", helps.Select(h =>
+                SubagentNotifications.BuildHelpMessage(h.Task, h.HelpMessage!))));
+        }
+
+        await RunTurnAsync(sb.ToString(), isNotification: true);
     }
 
     public void Dispose()
@@ -535,6 +568,7 @@ public sealed class Repl : IDisposable
 
         _disposed = true;
         _runtime.Subagents.TaskCompleted -= OnSubagentCompleted;
+        _runtime.Subagents.TaskNotified -= OnSubagentNotified;
         _turnCts?.Dispose();
     }
 }

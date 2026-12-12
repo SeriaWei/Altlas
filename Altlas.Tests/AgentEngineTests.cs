@@ -66,7 +66,7 @@ public class ToolRegistryTests
         // must describe every argument exposed in every tool schema.
         using var background = new BackgroundCommandManager(Path.GetTempPath());
         using var subagents = new SubagentManager(new SubagentRunner(
-            (_, _, _) => Task.FromResult(new SubagentRunOutcome("ok", 0, 0, TimeSpan.Zero, false))));
+            (_, _) => Task.FromResult(new SubagentRunOutcome("ok", 0, 0, TimeSpan.Zero, false))));
         var tools = ToolRegistry.CreateTools("/tmp", background, subagents);
 
         Assert.NotEmpty(tools);

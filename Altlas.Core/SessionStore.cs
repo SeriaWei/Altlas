@@ -46,12 +46,23 @@ public sealed class SessionStore
     public string DirectoryPath => _directory;
 
     public static string DefaultDirectory(string? workspaceDirectory = null)
+        => BuildDirectory("sessions", workspaceDirectory);
+
+    /// <summary>
+    /// Directory that stores subagent run sessions, partitioned by workspace like
+    /// <see cref="DefaultDirectory"/> but kept separate so subagent transcripts never
+    /// mix with main conversations.
+    /// </summary>
+    public static string SubagentDirectory(string? workspaceDirectory = null)
+        => BuildDirectory("subagents", workspaceDirectory);
+
+    private static string BuildDirectory(string category, string? workspaceDirectory)
     {
         var home = Environment.GetEnvironmentVariable("ALTLAS_HOME");
         if (string.IsNullOrWhiteSpace(home))
             home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
-        var root = Path.Combine(home, ".altlas", "sessions");
+        var root = Path.Combine(home, ".altlas", category);
         return workspaceDirectory is null
             ? root
             : Path.Combine(root, EncodeWorkspace(workspaceDirectory));

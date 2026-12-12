@@ -157,13 +157,29 @@ public static class CommandLibrary
                         t.State.ToString(),
                         t.Definition.Name,
                         $"{t.Elapsed.TotalSeconds:0.#}s",
-                        Truncate(t.TaskDescription.Replace("\n", " "), 50),
+                        $"{t.TurnsUsed}",
+                        t.State is SubagentState.Queued or SubagentState.Running
+                            ? Truncate(t.Activity?.Replace("\n", " ") ?? "-", 30)
+                            : "-",
+                        Truncate(t.TaskDescription.Replace("\n", " "), 40),
                     })
                     .ToList<IReadOnlyList<string>>();
 
-                ctx.Renderer.Table("Background subagent tasks", ["ID", "State", "Agent", "Elapsed", "Task"], rows);
+                ctx.Renderer.Table(
+                    "Background subagent tasks (use /subagent <id> for detail, send, tail, resume)",
+                    ["ID", "State", "Agent", "Elapsed", "Turns", "Now", "Task"],
+                    rows);
                 return Task.FromResult(CommandOutcome.Continue);
             }));
+
+        registry.Register(new Command(
+            "subagent", [],
+            "Inspect, steer, follow, cancel, or resume one subagent task",
+            "<id> [status|send <msg>|tail|cancel|resume <instructions>]",
+            ctx => DispatchSubagentAsync(ctx),
+            word => runtime.Subagents.List()
+                .Select(t => t.Id)
+                .Where(id => id.StartsWith(word, StringComparison.OrdinalIgnoreCase))));
 
         registry.Register(new Command(
             "commands", ["cmds", "bg"],
@@ -473,4 +489,191 @@ public static class CommandLibrary
 
     private static string Truncate(string value, int max) =>
         value.Length <= max ? value : value[..max] + "...";
+
+    // ------------------------------------------------------------- subagent detail
+
+    /// <summary>
+    /// Handles /subagent: status (default), send a steering message, tail the live
+    /// transcript, cancel, or resume a finished task with its history.
+    /// </summary>
+    private static async Task<CommandOutcome> DispatchSubagentAsync(CommandContext ctx)
+    {
+        if (ctx.Arguments.Count == 0)
+        {
+            ctx.Renderer.Info("Usage: /subagent <id> [status|send <msg>|tail|cancel|resume <instructions>]");
+            return CommandOutcome.Continue;
+        }
+
+        var id = ctx.Arguments[0];
+        var task = ctx.Runtime.Subagents.Get(id);
+        if (task is null)
+        {
+            ctx.Renderer.Error($"Subagent task '{id}' not found. Use /subagents to list tasks.");
+            return CommandOutcome.Continue;
+        }
+
+        var action = ctx.Arguments.Count > 1 ? ctx.Arguments[1].ToLowerInvariant() : "status";
+        var payload = ctx.Arguments.Count > 2
+            ? string.Join(' ', ctx.Arguments.Skip(2))
+            : string.Empty;
+
+        switch (action)
+        {
+            case "status":
+                PrintTaskStatus(ctx, task);
+                return CommandOutcome.Continue;
+
+            case "send":
+                if (string.IsNullOrWhiteSpace(payload))
+                {
+                    ctx.Renderer.Error("Usage: /subagent <id> send <message>");
+                    return CommandOutcome.Continue;
+                }
+
+                if (task.IsTerminal)
+                {
+                    ctx.Renderer.Error($"Task '{id}' already {task.State}; use resume to continue it with history.");
+                    return CommandOutcome.Continue;
+                }
+
+                if (task.EnqueueSteering(payload))
+                    ctx.Renderer.Success($"Queued for {id}; delivered at its next turn boundary.");
+                else
+                    ctx.Renderer.Error($"Could not queue the message for '{id}' (inbox full).");
+                return CommandOutcome.Continue;
+
+            case "tail":
+                await TailTaskAsync(ctx, task);
+                return CommandOutcome.Continue;
+
+            case "cancel":
+                ctx.Renderer.Info(task.Cancel()
+                    ? $"Cancellation requested for {id}."
+                    : $"Task '{id}' not found or already finished.");
+                return CommandOutcome.Continue;
+
+            case "resume":
+                if (!task.IsTerminal)
+                {
+                    ctx.Renderer.Error($"Task '{id}' is still {task.State}; wait for it to finish before resuming.");
+                    return CommandOutcome.Continue;
+                }
+
+                if (string.IsNullOrWhiteSpace(payload))
+                {
+                    ctx.Renderer.Error("Usage: /subagent <id> resume <instructions>");
+                    return CommandOutcome.Continue;
+                }
+
+                try
+                {
+                    var newId = ctx.Runtime.Subagents.Resume(id, payload);
+                    ctx.Renderer.Success($"Resumed as {newId}; continuing from {id}'s history.");
+                }
+                catch (InvalidOperationException ex)
+                {
+                    ctx.Renderer.Error(ex.Message);
+                }
+
+                return CommandOutcome.Continue;
+
+            default:
+                ctx.Renderer.Error($"Unknown action '{action}'. Use status, send, tail, cancel, or resume.");
+                return CommandOutcome.Continue;
+        }
+    }
+
+    /// <summary>Prints a task's state, activity, and its most recent transcript entries.</summary>
+    private static void PrintTaskStatus(CommandContext ctx, SubagentTask task)
+    {
+        ctx.Renderer.Rule($"Subagent {task.Id}");
+        ctx.Renderer.WriteLine($"  agent    : {task.Definition.Name}");
+        ctx.Renderer.WriteLine($"  state    : {task.State}");
+        ctx.Renderer.WriteLine($"  elapsed  : {task.Elapsed.TotalSeconds:0.#}s");
+        ctx.Renderer.WriteLine($"  turns    : {task.TurnsUsed}/{(task.Definition.MaxTurns > 0 ? task.Definition.MaxTurns.ToString() : "\u221e")}");
+
+        if (task.Activity is { } activity)
+            ctx.Renderer.WriteLine($"  now      : {activity}");
+
+        if (task.QueuedSteeringCount > 0)
+            ctx.Renderer.WriteLine($"  queued   : {task.QueuedSteeringCount} follow-up message(s)");
+
+        if (task.State == SubagentState.Failed && task.Error is { } error)
+            ctx.Renderer.WriteLine($"  error    : {error}");
+
+        ctx.Renderer.WriteLine($"  task     : {Truncate(task.TaskDescription.Replace("\n", " "), 100)}");
+
+        if (task.State == SubagentState.Completed && task.Result is { } result)
+        {
+            ctx.Renderer.WriteLine();
+            ctx.Renderer.WriteLine($"  result ({result.Turns} turn(s), {result.ToolCalls} tool call(s)):");
+            foreach (var line in result.Result.Split('\n'))
+                ctx.Renderer.WriteLine("    " + line);
+        }
+
+        task.FlushTranscript();
+        var transcript = task.Transcript;
+        if (transcript.Count > 0)
+        {
+            ctx.Renderer.WriteLine();
+            ctx.Renderer.WriteLine($"  recent transcript (last {Math.Min(transcript.Count, 12)} of {transcript.Count}):");
+            foreach (var entry in transcript.Skip(Math.Max(0, transcript.Count - 12)))
+                ctx.Renderer.WriteLine("    " + FormatTranscriptEntry(entry));
+        }
+    }
+
+    /// <summary>
+    /// Follows a task's transcript live until it finishes, the user cancels (Ctrl+C),
+    /// or a safety deadline passes. Prints only new entries each poll so the output
+    /// reads like a stream.
+    /// </summary>
+    private static async Task TailTaskAsync(CommandContext ctx, SubagentTask task)
+    {
+        ctx.Renderer.Info($"Following {task.Id} (Ctrl+C to stop)...\n");
+
+        var printed = 0;
+        var deadline = DateTime.UtcNow.AddMinutes(10);
+
+        while (!task.IsTerminal && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(400);
+
+            if (ctx.Editor.CancelRequested?.Invoke() == true)
+            {
+                ctx.Renderer.Warn("Stopped following.");
+                return;
+            }
+
+            task.FlushTranscript();
+            var transcript = task.Transcript;
+            for (var i = printed; i < transcript.Count; i++)
+                ctx.Renderer.WriteLine(FormatTranscriptEntry(transcript[i]));
+            printed = transcript.Count;
+        }
+
+        task.FlushTranscript();
+        var remaining = task.Transcript;
+        for (var i = printed; i < remaining.Count; i++)
+            ctx.Renderer.WriteLine(FormatTranscriptEntry(remaining[i]));
+
+        ctx.Renderer.WriteLine();
+        ctx.Renderer.Info($"Task {task.Id} reached {task.State}." +
+            (task.IsTerminal ? "" : " (follow deadline reached)"));
+    }
+
+    /// <summary>Renders one transcript entry as a compact, prefixed console line.</summary>
+    private static string FormatTranscriptEntry(TranscriptEvent entry)
+    {
+        var text = Truncate(entry.Text.Replace("\n", " "), 160);
+        return entry.Kind switch
+        {
+            TranscriptEventKind.User => $"[user] {text}",
+            TranscriptEventKind.Assistant => $"[assistant] {text}",
+            TranscriptEventKind.Thinking => $"[thinking] {text}",
+            TranscriptEventKind.System => $"[system] {text}",
+            TranscriptEventKind.ToolCall => $"[tool\u2192 {entry.ToolName}] {text}",
+            TranscriptEventKind.ToolResult => $"[tool\u2190 {entry.ToolName}] {text}",
+            _ => text,
+        };
+    }
 }

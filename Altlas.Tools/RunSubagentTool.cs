@@ -9,8 +9,7 @@ namespace Altlas.Tools;
 /// Exposes background subagent delegation to the agent: the main agent calls
 /// StartSubagent to launch a task in the background. Completion is push-based:
 /// the manager's TaskCompleted event delivers the result to the main agent as a
-/// system notification, so the main agent never polls. GetSubagentResult exists
-/// only to recover a result that was somehow missed.
+/// system notification, so the main agent never polls.
 /// </summary>
 public sealed class RunSubagentTool : IToolFormatter
 {
@@ -58,21 +57,7 @@ public sealed class RunSubagentTool : IToolFormatter
         }
     }
 
-    [Description("Get a subagent task's state/result by id. Rarely needed; results arrive automatically.")]
-    public string GetResult(
-        [Description("Task id from StartSubagent.")] string id)
-    {
-        if (string.IsNullOrWhiteSpace(id))
-            return "[ERROR] Task id cannot be empty.";
-
-        var task = _manager.Get(id);
-        if (task is null)
-            return $"[ERROR] Task '{id}' not found.";
-
-        return FormatTaskState(task);
-    }
-
-    [Description("List background subagent tasks, newest first.")]
+    [Description("List background subagent tasks, newest first. Includes live activity for running tasks.")]
     public string List()
     {
         var tasks = _manager.List();
@@ -85,9 +70,18 @@ public sealed class RunSubagentTool : IToolFormatter
 
         foreach (var task in tasks)
         {
-            sb.AppendLine($"  [{task.Id}] {task.State} | agent: {task.Definition.Name} | elapsed: {task.Elapsed.TotalSeconds:0.#}s");
+            sb.AppendLine($"  [{task.Id}] {task.State} | agent: {task.Definition.Name} | elapsed: {task.Elapsed.TotalSeconds:0.#}s | turns: {task.TurnsUsed}");
             sb.AppendLine($"      Task: {Summarize(task.TaskDescription, 80)}");
-            
+
+            if (task.State is SubagentState.Queued or SubagentState.Running)
+            {
+                if (task.Activity is { } activity)
+                    sb.AppendLine($"      Now: {Summarize(activity, 80)}");
+
+                if (task.QueuedSteeringCount > 0)
+                    sb.AppendLine($"      Queued follow-ups: {task.QueuedSteeringCount}");
+            }
+
             if (task.State == SubagentState.Completed && task.Result is { } result)
             {
                 sb.AppendLine($"      Result: {Summarize(result.Result, 100)}");
@@ -113,6 +107,59 @@ public sealed class RunSubagentTool : IToolFormatter
             return $"[Cancelled: {id}] Cancellation requested.";
 
         return $"[ERROR] Task '{id}' not found or already completed.";
+    }
+
+    [Description(
+        "Send a follow-up instruction to a RUNNING subagent. The message is delivered at the " +
+        "subagent's next turn boundary, so it can steer, correct, or extend the task in flight. " +
+        "Use this instead of cancelling and restarting when the subagent only needs adjustment.")]
+    public string Message(
+        [Description("Task id from StartSubagent.")] string id,
+        [Description("The instruction, correction, or additional context to send.")] string message)
+    {
+        if (string.IsNullOrWhiteSpace(id))
+            return "[ERROR] Task id cannot be empty.";
+
+        if (string.IsNullOrWhiteSpace(message))
+            return "[ERROR] Message cannot be empty.";
+
+        var task = _manager.Get(id);
+        if (task is null)
+            return $"[ERROR] Task '{id}' not found.";
+
+        if (task.IsTerminal)
+            return $"[ERROR] Task '{id}' already {task.State.ToString().ToLowerInvariant()}; it can no longer be steered.";
+
+        if (!_manager.SendMessage(id, message))
+            return $"[ERROR] Could not queue the message for '{id}' (inbox full: {SubagentTask.MaxInboxMessages} pending messages).";
+
+        return $"[Queued: {id}] The message will be delivered to the subagent at its next turn boundary.";
+    }
+
+    [Description(
+        "Continue a FINISHED subagent task (completed, failed, or cancelled) with its full history " +
+        "plus new instructions. The continued run reuses the original subagent definition and its " +
+        "persisted session, so it remembers what it did. Returns the new task id.")]
+    public string Resume(
+        [Description("Task id of the finished subagent to continue.")] string id,
+        [Description("New instructions for the continued run.")] string instructions)
+    {
+        if (string.IsNullOrWhiteSpace(id))
+            return "[ERROR] Task id cannot be empty.";
+
+        if (string.IsNullOrWhiteSpace(instructions))
+            return "[ERROR] Instructions cannot be empty.";
+
+        try
+        {
+            var newId = _manager.Resume(id, instructions);
+            return $"[Resumed: {newId} | from {id}] The subagent continues with its previous history. " +
+                   "The result will be delivered automatically when it finishes.";
+        }
+        catch (InvalidOperationException ex)
+        {
+            return $"[ERROR] {ex.Message}";
+        }
     }
 
     /// <summary>
@@ -152,51 +199,6 @@ public sealed class RunSubagentTool : IToolFormatter
         MaxTurns = SubagentRunner.DefaultMaxTurns,
         MaxResultChars = SubagentRunner.DefaultMaxResultChars,
     };
-
-    private static string FormatTaskState(SubagentTask task)
-    {
-        var sb = new StringBuilder();
-        sb.AppendLine($"[Task: {task.Id} | State: {task.State} | Agent: {task.Definition.Name}]");
-        sb.AppendLine($"Elapsed: {task.Elapsed.TotalSeconds:0.#}s");
-        sb.AppendLine();
-
-        switch (task.State)
-        {
-            case SubagentState.Queued:
-                sb.AppendLine("Task is queued and waiting to start.");
-                break;
-
-            case SubagentState.Running:
-                sb.AppendLine("Task is currently running. Its result will be delivered automatically when it finishes - do not poll.");
-                break;
-
-            case SubagentState.Completed when task.Result is { } result:
-                sb.AppendLine($"Completed in {result.Turns} turn(s), {result.ToolCalls} tool call(s).");
-                if (result.LimitReached)
-                    sb.AppendLine("[Stopped at the configured turn limit]");
-                sb.AppendLine();
-                sb.Append(result.Result);
-                if (result.Truncated)
-                    sb.AppendLine().AppendLine("[Result was truncated]");
-                break;
-
-            case SubagentState.Failed:
-                sb.AppendLine($"Failed: {task.Error}");
-                break;
-
-            case SubagentState.Cancelled when task.Result is { } partial && !string.IsNullOrWhiteSpace(partial.Result):
-                sb.AppendLine("Task was cancelled before completion. Partial result:");
-                sb.AppendLine();
-                sb.Append(partial.Result);
-                break;
-
-            case SubagentState.Cancelled:
-                sb.AppendLine("Task was cancelled.");
-                break;
-        }
-
-        return sb.ToString();
-    }
 
     private static string Summarize(string text, int maxLength)
     {

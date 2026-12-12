@@ -21,7 +21,7 @@ public class SubagentManagerTests
     public async Task Start_TransitionsToRunning()
     {
         var tcs = new TaskCompletionSource<SubagentRunOutcome>();
-        var runner = new SubagentRunner((_, _, _) => tcs.Task);
+        var runner = new SubagentRunner((_, _) => tcs.Task);
         using var mgr = new SubagentManager(runner);
 
         var id = mgr.Start(Def(), "do the thing");
@@ -38,7 +38,7 @@ public class SubagentManagerTests
     public async Task TaskCompleted_FiresOnSuccess_WithResult()
     {
         var tcs = new TaskCompletionSource<SubagentRunOutcome>();
-        var runner = new SubagentRunner((_, _, _) => tcs.Task);
+        var runner = new SubagentRunner((_, _) => tcs.Task);
         using var mgr = new SubagentManager(runner);
 
         var seen = new TaskCompletionSource<SubagentTask>();
@@ -59,7 +59,7 @@ public class SubagentManagerTests
     [Fact]
     public async Task TaskCompleted_FiresOnFailure()
     {
-        var runner = new SubagentRunner(async (_, _, _) =>
+        var runner = new SubagentRunner(async (_, _) =>
         {
             await Task.Yield();
             throw new InvalidOperationException("boom");
@@ -80,7 +80,7 @@ public class SubagentManagerTests
     [Fact]
     public async Task Cancel_TransitionsToCancelled_AndFires()
     {
-        var runner = new SubagentRunner(async (_, _, ct) =>
+        var runner = new SubagentRunner(async (_, ct) =>
         {
             await Task.Delay(Timeout.Infinite, ct);
             return new SubagentRunOutcome("never", 0, 0, TimeSpan.Zero, false);
@@ -101,7 +101,7 @@ public class SubagentManagerTests
     public async Task Runner_TruncatesLongResult()
     {
         var longText = new string('x', 5_000);
-        var runner = new SubagentRunner((_, _, _) =>
+        var runner = new SubagentRunner((_, _) =>
             Task.FromResult(new SubagentRunOutcome(longText, 1, 0, TimeSpan.Zero, false)));
         using var mgr = new SubagentManager(runner);
 
@@ -122,9 +122,9 @@ public class SubagentManagerTests
     public async Task Runner_PassesTaskDescriptionToExecutor()
     {
         string? received = null;
-        var runner = new SubagentRunner((_, task, _) =>
+        var runner = new SubagentRunner((t, _) =>
         {
-            received = task;
+            received = t.TaskDescription;
             return Task.FromResult(new SubagentRunOutcome("done", 1, 0, TimeSpan.Zero, false));
         });
         using var mgr = new SubagentManager(runner);
@@ -143,9 +143,9 @@ public class SubagentManagerTests
     {
         // Single delivery path: the manager raises TaskCompleted once the task finishes and
         // the surfaced task already carries its result, so the REPL can inject it into the
-        // session without the main agent polling GetSubagentResult.
+        // session without the main agent polling for results.
         var tcs = new TaskCompletionSource<SubagentRunOutcome>();
-        var runner = new SubagentRunner((_, _, _) => tcs.Task);
+        var runner = new SubagentRunner((_, _) => tcs.Task);
         using var mgr = new SubagentManager(runner);
 
         var delivered = new TaskCompletionSource<SubagentTask>();
@@ -167,7 +167,7 @@ public class SubagentManagerTests
         // The completion event is the sole notification signal; it must fire once per task
         // regardless of outcome so downstream consumers can rely on it.
         var tcs = new TaskCompletionSource<SubagentRunOutcome>();
-        var runner = new SubagentRunner((_, _, _) => tcs.Task);
+        var runner = new SubagentRunner((_, _) => tcs.Task);
         using var mgr = new SubagentManager(runner);
 
         var count = 0;
@@ -193,7 +193,7 @@ public class SubagentManagerTests
         // A failing task still raises TaskCompleted with a Failed state so the REPL can
         // surface the failure; it must not throw out of the tracking path.
         var tcs = new TaskCompletionSource<SubagentRunOutcome>();
-        var runner = new SubagentRunner((_, _, _) => Task.FromException<SubagentRunOutcome>(
+        var runner = new SubagentRunner((_, _) => Task.FromException<SubagentRunOutcome>(
             new InvalidOperationException("boom")));
         using var mgr = new SubagentManager(runner);
 
@@ -211,7 +211,7 @@ public class SubagentManagerTests
     {
         // The agent engine reports cancellation through the outcome instead of throwing.
         // The manager must not treat that as success.
-        var runner = new SubagentRunner((_, _, _) =>
+        var runner = new SubagentRunner((_, _) =>
             Task.FromResult(new SubagentRunOutcome("partial answer", 1, 0, TimeSpan.Zero, true)));
         using var mgr = new SubagentManager(runner);
 
@@ -228,7 +228,7 @@ public class SubagentManagerTests
     [Fact]
     public async Task TaskCompleted_TimesOutLongRunningTask()
     {
-        var runner = new SubagentRunner(async (_, _, ct) =>
+        var runner = new SubagentRunner(async (_, ct) =>
         {
             await Task.Delay(Timeout.Infinite, ct);
             return new SubagentRunOutcome("never", 0, 0, TimeSpan.Zero, false);
@@ -254,7 +254,7 @@ public class SubagentManagerTests
         var secondStarted = new TaskCompletionSource();
         var calls = 0;
 
-        var runner = new SubagentRunner((_, _, _) =>
+        var runner = new SubagentRunner((_, _) =>
         {
             var call = Interlocked.Increment(ref calls);
             if (call == 1)
@@ -320,7 +320,7 @@ public class RunSubagentToolTests
     private static (RunSubagentTool Tool, SubagentManager Manager) Build(
         IReadOnlyDictionary<string, SubagentDefinition>? definitions = null)
     {
-        var runner = new SubagentRunner((_, _, _) =>
+        var runner = new SubagentRunner((_, _) =>
             Task.FromResult(new SubagentRunOutcome("ok", 1, 0, TimeSpan.Zero, false)));
         var manager = new SubagentManager(runner);
         var tool = new RunSubagentTool(definitions ?? new Dictionary<string, SubagentDefinition>(), manager);

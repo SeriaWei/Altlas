@@ -143,11 +143,6 @@ public static class ToolRegistry
                 subagentTool,
                 "StartSubagent");
 
-            var getSubagentResult = CreateFunction(
-                typeof(RunSubagentTool).GetMethod(nameof(RunSubagentTool.GetResult))!,
-                subagentTool,
-                "GetSubagentResult");
-
             var listSubagents = CreateFunction(
                 typeof(RunSubagentTool).GetMethod(nameof(RunSubagentTool.List))!,
                 subagentTool,
@@ -158,10 +153,21 @@ public static class ToolRegistry
                 subagentTool,
                 "CancelSubagent");
 
+            var messageSubagent = CreateFunction(
+                typeof(RunSubagentTool).GetMethod(nameof(RunSubagentTool.Message))!,
+                subagentTool,
+                "MessageSubagent");
+
+            var resumeSubagent = CreateFunction(
+                typeof(RunSubagentTool).GetMethod(nameof(RunSubagentTool.Resume))!,
+                subagentTool,
+                "ResumeSubagent");
+
             registrations.Add(new ToolRegistration(startSubagent, subagentTool));
-            registrations.Add(new ToolRegistration(getSubagentResult, subagentTool));
             registrations.Add(new ToolRegistration(listSubagents, subagentTool));
             registrations.Add(new ToolRegistration(cancelSubagent, subagentTool));
+            registrations.Add(new ToolRegistration(messageSubagent, subagentTool));
+            registrations.Add(new ToolRegistration(resumeSubagent, subagentTool));
         }
 
         return registrations;

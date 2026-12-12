@@ -1,187 +1,12 @@
 using System.Collections.Concurrent;
-using System.Diagnostics;
 
 namespace Altlas.Core.Subagents;
 
 /// <summary>
-/// State of a background subagent run.
-/// </summary>
-public enum SubagentState
-{
-    /// <summary>Queued but not yet started.</summary>
-    Queued,
-
-    /// <summary>Currently running.</summary>
-    Running,
-
-    /// <summary>Completed successfully.</summary>
-    Completed,
-
-    /// <summary>Failed with an error.</summary>
-    Failed,
-
-    /// <summary>Cancelled by user or system.</summary>
-    Cancelled,
-}
-
-/// <summary>
-/// A tracked background subagent run. Mutable state is guarded so the worker thread
-/// and readers (UI, tools) can access it safely.
-/// </summary>
-public sealed class SubagentTask
-{
-    private readonly CancellationTokenSource _cts = new();
-    private readonly Stopwatch _stopwatch = new();
-    private readonly TaskCompletionSource _completion =
-        new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly object _gate = new();
-
-    private SubagentState _state = SubagentState.Queued;
-    private SubagentResult? _result;
-    private string? _error;
-
-    internal SubagentTask(string id, SubagentDefinition definition, string taskDescription)
-    {
-        Id = id;
-        Definition = definition.Clone();
-        TaskDescription = taskDescription;
-        CreatedAt = DateTimeOffset.UtcNow;
-    }
-
-    /// <summary>Unique identifier for this task.</summary>
-    public string Id { get; }
-
-    /// <summary>The subagent definition snapshot used for this run.</summary>
-    public SubagentDefinition Definition { get; }
-
-    /// <summary>The task description.</summary>
-    public string TaskDescription { get; }
-
-    /// <summary>When the task was created (queued).</summary>
-    public DateTimeOffset CreatedAt { get; }
-
-    /// <summary>When the task actually started running, or null while queued.</summary>
-    public DateTimeOffset? StartedAt { get; private set; }
-
-    /// <summary>When the task reached a terminal state, or null while active.</summary>
-    public DateTimeOffset? CompletedAt { get; private set; }
-
-    /// <summary>Current state of the task.</summary>
-    public SubagentState State
-    {
-        get { lock (_gate) return _state; }
-    }
-
-    /// <summary>Result when completed, null otherwise.</summary>
-    public SubagentResult? Result
-    {
-        get { lock (_gate) return _result; }
-    }
-
-    /// <summary>Error message when failed, null otherwise.</summary>
-    public string? Error
-    {
-        get { lock (_gate) return _error; }
-    }
-
-    /// <summary>Elapsed running time; zero while still queued.</summary>
-    public TimeSpan Elapsed => _stopwatch.Elapsed;
-
-    /// <summary>Completes when the run, including cleanup, has fully finished.</summary>
-    internal Task Completion => _completion.Task;
-
-    /// <summary>True once the task can no longer change state.</summary>
-    public bool IsTerminal => State is SubagentState.Completed or SubagentState.Failed or SubagentState.Cancelled;
-
-    internal CancellationToken Token => _cts.Token;
-
-    internal void MarkRunning()
-    {
-        lock (_gate)
-        {
-            if (_state != SubagentState.Queued)
-                return;
-
-            _state = SubagentState.Running;
-            StartedAt = DateTimeOffset.UtcNow;
-        }
-
-        _stopwatch.Start();
-    }
-
-    internal void MarkCompleted(SubagentResult result)
-    {
-        lock (_gate)
-        {
-            if (IsTerminalState(_state)) return;
-            _state = SubagentState.Completed;
-            _result = result;
-            CompletedAt = DateTimeOffset.UtcNow;
-        }
-
-        _stopwatch.Stop();
-    }
-
-    internal void MarkCancelled(SubagentResult? partial = null)
-    {
-        lock (_gate)
-        {
-            if (IsTerminalState(_state)) return;
-            _state = SubagentState.Cancelled;
-            _result = partial;
-            CompletedAt = DateTimeOffset.UtcNow;
-        }
-
-        _stopwatch.Stop();
-    }
-
-    internal void MarkFailed(string error)
-    {
-        lock (_gate)
-        {
-            if (IsTerminalState(_state)) return;
-            _state = SubagentState.Failed;
-            _error = error;
-            CompletedAt = DateTimeOffset.UtcNow;
-        }
-
-        _stopwatch.Stop();
-    }
-
-    /// <summary>
-    /// Requests cancellation. Returns false when the task is already finished.
-    /// </summary>
-    public bool Cancel()
-    {
-        lock (_gate)
-        {
-            if (IsTerminalState(_state))
-                return false;
-        }
-
-        try
-        {
-            _cts.Cancel();
-            return true;
-        }
-        catch (ObjectDisposedException)
-        {
-            return false;
-        }
-    }
-
-    internal void SignalCompletion() => _completion.TrySetResult();
-
-    internal void DisposeCancellation() => _cts.Dispose();
-
-    private static bool IsTerminalState(SubagentState state) =>
-        state is SubagentState.Completed or SubagentState.Failed or SubagentState.Cancelled;
-}
-
-/// <summary>
 /// Manages background subagent tasks: queuing, concurrency limits, timeouts, cleanup,
-/// and push-based completion notifications. Subagents run asynchronously without
-/// blocking the main conversation.
+/// and push-based notifications. Subagents run asynchronously without blocking the main
+/// conversation. Completion, mid-run help requests, and live task creation are all
+/// raised as events so front ends never have to poll.
 /// </summary>
 public sealed class SubagentManager : IDisposable, IAsyncDisposable
 {
@@ -203,11 +28,24 @@ public sealed class SubagentManager : IDisposable, IAsyncDisposable
     private bool _disposed;
 
     /// <summary>
+    /// Raised synchronously when a task is created (before it starts running), so front
+    /// ends can subscribe to the task's live event stream in time to catch every event.
+    /// Handlers run on the caller's thread and must not block.
+    /// </summary>
+    public event Action<SubagentTask>? TaskStarted;
+
+    /// <summary>
     /// Raised when a subagent task completes (successfully, failed, or cancelled).
     /// Handlers run on a worker thread; each is isolated so one failure cannot
     /// prevent the others from receiving the notification.
     /// </summary>
     public event Action<SubagentTask>? TaskCompleted;
+
+    /// <summary>
+    /// Raised when a running subagent asks the parent or user for help mid-run
+    /// (its NotifyParent tool). Handlers run on a worker thread.
+    /// </summary>
+    public event Action<SubagentTask, string>? TaskNotified;
 
     /// <summary>
     /// Creates a manager with the given runner.
@@ -240,8 +78,15 @@ public sealed class SubagentManager : IDisposable, IAsyncDisposable
     /// </summary>
     /// <param name="definition">The subagent definition.</param>
     /// <param name="taskDescription">The task for the subagent to complete.</param>
+    /// <param name="resumeSourceId">
+    /// Id of a finished task whose persisted session seeds this run (resume), or null
+    /// for a fresh task.
+    /// </param>
     /// <returns>The unique task id.</returns>
-    public string Start(SubagentDefinition definition, string taskDescription)
+    public string Start(
+        SubagentDefinition definition,
+        string taskDescription,
+        string? resumeSourceId = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(definition);
@@ -250,8 +95,14 @@ public sealed class SubagentManager : IDisposable, IAsyncDisposable
         PruneCompleted();
 
         var id = NextId();
-        var task = new SubagentTask(id, definition, taskDescription);
+        var task = new SubagentTask(id, definition, taskDescription, resumeSourceId);
         _tasks[id] = task;
+
+        // Route the task's mid-run help requests through the manager so front ends
+        // have a single subscription point.
+        task.HelpRequested += message => NotifyTaskHelp(task, message);
+
+        RaiseTaskStarted(task);
 
         var acquired = _slots.Wait(0);
         if (acquired)
@@ -260,6 +111,33 @@ public sealed class SubagentManager : IDisposable, IAsyncDisposable
         _ = RunTaskWithTrackingAsync(id, task, acquired);
 
         return id;
+    }
+
+    /// <summary>
+    /// Continues a finished task with its full history plus new instructions. The new
+    /// run reuses the source task's definition and its persisted session.
+    /// </summary>
+    /// <param name="sourceId">Id of the finished task to continue.</param>
+    /// <param name="instructions">New instructions for the continued run.</param>
+    /// <returns>The id of the new task.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// The source task is unknown or has not finished yet.
+    /// </exception>
+    public string Resume(string sourceId, string instructions)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourceId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(instructions);
+
+        if (!_tasks.TryGetValue(sourceId, out var source))
+            throw new InvalidOperationException(
+                $"Task '{sourceId}' is no longer tracked (it may have been pruned or the process restarted).");
+
+        if (!source.IsTerminal)
+            throw new InvalidOperationException(
+                $"Task '{sourceId}' is still {source.State}; wait for it to finish before resuming.");
+
+        return Start(source.Definition, instructions, resumeSourceId: sourceId);
     }
 
     /// <summary>
@@ -290,6 +168,18 @@ public sealed class SubagentManager : IDisposable, IAsyncDisposable
     public bool Cancel(string id)
     {
         return _tasks.TryGetValue(id, out var task) && task.Cancel();
+    }
+
+    /// <summary>
+    /// Sends a follow-up instruction to a running task. The message is delivered at the
+    /// subagent's next turn boundary.
+    /// </summary>
+    /// <param name="id">The task id.</param>
+    /// <param name="message">The instruction to deliver.</param>
+    /// <returns>True when the message was queued.</returns>
+    public bool SendMessage(string id, string message)
+    {
+        return _tasks.TryGetValue(id, out var task) && task.EnqueueSteering(message);
     }
 
     /// <summary>
@@ -341,7 +231,7 @@ public sealed class SubagentManager : IDisposable, IAsyncDisposable
                 : CancellationTokenSource.CreateLinkedTokenSource(task.Token, timeoutCts.Token);
 
             var result = await _runner
-                .RunAsync(task.Definition, task.TaskDescription, linked.Token)
+                .RunAsync(task, linked.Token)
                 .ConfigureAwait(false);
 
             if (result.Cancelled || task.Token.IsCancellationRequested)
@@ -417,6 +307,38 @@ public sealed class SubagentManager : IDisposable, IAsyncDisposable
             {
                 // A broken subscriber must not suppress other notifications or fault
                 // the background tracking task.
+            }
+        }
+    }
+
+    private void RaiseTaskStarted(SubagentTask task)
+    {
+        var handlers = TaskStarted;
+        if (handlers is null)
+            return;
+
+        foreach (var handler in handlers.GetInvocationList().Cast<Action<SubagentTask>>())
+        {
+            try { handler(task); }
+            catch
+            {
+                // A broken subscriber must not prevent the task from starting.
+            }
+        }
+    }
+
+    private void NotifyTaskHelp(SubagentTask task, string message)
+    {
+        var handlers = TaskNotified;
+        if (handlers is null)
+            return;
+
+        foreach (var handler in handlers.GetInvocationList().Cast<Action<SubagentTask, string>>())
+        {
+            try { handler(task, message); }
+            catch
+            {
+                // A broken subscriber must not break the subagent's run.
             }
         }
     }

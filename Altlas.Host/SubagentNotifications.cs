@@ -24,6 +24,26 @@ public static class SubagentNotifications
             $"Subagent {task.Id} ({task.Definition.Name}) is {task.State}",
     };
 
+    /// <summary>One-line status shown to the user when a subagent asks for help.</summary>
+    public static string FormatHelpLine(SubagentTask task, string message) =>
+        $"Subagent {task.Id} ({task.Definition.Name}) needs input: {Summarize(message, 120)}";
+
+    /// <summary>
+    /// Builds the system message handed to the main agent's model when a subagent asks
+    /// for help mid-run. Tells the model it can reply with MessageSubagent.
+    /// </summary>
+    public static string BuildHelpMessage(SubagentTask task, string message)
+    {
+        var sb = new StringBuilder();
+        sb.Append("[System notification] Background subagent ").Append(task.Id)
+          .Append(" (").Append(task.Definition.Name).Append(") needs input before it can continue.\n\n");
+        sb.Append("Task: ").Append(Summarize(task.TaskDescription, 200)).Append('\n');
+        sb.Append("The subagent says:\n").Append(message.Trim()).Append('\n');
+        sb.Append("\nReply with MessageSubagent (delivered at its next turn boundary), ");
+        sb.Append("or CancelSubagent / ResumeSubagent as appropriate.");
+        return sb.ToString();
+    }
+
     /// <summary>
     /// Builds the system message handed to the main agent's model describing completed
     /// subagents. Results are the payload the agent needs; failures/cancellations are
@@ -33,7 +53,7 @@ public static class SubagentNotifications
     {
         var sb = new StringBuilder();
         sb.Append("[System notification] The following background subagent task(s) finished. ");
-        sb.Append("Use their results to continue; no need to call GetSubagentResult for these ids.\n\n");
+        sb.Append("Use their results to continue.\n\n");
 
         foreach (var task in tasks)
         {
