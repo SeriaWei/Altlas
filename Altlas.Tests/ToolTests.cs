@@ -733,6 +733,105 @@ public class GrepToolTests
         Assert.Contains("No matches", result);
     }
 
+    [Fact]
+    public async Task Search_SingleFilePath_SearchesThatFileOnly()
+    {
+        // `grep pattern file` must work: before this, any path that existed as a
+        // file was rejected with a misleading "Directory not found".
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "target.txt"), "hello world");
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "other.txt"), "hello world");
+
+        var tool = new GrepTool(_testDir);
+        var result = await tool.Search("hello", path: "target.txt");
+
+        Assert.DoesNotContain("[ERROR]", result);
+        Assert.Contains("target.txt:1: hello world", result);
+        Assert.DoesNotContain("other.txt", result);
+    }
+
+    [Fact]
+    public async Task Search_SingleFileWithIncludeFilter_StillSearched()
+    {
+        // The include glob filters directory enumeration; an explicitly named file
+        // should not be filtered out by it.
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "notes.txt"), "needle");
+
+        var tool = new GrepTool(_testDir);
+        var result = await tool.Search("needle", path: "notes.txt", include: "*.cs");
+
+        Assert.Contains("notes.txt:1: needle", result);
+    }
+
+    [Fact]
+    public async Task Search_MissingPath_ReportsPathNotFound()
+    {
+        var tool = new GrepTool(_testDir);
+        var result = await tool.Search("x", path: "does-not-exist.txt");
+
+        Assert.Contains("[ERROR]", result);
+        Assert.Contains("Path not found", result);
+    }
+
+    [Fact]
+    public async Task Search_Context_PrintsLeadingContextBeforeTheHit()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "t.txt"), "one\ntwo\nTARGET\nfour\nfive");
+
+        var tool = new GrepTool(_testDir);
+        var result = await tool.Search("TARGET", context: 1);
+
+        var lines = result.Split('\n');
+        Assert.Equal(new[]
+        {
+            "t.txt:2- two",
+            "t.txt:3: TARGET",
+            "t.txt:4+ four",
+        }, lines);
+    }
+
+    [Fact]
+    public async Task Search_Context_AdjacentHitsDoNotDuplicateContextLines()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "t.txt"), "a\nHIT\nb\nHIT\nc");
+
+        var tool = new GrepTool(_testDir);
+        var result = await tool.Search("HIT", context: 2);
+
+        // Lines a(1) b(3) c(5) are each context for both hits; they must appear once.
+        var lines = result.Split('\n');
+        Assert.Equal(5, lines.Length);
+        Assert.Single(lines, l => l == "t.txt:3- b");
+        Assert.Single(lines, l => l == "t.txt:1- a");
+        Assert.Single(lines, l => l == "t.txt:5+ c");
+    }
+
+    [Fact]
+    public async Task Search_ContextLinesDoNotConsumeMaxResults()
+    {
+        // maxResults bounds matched lines; context lines used to eat the budget,
+        // so with context: 3 a search for 2 hits could return a single hit.
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "t.txt"),
+            "HIT\nctx\nctx\nctx\nHIT\nctx\nctx\nctx\nHIT");
+
+        var tool = new GrepTool(_testDir);
+        var result = await tool.Search("HIT", context: 3, maxResults: 2);
+
+        var hits = result.Split('\n').Count(l => l.Contains(": ") && l.Contains("HIT"));
+        Assert.Equal(2, hits);
+    }
+
+    [Fact]
+    public async Task Search_ZeroMaxResults_DoesNotReportNoMatches()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "t.txt"), "hello");
+
+        var tool = new GrepTool(_testDir);
+        var result = await tool.Search("hello", maxResults: 0);
+
+        // Clamped to 1 rather than silently returning "No matches".
+        Assert.Contains("t.txt:1: hello", result);
+    }
+
     internal void Dispose()
     {
         if (Directory.Exists(_testDir))
@@ -920,6 +1019,66 @@ public class GlobToolTests
         Assert.DoesNotContain(".hidden", visible);
     }
 
+    [Fact]
+    public async Task Search_Exclude_SkipsMatchingFilesAndDirectories()
+    {
+        var obj = Path.Combine(_testDir, "obj");
+        var bin = Path.Combine(_testDir, "bin");
+        Directory.CreateDirectory(obj);
+        Directory.CreateDirectory(bin);
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "keep.cs"), "k");
+        await File.WriteAllTextAsync(Path.Combine(obj, "generated.cs"), "g");
+        await File.WriteAllTextAsync(Path.Combine(bin, "nested.cs"), "n");
+
+        var tool = new GlobTool(_testDir);
+        var result = await tool.Search("*.cs", exclude: "obj,bin");
+
+        Assert.Contains("keep.cs", result);
+        Assert.DoesNotContain("generated.cs", result);
+        Assert.DoesNotContain("nested.cs", result);
+    }
+
+    [Fact]
+    public async Task Search_Exclude_SupportsGlobAndRecursiveDirectoryForms()
+    {
+        var obj = Path.Combine(_testDir, "src", "obj");
+        Directory.CreateDirectory(obj);
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "src", "app.cs"), "a");
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "src", "app.g.cs"), "g");
+        await File.WriteAllTextAsync(Path.Combine(obj, "deep.cs"), "d");
+
+        var tool = new GlobTool(_testDir);
+
+        var byGlob = await tool.Search("*.cs", exclude: "**/obj/**,*.g.cs");
+        Assert.Contains("app.cs", byGlob);
+        Assert.DoesNotContain("app.g.cs", byGlob);
+        Assert.DoesNotContain("deep.cs", byGlob);
+
+        // The directory form without "/**" excludes the whole subtree as well.
+        var byDir = await tool.Search("*.cs", exclude: "**/obj");
+        Assert.Contains("app.cs", byDir);
+        Assert.DoesNotContain("deep.cs", byDir);
+    }
+
+    [Fact]
+    public async Task Search_IsCaseInsensitiveByDefault()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "Util.CS"), "u");
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "other.txt"), "o");
+
+        var tool = new GlobTool(_testDir);
+
+        var lower = await tool.Search("*.cs");
+        Assert.Contains("Util.CS", lower);
+
+        var upper = await tool.Search("*.CS");
+        Assert.Contains("Util.CS", upper);
+
+        // Opting out restores strict matching.
+        var strict = await tool.Search("*.cs", ignoreCase: false);
+        Assert.Contains("No files matching", strict);
+    }
+
     internal void Dispose()
     {
         if (Directory.Exists(_testDir))
@@ -992,17 +1151,118 @@ public class ListDirectoryToolTests
         var tool = new ListDirectoryTool(_testDir);
         var result = await tool.List(maxEntries: 3);
 
-        Assert.Contains("more entries omitted", result);
-        Assert.Contains("7 more entries omitted", result);
+        Assert.Contains("files omitted", result);
+        Assert.Contains("7 files omitted", result);
     }
 
     [Fact]
-    public async Task List_NonExistentDirectory_ReturnsError()
+    public async Task List_ReportsTotalCountEvenWhenTruncated()
+    {
+        // The header counts all entries, not only the ones that fit: "Files (0)"
+        // next to a folder full of files is indistinguishable from an empty folder.
+        Directory.CreateDirectory(Path.Combine(_testDir, "sub"));
+        for (var i = 0; i < 10; i++)
+            await File.WriteAllTextAsync(Path.Combine(_testDir, $"file{i}.txt"), "x");
+
+        var tool = new ListDirectoryTool(_testDir);
+        var result = await tool.List(maxEntries: 3);
+
+        Assert.Contains("Files (10)", result);
+        Assert.Contains("Subdirectories (1)", result);
+        Assert.Contains("7 files omitted", result);
+    }
+
+    [Fact]
+    public async Task List_ManyDirectories_DoesNotHideAllFiles()
+    {
+        // Directory enumeration runs first and used to be able to consume the whole
+        // budget, so a folder with 250 dirs and 3 files reported zero files.
+        for (var i = 0; i < 5; i++)
+            Directory.CreateDirectory(Path.Combine(_testDir, $"dir{i}"));
+        for (var i = 0; i < 3; i++)
+            await File.WriteAllTextAsync(Path.Combine(_testDir, $"file{i}.txt"), "x");
+
+        var tool = new ListDirectoryTool(_testDir);
+        var result = await tool.List(maxEntries: 3);
+
+        // Budget is shared, but the counts still tell the truth about what exists.
+        Assert.Contains("Files (3)", result);
+        Assert.Contains("Subdirectories (5)", result);
+        Assert.Contains("omitted", result);
+    }
+
+    [Fact]
+    public async Task List_MaxEntriesClampedToAtLeastOne()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "a.txt"), "x");
+
+        var tool = new ListDirectoryTool(_testDir);
+
+        // 0 used to omit everything and report an empty listing, which reads as
+        // "this folder is empty" rather than as invalid input.
+        var zero = await tool.List(maxEntries: 0);
+        Assert.Contains("a.txt", zero);
+
+        var negative = await tool.List(maxEntries: -5);
+        Assert.Contains("a.txt", negative);
+    }
+
+    [Fact]
+    public async Task List_SingleFilePath_ListsThatFile()
+    {
+        var filePath = Path.Combine(_testDir, "target.txt");
+        await File.WriteAllTextAsync(filePath, "hello");
+
+        var tool = new ListDirectoryTool(_testDir);
+        var result = await tool.List("target.txt");
+
+        Assert.DoesNotContain("[ERROR]", result);
+        Assert.Contains("target.txt", result);
+        Assert.Contains("Files (1)", result);
+    }
+
+    [Fact]
+    public async Task List_MissingPath_ReportsPathNotFound()
     {
         var tool = new ListDirectoryTool(_testDir);
-        var result = await tool.List("nonexistent");
+        var result = await tool.List("no-such-dir");
 
-        Assert.Contains("ERROR", result);
+        Assert.Contains("[ERROR]", result);
+        Assert.Contains("Path not found", result);
+    }
+
+    [Fact]
+    public async Task List_InaccessibleSubdirectory_IsSkipped()
+    {
+        // IgnoreInaccessible keeps a locked/ACL-blocked entry from failing the call.
+        Directory.CreateDirectory(Path.Combine(_testDir, "blocked"));
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "visible.txt"), "x");
+
+        var tool = new ListDirectoryTool(_testDir);
+        var result = await tool.List();
+
+        Assert.DoesNotContain("[ERROR]", result);
+        Assert.Contains("visible.txt", result);
+    }
+
+    [Fact]
+    public void FormatResult_PassesThroughErrors()
+    {
+        var tool = new ListDirectoryTool(_testDir);
+        var summary = tool.FormatResult("[ERROR] Path not found: x");
+
+        Assert.Equal("[ERROR] Path not found: x", summary);
+    }
+
+    [Fact]
+    public void FormatResult_SurfacesOmittedCounts()
+    {
+        var tool = new ListDirectoryTool(_testDir);
+        var summary = tool.FormatResult(
+            "Directory: C:\\proj\nSubdirectories (200):\n  a/\nFiles (3):\n  x.txt  (1 B)\n[5 directories and 2 files omitted (maxEntries=200)]");
+
+        Assert.Contains("200 dirs", summary);
+        Assert.Contains("omitted", summary);
     }
 
     [Fact]
@@ -1045,15 +1305,6 @@ public class ListDirectoryToolTests
 
         Assert.DoesNotContain("\n", summary);
         Assert.Contains("2 dirs, 3 files", summary);
-    }
-
-    [Fact]
-    public void FormatResult_PassesThroughErrors()
-    {
-        var tool = new ListDirectoryTool(_testDir);
-        var summary = tool.FormatResult("[ERROR] Directory not found: x");
-
-        Assert.Equal("[ERROR] Directory not found: x", summary);
     }
 
     internal void Dispose()

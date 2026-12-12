@@ -24,67 +24,72 @@ public sealed class ListDirectoryTool : IToolFormatter
     public Task<string> List(
         [Description("Directory to list. Default: '.'.")] string path = ".",
         [Description("Include hidden entries. Default: false.")] bool includeHidden = false,
-        [Description("Max entries to return. Default: 200.")] int maxEntries = 200)
+        [Description("Max entries to return across files and directories. Default: 200.")] int maxEntries = 200)
     {
         var searchPath = Path.IsPathRooted(path)
             ? path
             : Path.Combine(_workingDirectory, path);
 
-        if (!Directory.Exists(searchPath))
-            return Task.FromResult($"[ERROR] Directory not found: {searchPath}");
+        // Accept a file as well: the parameter is described as a directory, but
+        // pointing it at a file is a natural way to inspect one file, and the old
+        // "Directory not found" error was misleading for a path that exists.
+        var isSingleFile = File.Exists(searchPath);
+        if (!isSingleFile && !Directory.Exists(searchPath))
+            return Task.FromResult($"[ERROR] Path not found: {searchPath}");
+
+        // maxEntries <= 0 would otherwise omit every entry and report an empty
+        // listing, which reads as "this folder is empty" rather than as bad input.
+        maxEntries = Math.Max(1, maxEntries);
 
         try
         {
-            var options = new EnumerationOptions
-            {
-                RecurseSubdirectories = false,
-                IgnoreInaccessible = true,
-                AttributesToSkip = includeHidden ? 0 : FileAttributes.Hidden,
-            };
-
             var directories = new List<string>();
             var files = new List<(string Name, long Size)>();
-            var omitted = 0;
+            var omittedDirs = 0;
+            var omittedFiles = 0;
 
-            foreach (var dir in Directory.EnumerateDirectories(searchPath, "*", options))
+            if (isSingleFile)
             {
-                var name = Path.GetFileName(dir);
-                if (!includeHidden && name.StartsWith('.'))
-                    continue;
-
-                if (directories.Count + files.Count >= maxEntries)
-                {
-                    omitted++;
-                    continue;
-                }
-
-                directories.Add(name + "/");
+                var info = new FileInfo(searchPath);
+                files.Add((info.Name, LengthOrZero(info)));
             }
-
-            foreach (var file in Directory.EnumerateFiles(searchPath, "*", options))
+            else
             {
-                var name = Path.GetFileName(file);
-                if (!includeHidden && name.StartsWith('.'))
-                    continue;
+                // Enumerate entries in one pass rather than via EnumerateDirectories +
+                // EnumerateFiles: a single snapshot avoids the race between the two
+                // calls, and filtering by name here keeps hidden-entry counting
+                // correct (Windows does not set the Hidden attribute on ".git", so
+                // relying on AttributesToSkip alone silently drops entries before they
+                // are counted).
+                var entries = Directory.GetFileSystemEntries(searchPath);
+                Array.Sort(entries, StringComparer.OrdinalIgnoreCase);
 
-                if (directories.Count + files.Count >= maxEntries)
+                foreach (var entry in entries)
                 {
-                    omitted++;
-                    continue;
-                }
+                    var name = Path.GetFileName(entry);
+                    if (!includeHidden && name.StartsWith('.'))
+                        continue;
 
-                long size;
-                try
-                {
-                    size = new FileInfo(file).Length;
-                }
-                catch (IOException)
-                {
-                    // File vanished or is locked; listing the name still carries value.
-                    size = 0;
-                }
+                    var isDir = IsDirectory(entry);
+                    if (isDir)
+                    {
+                        if (directories.Count >= maxEntries)
+                        {
+                            omittedDirs++;
+                            continue;
+                        }
+                        directories.Add(name + "/");
+                        continue;
+                    }
 
-                files.Add((name, size));
+                    if (directories.Count + files.Count >= maxEntries)
+                    {
+                        omittedFiles++;
+                        continue;
+                    }
+
+                    files.Add((name, LengthOrZero(new FileInfo(entry))));
+                }
             }
 
             directories.Sort(StringComparer.OrdinalIgnoreCase);
@@ -92,28 +97,67 @@ public sealed class ListDirectoryTool : IToolFormatter
 
             var sb = new StringBuilder();
             sb.AppendLine($"Directory: {searchPath}");
-            sb.AppendLine($"Subdirectories ({directories.Count}):");
+
+            // Report the total, not just what fit: "Files (0)" next to a directory
+            // full of files is indistinguishable from a genuinely empty folder.
+            sb.AppendLine($"Subdirectories ({directories.Count + omittedDirs}):");
             if (directories.Count == 0)
                 sb.AppendLine("  (none)");
             else
                 foreach (var dir in directories)
                     sb.AppendLine($"  {dir}");
 
-            sb.AppendLine($"Files ({files.Count}):");
+            sb.AppendLine($"Files ({files.Count + omittedFiles}):");
             if (files.Count == 0)
                 sb.AppendLine("  (none)");
             else
                 foreach (var (name, size) in files)
                     sb.AppendLine($"  {name}  ({FormatSize(size)})");
 
-            if (omitted > 0)
-                sb.AppendLine($"[{omitted} more entries omitted (maxEntries={maxEntries})]");
+            if (omittedDirs > 0 || omittedFiles > 0)
+            {
+                var parts = new List<string>();
+                if (omittedDirs > 0) parts.Add($"{omittedDirs} directories");
+                if (omittedFiles > 0) parts.Add($"{omittedFiles} files");
+                sb.AppendLine($"[{string.Join(" and ", parts)} omitted (maxEntries={maxEntries})]");
+            }
 
             return Task.FromResult(sb.ToString().TrimEnd());
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
             return Task.FromResult($"[ERROR] List directory failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Directory check that tolerates an entry whose ACL blocks stat: such an entry is
+    /// treated as a file rather than failing the whole listing. <c>GetFileSystemEntries</c>
+    /// has no IgnoreInaccessible equivalent, so this stands in for it.
+    /// </summary>
+    private static bool IsDirectory(string path)
+    {
+        try
+        {
+            return Directory.Exists(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>File size, or 0 when the file vanished or is locked mid-enumeration.</summary>
+    private static long LengthOrZero(FileInfo info)
+    {
+        try
+        {
+            return info.Length;
+        }
+        catch (IOException)
+        {
+            // Listing the name still carries value.
+            return 0;
         }
     }
 
@@ -142,7 +186,7 @@ public sealed class ListDirectoryTool : IToolFormatter
             .Replace("Subdirectories (", "").Replace("):", "") ?? "0";
         var fileCount = lines.FirstOrDefault(l => l.StartsWith("Files ("))?
             .Replace("Files (", "").Replace("):", "") ?? "0";
-        var omitted = lines.FirstOrDefault(l => l.Contains("more entries omitted")) ?? "";
+        var omitted = lines.FirstOrDefault(l => l.Contains("omitted")) ?? "";
 
         var text = $"{directory} — {dirCount} dirs, {fileCount} files";
         if (omitted.Length > 0)

@@ -20,7 +20,9 @@ public sealed class GlobTool : IToolFormatter
     public Task<string> Search(
         [Description("Glob pattern. A bare pattern like '*.cs' matches at any depth; include a directory like 'src/*.cs' to narrow it.")] string pattern,
         [Description("Directory to search. Default: '.'.")] string path = ".",
-        [Description("Max paths to return. Default: 50.")] int maxResults = 50)
+        [Description("Max paths to return. Default: 50.")] int maxResults = 50,
+        [Description("Optional comma-separated glob patterns to exclude, e.g. '**/obj/**,**/bin/**,*.g.cs'. A bare pattern such as 'bin' excludes that name at any depth, and a directory pattern excludes everything beneath it.")] string? exclude = null,
+        [Description("Match case-insensitively. Default: true.")] bool ignoreCase = true)
     {
         var searchPath = Path.IsPathRooted(path)
             ? path
@@ -36,7 +38,10 @@ public sealed class GlobTool : IToolFormatter
             // contain characters that are invalid in Windows search paths
             // ("**" is parsed as a subdirectory name, "{" is literal), which
             // throws IOException before any file is ever looked at.
-            var isMatch = CreatePathMatcher(pattern);
+            var isMatch = CreatePathMatcher(pattern, ignoreCase);
+            var isExcluded = string.IsNullOrWhiteSpace(exclude)
+                ? null
+                : CreateExcludeMatcher(exclude, ignoreCase);
 
             var results = new List<string>();
             var options = new EnumerationOptions
@@ -52,8 +57,10 @@ public sealed class GlobTool : IToolFormatter
 
                 var relativePath = Path.GetRelativePath(_workingDirectory, file)
                     .Replace('\\', '/');
-                if (isMatch(relativePath))
-                    results.Add(relativePath);
+                if (!isMatch(relativePath)) continue;
+                if (isExcluded is not null && isExcluded(relativePath)) continue;
+
+                results.Add(relativePath);
             }
 
             if (results.Count == 0)
@@ -74,7 +81,7 @@ public sealed class GlobTool : IToolFormatter
     /// A pattern containing a separator matches the full relative path, so
     /// <c>src/*.cs</c> can narrow the search to one directory.
     /// </summary>
-    internal static Func<string, bool> CreatePathMatcher(string pattern)
+    internal static Func<string, bool> CreatePathMatcher(string pattern, bool ignoreCase = true)
     {
         var normalized = pattern.Replace('\\', '/');
         if (normalized.StartsWith("./", StringComparison.Ordinal))
@@ -83,7 +90,7 @@ public sealed class GlobTool : IToolFormatter
         var fileNameOnly = !normalized.Contains('/');
         var regex = new System.Text.RegularExpressions.Regex(
             GlobToRegex(normalized),
-            System.Text.RegularExpressions.RegexOptions.Compiled);
+            System.Text.RegularExpressions.RegexOptions.Compiled | Options(ignoreCase));
 
         return relativePath =>
         {
@@ -97,6 +104,72 @@ public sealed class GlobTool : IToolFormatter
             return regex.IsMatch(path);
         };
     }
+
+    /// <summary>
+    /// Builds a matcher for the comma-separated exclude list. Each entry is matched as a
+    /// glob; on top of that, an entry also excludes everything beneath a matching directory,
+    /// so <c>**/obj</c> and <c>**/obj/**</c> behave the same. A bare entry such as
+    /// <c>bin</c> excludes that name at any depth, matching the bare-pattern rule of the
+    /// include pattern.
+    /// </summary>
+    internal static Func<string, bool> CreateExcludeMatcher(string exclude, bool ignoreCase = true)
+    {
+        var entries = exclude
+            .Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(e => e.StartsWith("./", StringComparison.Ordinal) ? e[2..] : e)
+            .ToList();
+
+        var regexes = entries
+            .Select(e => new System.Text.RegularExpressions.Regex(
+                GlobToRegex(e),
+                System.Text.RegularExpressions.RegexOptions.Compiled | Options(ignoreCase)))
+            .ToList();
+
+        var bareRegexes = entries
+            .Where(e => !e.Contains('/') && !e.Contains('\\'))
+            .Select(e => new System.Text.RegularExpressions.Regex(
+                GlobToRegex(e),
+                System.Text.RegularExpressions.RegexOptions.Compiled | Options(ignoreCase)))
+            .ToList();
+
+        return relativePath =>
+        {
+            var path = relativePath.Replace('\\', '/');
+
+            // A match against the full path, or against any parent directory of it,
+            // means the entry excludes this file.
+            for (var i = 0; i < regexes.Count; i++)
+            {
+                var candidate = path;
+                while (true)
+                {
+                    if (regexes[i].IsMatch(candidate)) return true;
+                    var slash = candidate.LastIndexOf('/');
+                    if (slash < 0) break;
+                    candidate = candidate[..slash];
+                }
+            }
+
+            // Bare entries (e.g. "obj", "*.g.cs") match a single path segment at any depth.
+            if (bareRegexes.Count > 0)
+            {
+                var segments = path.Split('/');
+                foreach (var regex in bareRegexes)
+                {
+                    foreach (var segment in segments)
+                    {
+                        if (regex.IsMatch(segment)) return true;
+                    }
+                }
+            }
+
+            return false;
+        };
+    }
+
+    private static System.Text.RegularExpressions.RegexOptions Options(bool ignoreCase) =>
+        ignoreCase ? System.Text.RegularExpressions.RegexOptions.IgnoreCase
+                   : System.Text.RegularExpressions.RegexOptions.None;
 
     /// <summary>
     /// Converts a glob pattern to an anchored regex.

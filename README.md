@@ -249,7 +249,7 @@ Resume with `/resume <id>` inside Altlas, `--resume <id>`, or `--continue` for t
 | `KillBackgroundCommand` | Terminate a running task's whole process tree |
 | `CleanupBackgroundCommands` | Forget finished tasks; running ones are untouched |
 | `Grep` | Search file contents by regex; supports `include` glob, `-i`, `-C`, `-l` |
-| `Glob` | Find files by glob pattern (`**`, `*`, `?`, `{a,b}`) |
+| `Glob` | Find files by glob pattern (`**`, `*`, `?`, `{a,b}`); `exclude` list, case-insensitive by default |
 
 ## Running Tests
 
