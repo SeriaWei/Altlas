@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Text;
 using Altlas.Core;
+using Altlas.Core.Configuration;
 using Altlas.Core.Subagents;
 
 namespace Altlas.Tools;
@@ -15,36 +16,49 @@ public sealed class RunSubagentTool : IToolFormatter
 {
     private readonly IReadOnlyDictionary<string, SubagentDefinition> _definitions;
     private readonly SubagentManager _manager;
+    private readonly AppConfig? _config;
 
     /// <summary>
     /// Creates the tool with a set of named subagent definitions and a manager.
     /// </summary>
     /// <param name="definitions">Named subagent definitions available for delegation.</param>
     /// <param name="manager">The manager that tracks background subagent tasks.</param>
+    /// <param name="config">Optional configuration used to validate per-run model overrides.</param>
     public RunSubagentTool(
         IReadOnlyDictionary<string, SubagentDefinition> definitions,
-        SubagentManager manager)
+        SubagentManager manager,
+        AppConfig? config = null)
     {
         _definitions = definitions ?? throw new ArgumentNullException(nameof(definitions));
         _manager = manager ?? throw new ArgumentNullException(nameof(manager));
+        _config = config;
     }
 
     [Description("Start a subagent in the background. Do not poll; the result arrives automatically.")]
     public string Start(
         [Description("Self-contained task, including goal and relevant files.")] string task,
-        [Description("Subagent name. Omit for the default.")] string? agent = null)
+        [Description("Subagent name. Omit for the default.")] string? agent = null,
+        [Description(
+            "Explicit model for THIS run, format \"provider:model\" (e.g. \"openai:gpt-4o\"). " +
+            "Highest priority: overrides the subagent definition's model and the main model. " +
+            "Omit to inherit the definition's model, or the main model if the definition has none.")] string? model = null)
     {
         if (string.IsNullOrWhiteSpace(task))
             return "[ERROR] Task cannot be empty.";
+
+        if (!string.IsNullOrWhiteSpace(model) && !ModelIsConfigured(model))
+            return $"[ERROR] Model '{model}' is not configured in any provider. Available: {AvailableModels()}";
 
         var (definition, warning) = ResolveDefinition(agent);
 
         try
         {
-            var taskId = _manager.Start(definition, task);
+            var taskId = _manager.Start(definition, task, modelOverride: model);
 
             var sb = new StringBuilder();
-            sb.AppendLine($"[Started: {taskId} | agent: {definition.Name}]");
+            sb.AppendLine($"[Started: {taskId} | agent: {definition.Name}"
+                         + (string.IsNullOrWhiteSpace(model) ? string.Empty : $" | model: {model}")
+                         + "]");
             sb.AppendLine($"Task: {Summarize(task, 120)}");
             if (warning is not null)
                 sb.AppendLine($"[Warning] {warning}");
@@ -56,6 +70,20 @@ public sealed class RunSubagentTool : IToolFormatter
             return $"[ERROR] Failed to start subagent: {ex.Message}";
         }
     }
+
+    /// <summary>
+    /// Checks that a per-run model override exists in the configuration. Without config
+    /// (tests) the check is skipped and the factory reports the error at run time.
+    /// </summary>
+    private bool ModelIsConfigured(string model)
+        => _config is null || _config.ResolveModel(model) is not null;
+
+    private string AvailableModels()
+        => _config is null
+            ? "(configuration unavailable)"
+            : _config.GetAllModelRefs().Any()
+                ? string.Join(", ", _config.GetAllModelRefs())
+                : "(none configured)";
 
     [Description("List background subagent tasks, newest first. Includes live activity for running tasks.")]
     public string List()

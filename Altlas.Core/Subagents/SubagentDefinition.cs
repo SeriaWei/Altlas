@@ -37,7 +37,7 @@ public sealed class SubagentDefinition
 
     /// <summary>
     /// Maximum number of agent turns (LLM round trips) the subagent may run before
-    /// being stopped. Default 25. Prevents runaway delegation loops.
+    /// being stopped. Default 100. Prevents runaway delegation loops.
     /// </summary>
     public int MaxTurns { get; set; } = SubagentRunner.DefaultMaxTurns;
 

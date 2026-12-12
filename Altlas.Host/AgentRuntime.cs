@@ -43,7 +43,7 @@ public sealed class AgentRuntime : IDisposable
         var subagentRunner = _subagentFactory.BuildRunner();
         Subagents = new SubagentManager(subagentRunner);
 
-        Tools = ToolRegistry.CreateTools(workingDirectory, Background, Subagents, subagentDefinitions);
+        Tools = ToolRegistry.CreateTools(workingDirectory, Background, Subagents, subagentDefinitions, config);
         _snapshots = new FileSnapshotStore();
         _store = new SessionStore(workspaceDirectory: workingDirectory);
 

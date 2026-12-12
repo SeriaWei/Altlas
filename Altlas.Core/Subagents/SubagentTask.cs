@@ -68,12 +68,14 @@ public sealed class SubagentTask
         string id,
         SubagentDefinition definition,
         string taskDescription,
-        string? resumeSourceId = null)
+        string? resumeSourceId = null,
+        string? modelOverride = null)
     {
         Id = id;
         Definition = definition.Clone();
         TaskDescription = taskDescription;
         ResumeSourceId = resumeSourceId;
+        ModelOverride = modelOverride;
         CreatedAt = DateTimeOffset.UtcNow;
 
         // Fresh tasks seed their transcript with the prompt. A resumed task is seeded by
@@ -97,6 +99,13 @@ public sealed class SubagentTask
     /// or null for a fresh task.
     /// </summary>
     public string? ResumeSourceId { get; }
+
+    /// <summary>
+    /// Model reference explicitly requested when this task was started
+    /// (e.g. "openai:gpt-4o"). Takes priority over the definition's model and the
+    /// main session's model; null or empty = inherit.
+    /// </summary>
+    public string? ModelOverride { get; }
 
     /// <summary>When the task was created (queued).</summary>
     public DateTimeOffset CreatedAt { get; }

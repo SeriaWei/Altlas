@@ -1,0 +1,285 @@
+# Configuration reference
+
+Altlas is configured by a single JSON file. This document is the complete reference;
+everything below maps 1:1 to `AppConfig` in
+`Altlas.Core/Configuration/ModelConfig.cs`.
+
+## Locating the file
+
+First match wins:
+
+1. `--config <path>` (CLI flag)
+2. `./appsettings.json` or `./altlas.json` in the current directory (`-c` changes it)
+3. `~/.altlas/config.json` (user level, written by `altlas init`)
+4. the `appsettings.json` shipped next to the executable
+
+Edit the file that is actually loaded — `/config` inside Altlas prints its path.
+`altlas init [--force]` writes a starter template (including a `Subagents` section).
+
+## Top-level keys
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `Providers` | object | `{}` | Named providers, each with connection settings and a `Models` list |
+| `DefaultModel` | string | `""` | Model reference for the main session, `"provider:model"` or bare `"model"` |
+| `CompressionThreshold` | number | `0.7` | Context usage ratio (0–1) that triggers compaction |
+| `CompactionModel` | string? | null | Cheaper model used for compaction summaries; null = active model |
+| `WorkingDirectory` | string | `.` | Base directory for file/shell tools and AGENTS.md discovery |
+| `Subagents` | array | `[]` | Named subagent definitions (see below) |
+
+Complete example:
+
+```json
+{
+  "Providers": {
+    "foundry": {
+      "BaseUrl": "https://superpower-agents.openai.azure.com/openai/v1",
+      "ApiKey": "${FOUNDRY_API_KEY}",
+      "Api": "openai-responses",
+      "Models": [
+        { "Id": "gpt-6-luna", "MaxContextTokens": 256000 }
+      ]
+    },
+    "openai": {
+      "BaseUrl": "https://api.openai.com/v1",
+      "ApiKey": "${OPENAI_API_KEY}",
+      "Models": [
+        { "Id": "gpt-4o", "MaxContextTokens": 128000 }
+      ]
+    }
+  },
+  "DefaultModel": "openai:gpt-4o",
+  "CompressionThreshold": 0.7,
+  "CompactionModel": "deepseek:deepseek-chat",
+  "WorkingDirectory": ".",
+  "Subagents": [
+    {
+      "Name": "general-purpose",
+      "Description": "A general-purpose subagent for self-contained tasks.",
+      "MaxTurns": 100,
+      "TimeoutSeconds": 600,
+      "MaxResultChars": 16000
+    }
+  ]
+}
+```
+
+## Provider / model fields
+
+Connection settings (`BaseUrl`, `ApiKey`, `Headers`) are declared **once per provider**;
+models under the same provider only need their `Id`.
+
+| Field | Level | Required | Description |
+|---|---|---|---|
+| `BaseUrl` | Provider | ✅ | OpenAI-compatible endpoint (ends with `/v1`) |
+| `ApiKey` | Provider | ✅ | API key. Supports `"${ENV_VAR}"` expansion and placeholders (see Secrets) |
+| `Api` | Provider | ❌ | `"openai-responses"` (Responses API) or `"openai-completions"` (default) |
+| `Headers` | Provider | ❌ | Default headers for all models in the provider |
+| `Compat` | Provider | ❌ | Endpoint compatibility overrides (`SupportsDeveloperRole`, `MaxTokensField`) |
+| `Id` | Model | ✅ | Model ID sent to the API |
+| `Name` | Model | ❌ | Display name (defaults to `Id`) |
+| `MaxContextTokens` | Model | ❌ | Context window for compression threshold (defaults to 128000) |
+| `Reasoning` | Model | ❌ | Whether the model supports reasoning/thinking |
+| `ThinkingEffort` | Model | ❌ | Default thinking level (must appear in `SupportsReasoningEffort`) |
+| `SupportsReasoningEffort` | Model | ❌ | Effort levels accepted, e.g. `["off","low","high","max"]`; built-in levels when omitted |
+| `MaxTokens` | Model | ❌ | Max output tokens (provider default if omitted) |
+| `Headers` | Model | ❌ | Per-model header overrides |
+
+Model references use `"provider:model"` (explicit) or a bare `"model"` (auto-searched
+across providers). `/model` lists all available references at runtime.
+
+### API types
+
+| `Api` value | SDK path | Used by |
+|---|---|---|
+| `openai-completions` (default) | `GetChatClient()` → Chat Completions | Most OpenAI-compatible endpoints |
+| `openai-responses` | `GetResponsesClient()` → Responses API | Azure AI Foundry, newer OpenAI endpoints |
+
+### Compatibility overrides (`Compat`)
+
+Some OpenAI-compatible endpoints deviate from the standard. Use `Compat` on the provider:
+
+```json
+{
+  "Providers": {
+    "modelscope": {
+      "BaseUrl": "https://api-inference.modelscope.cn/v1",
+      "Compat": {
+        "SupportsDeveloperRole": false
+      }
+    }
+  }
+}
+```
+
+| Field | Default | Description |
+|---|---|---|
+| `SupportsDeveloperRole` | `true` | Endpoint accepts the `developer` role (reasoning models' system prompts). Note: Microsoft's SDK auto-detects from URL; flag stored for documentation. |
+| `MaxTokensField` | auto | `max_completion_tokens` (OpenAI new) or `max_tokens` (standard). |
+
+### Supported effort levels (`SupportsReasoningEffort`)
+
+Declare the effort levels a model accepts. The value is sent to the API verbatim, so
+no per-level mapping is needed:
+
+```json
+{
+  "Id": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+  "ThinkingEffort": "high",
+  "SupportsReasoningEffort": ["off", "low", "high", "max"]
+}
+```
+
+`/thinking` only accepts levels from this list, and Tab completion offers the same.
+When omitted (or empty), the built-in levels are used:
+`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`.
+
+Levels map to the SDK enum as: `off`/`none`→None, `minimal`/`low`→Low, `medium`→Medium,
+`high`→High, `xhigh`/`max`→ExtraHigh.
+
+### Supported providers
+
+| Provider | BaseUrl | Models |
+|---|---|---|
+| OpenAI | `https://api.openai.com/v1` | gpt-4o, gpt-4o-mini, o1... |
+| DeepSeek | `https://api.deepseek.com/v1` | deepseek-chat, deepseek-reasoner |
+| GLM (智谱) | `https://open.bigmodel.cn/api/paas/v4` | glm-4, glm-4-flash |
+| Ollama (local) | `http://localhost:11434/v1` | qwen2.5-coder:7b, llama3:8b... |
+| vLLM (local) | `http://localhost:8000/v1` | any served model |
+
+Any OpenAI-compatible endpoint works — add your own provider entry.
+
+### Secrets
+
+Never commit a real key. Resolution order (highest first):
+
+1. Literal key in the config file — works, but gets committed. Avoid.
+2. Environment variable — write `"${TELEAI_API_KEY}"` in the config, export the variable.
+3. User-level auth file `~/.altlas/auth.json` (provider id → `{ "type": "api_key", "key": "…" }`),
+   used automatically when the key is unset or still a placeholder such as `YOUR_API_KEY_HERE`.
+   Override its path with `ALTLAS_AUTH_PATH`.
+
+Expansion (`${VAR}`, `${VAR:-default}`) also applies to `BaseUrl` and headers.
+Run `model` (no argument) to see where each provider's key came from.
+
+## Subagents
+
+Background subagents let the main agent delegate self-contained tasks that run
+asynchronously without blocking the conversation. Results are pushed back as system
+notifications — the agent never polls. Each definition in the `Subagents` array is a
+named specialist the main agent can delegate to via the `StartSubagent` tool.
+
+### Definition fields
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `Name` | string | — | Unique name the agent uses to select this subagent |
+| `Description` | string | `""` | One-liner describing what it is good at (the agent reads this to decide) |
+| `Instructions` | string | `""` | System instructions, appended after the shared environment block |
+| `Model` | string? | null | Model reference for this subagent; null = inherit the main session's model |
+| `AllowedTools` | string[]? | null | Tool whitelist; null = all tools (subagent control tools are always excluded) |
+| `MaxTurns` | int | `100` | Max agent turns (LLM round trips) per run, steering turns included |
+| `TimeoutSeconds` | int | `600` | Wall-clock limit per run; 0 or negative disables the timeout |
+| `MaxResultChars` | int | `16000` | Result truncation length, cut at a text-element boundary |
+
+### Example
+
+```json
+{
+  "Subagents": [
+    {
+      "Name": "general-purpose",
+      "Description": "A general-purpose subagent for self-contained tasks.",
+      "Instructions": "You are a subagent. Complete the given task using the available tools. Return a concise final answer when done.",
+      "MaxTurns": 100,
+      "TimeoutSeconds": 600,
+      "MaxResultChars": 16000
+    },
+    {
+      "Name": "explorer",
+      "Description": "Explores a codebase and reports findings.",
+      "Instructions": "You are a read-only explorer. Report concise findings with file paths and line numbers.",
+      "AllowedTools": ["ReadFile", "ListDirectory", "Grep", "Glob"],
+      "MaxTurns": 100
+    },
+    {
+      "Name": "fast-worker",
+      "Description": "Cheap fast subagent for mechanical tasks.",
+      "Model": "deepseek:deepseek-chat",
+      "MaxTurns": 100
+    }
+  ]
+}
+```
+
+Unknown subagent names passed to `StartSubagent` fall back to the built-in
+general-purpose definition with a warning; an empty `Subagents` array uses that
+fallback too.
+
+### Model priority
+
+A run's model is resolved with three-level priority:
+
+1. **Per-run override** — the `model` argument of `StartSubagent` (highest priority)
+2. **Definition's `Model`** — configured per subagent
+3. **Main session's model** — `DefaultModel`
+
+```
+StartSubagent(task, agent: "fast-worker")            → definition model ("deepseek:deepseek-chat")
+StartSubagent(task, agent: "fast-worker",
+             model: "openai:gpt-4o")                → "openai:gpt-4o" for this run only
+StartSubagent(task)                                  → main session's model
+```
+
+An explicitly requested model that is not configured is **rejected** (the tool returns
+an error listing available models) rather than silently falling back, so a task never
+runs on an unexpected model.
+
+### Hard limits (not configurable)
+
+| Limit | Value | Meaning |
+|---|---|---|
+| Concurrent runs | 4 | Extra tasks queue as `Queued` until a slot frees |
+| Steering inbox | 32 messages | Follow-ups queued per running task |
+| Help requests (`NotifyParent`) | 8 per task | Mid-run help requests per task |
+| Display transcript | 2000 entries | Oldest entries dropped first |
+
+### Delegation tools
+
+| Tool | Purpose |
+|---|---|
+| `StartSubagent(task, agent?, model?)` | Launch a background task; returns an id; push-based result |
+| `ListSubagents()` | List tasks with live state, activity, and queued follow-ups |
+| `MessageSubagent(id, message)` | Queue a follow-up instruction, delivered at the next turn boundary |
+| `CancelSubagent(id)` | Cancel a queued/running task |
+| `ResumeSubagent(id, instructions)` | Continue a finished task with its full persisted history |
+
+Subagents themselves get **no** subagent control tools (recursion is impossible) plus
+one extra tool: `NotifyParent(message)`, their uplink to the parent agent and user when
+blocked, needing a decision, or holding important intermediate findings.
+
+### CLI control
+
+```
+/subagents                          list tasks (state, agent, elapsed, live activity)
+/subagent <id>                      task detail
+/subagent <id> send <message>       queue a follow-up instruction
+/subagent <id> tail                 live transcript
+/subagent <id> cancel               cancel
+/subagent <id> resume <instructions> continue a finished task with history
+```
+
+## Runtime switching
+
+```
+> /model deepseek:deepseek-chat     # switch model
+[Switched to model: deepseek-chat]
+
+> /model                            # list all available
+[Available models: openai:gpt-4o, openai:gpt-4o-mini, deepseek:deepseek-chat]
+```
+
+A model switch writes `DefaultModel` back to the loaded config file, and `/thinking`
+writes the level to that model's `ThinkingEffort`, so both survive a restart. If the
+file cannot be written (for example, the installed defaults next to the executable),
+the change still applies for the current run and a warning is printed.

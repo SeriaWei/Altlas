@@ -32,11 +32,16 @@ public static class ToolRegistry
     /// Named subagent definitions available for delegation. When null, a default
     /// general-purpose subagent is used.
     /// </param>
+    /// <param name="config">
+    /// Optional configuration used to validate per-run model overrides. When null,
+    /// an unknown model is reported by the factory at run time instead.
+    /// </param>
     public static IList<ToolRegistration> CreateTools(
         string workingDirectory,
         BackgroundCommandManager? backgroundManager = null,
         SubagentManager? subagentManager = null,
-        IReadOnlyDictionary<string, SubagentDefinition>? subagentDefinitions = null)
+        IReadOnlyDictionary<string, SubagentDefinition>? subagentDefinitions = null,
+        AppConfig? config = null)
     {
         var readFileTool = new ReadFileTool(workingDirectory);
         var writeFileTool = new WriteFileTool(workingDirectory);
@@ -136,7 +141,7 @@ public static class ToolRegistry
         if (subagentManager is not null)
         {
             var definitions = subagentDefinitions ?? new Dictionary<string, SubagentDefinition>();
-            var subagentTool = new RunSubagentTool(definitions, subagentManager);
+            var subagentTool = new RunSubagentTool(definitions, subagentManager, config);
 
             var startSubagent = CreateFunction(
                 typeof(RunSubagentTool).GetMethod(nameof(RunSubagentTool.Start))!,

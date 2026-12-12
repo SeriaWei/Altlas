@@ -76,7 +76,7 @@ public sealed class SubagentFactory
     {
         return new SubagentRunner(async (task, ct) =>
         {
-            var (subagentModel, subagentProvider) = ResolveSubagentModel(task.Definition);
+            var (subagentModel, subagentProvider) = ResolveSubagentModel(task.Definition, task.ModelOverride);
 
             IChatClient? chatClient = null;
             AgentEngine? engine = null;
@@ -230,8 +230,28 @@ public sealed class SubagentFactory
     private SessionStore GetSubagentStore()
         => _subagentStore ??= new SessionStore(directory: SessionStore.SubagentDirectory(_workingDirectory));
 
-    private (ModelEntry Model, ProviderConfig Provider) ResolveSubagentModel(SubagentDefinition definition)
+    /// <summary>
+    /// Resolves the model for a run with three-level priority: the per-run override
+    /// (explicitly requested when the task was started) wins, then the definition's
+    /// configured model, then the main session's default model. An unresolvable
+    /// explicit reference fails the run with a clear message instead of silently
+    /// falling back.
+    /// </summary>
+    internal (ModelEntry Model, ProviderConfig Provider) ResolveSubagentModel(
+        SubagentDefinition definition,
+        string? modelOverride)
     {
+        if (!string.IsNullOrWhiteSpace(modelOverride))
+        {
+            var resolved = _config.ResolveModelWithProvider(modelOverride);
+            if (resolved is not null)
+                return (resolved.Value.Model, resolved.Value.Provider);
+
+            throw new InvalidOperationException(
+                $"Model '{modelOverride}' is not configured in any provider. " +
+                $"Available models: {string.Join(", ", _config.GetAllModelRefs())}");
+        }
+
         if (!string.IsNullOrWhiteSpace(definition.Model))
         {
             var resolved = _config.ResolveModelWithProvider(definition.Model);

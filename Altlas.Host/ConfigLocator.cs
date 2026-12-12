@@ -126,7 +126,34 @@ public static class ConfigLocator
           },
           "DefaultModel": "openai:gpt-4o",
           "CompressionThreshold": 0.7,
-          "WorkingDirectory": "."
+          "WorkingDirectory": ".",
+          "Subagents": [
+            {
+              "Name": "general-purpose",
+              "Description": "A general-purpose subagent for self-contained tasks.",
+              "Instructions": "You are a subagent. Complete the given task using the available tools. Return a concise final answer when done.",
+              "MaxTurns": 100,
+              "TimeoutSeconds": 600,
+              "MaxResultChars": 16000
+            },
+            {
+              "Name": "explorer",
+              "Description": "Explores a codebase or directory and reports findings.",
+              "Instructions": "You are a read-only explorer. Use ReadFile, ListDirectory, Grep, and Glob. Do not modify files. Report concise findings with file paths and line numbers.",
+              "AllowedTools": [ "ReadFile", "ListDirectory", "Grep", "Glob" ],
+              "MaxTurns": 100,
+              "TimeoutSeconds": 600,
+              "MaxResultChars": 16000
+            },
+            {
+              "Name": "fast-worker",
+              "Description": "Cheap fast subagent for mechanical tasks (renames, formatting, bulk edits).",
+              "Model": "deepseek:deepseek-chat",
+              "MaxTurns": 100,
+              "TimeoutSeconds": 600,
+              "MaxResultChars": 16000
+            }
+          ]
         }
         """;
 

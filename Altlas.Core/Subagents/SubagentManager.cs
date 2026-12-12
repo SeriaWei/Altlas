@@ -82,11 +82,16 @@ public sealed class SubagentManager : IDisposable, IAsyncDisposable
     /// Id of a finished task whose persisted session seeds this run (resume), or null
     /// for a fresh task.
     /// </param>
+    /// <param name="modelOverride">
+    /// Explicit model reference ("provider:model") for this run. Takes priority over
+    /// the definition's model and the main session's model.
+    /// </param>
     /// <returns>The unique task id.</returns>
     public string Start(
         SubagentDefinition definition,
         string taskDescription,
-        string? resumeSourceId = null)
+        string? resumeSourceId = null,
+        string? modelOverride = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(definition);
@@ -95,7 +100,7 @@ public sealed class SubagentManager : IDisposable, IAsyncDisposable
         PruneCompleted();
 
         var id = NextId();
-        var task = new SubagentTask(id, definition, taskDescription, resumeSourceId);
+        var task = new SubagentTask(id, definition, taskDescription, resumeSourceId, modelOverride);
         _tasks[id] = task;
 
         // Route the task's mid-run help requests through the manager so front ends
@@ -139,7 +144,6 @@ public sealed class SubagentManager : IDisposable, IAsyncDisposable
 
         return Start(source.Definition, instructions, resumeSourceId: sourceId);
     }
-
     /// <summary>
     /// Gets the current state and result of a task.
     /// </summary>

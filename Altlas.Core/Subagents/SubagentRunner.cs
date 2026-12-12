@@ -14,7 +14,7 @@ namespace Altlas.Core.Subagents;
 public sealed class SubagentRunner
 {
     /// <summary>Default cap on agent turns per subagent run.</summary>
-    public const int DefaultMaxTurns = 25;
+    public const int DefaultMaxTurns = 100;
 
     /// <summary>Default cap on wall-clock seconds per subagent run.</summary>
     public const int DefaultTimeoutSeconds = 600;
