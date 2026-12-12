@@ -30,7 +30,7 @@ public enum SubagentState
 /// is a live observation point: it emits <see cref="SubagentEvent"/>s as the subagent
 /// works, keeps a display transcript, tracks its current activity and turn budget, and
 /// carries a steering inbox so the parent agent or user can send follow-up instructions
-/// that are delivered at the next turn boundary.
+/// that are delivered after the task's current turn finishes.
 ///
 /// Mutable state is guarded by <c>_gate</c> so the worker thread and readers (UI, tools)
 /// can access it safely. Events are always raised outside the lock: handlers may call
@@ -63,6 +63,8 @@ public sealed class SubagentTask
     private string? _activity;
     private int _turnsUsed;
     private int _helpCount;
+    private long _droppedTranscriptEntries;
+    private bool _acceptingSteering = true;
 
     internal SubagentTask(
         string id,
@@ -174,9 +176,17 @@ public sealed class SubagentTask
     /// Snapshot of the display transcript (task prompt, streamed answers, tool calls,
     /// steering messages, help requests). Newest last.
     /// </summary>
-    public IReadOnlyList<TranscriptEvent> Transcript
+    public IReadOnlyList<TranscriptEvent> Transcript => TranscriptSnapshot.Entries;
+
+    /// <summary>
+    /// Atomic snapshot of the transcript plus the absolute index of its first entry.
+    /// The display transcript is capped, so consumers that follow it incrementally
+    /// (e.g. <c>/subagent tail</c>) must use <see cref="TranscriptSnapshotData.StartIndex"/>
+    /// to notice when the oldest entries were dropped.
+    /// </summary>
+    public TranscriptSnapshotData TranscriptSnapshot
     {
-        get { lock (_gate) return _transcript.ToList(); }
+        get { lock (_gate) return new TranscriptSnapshotData(_droppedTranscriptEntries, _transcript.ToList()); }
     }
 
     /// <summary>Completes when the run, including cleanup, has fully finished.</summary>
@@ -205,9 +215,9 @@ public sealed class SubagentTask
                 : null;
         }
 
-        LiveEvent?.Invoke(new SubagentEvent.ThinkingDelta(text));
+        RaiseLive(new SubagentEvent.ThinkingDelta(text));
         if (raised is not null)
-            LiveEvent?.Invoke(raised);
+            RaiseLive(raised);
     }
 
     /// <summary>Records a chunk of the subagent's answer stream.</summary>
@@ -229,9 +239,9 @@ public sealed class SubagentTask
                 : null;
         }
 
-        LiveEvent?.Invoke(new SubagentEvent.TextDelta(text));
+        RaiseLive(new SubagentEvent.TextDelta(text));
         if (activityChanged is not null)
-            LiveEvent?.Invoke(activityChanged);
+            RaiseLive(activityChanged);
     }
 
     /// <summary>Records a tool invocation started by the subagent.</summary>
@@ -254,9 +264,9 @@ public sealed class SubagentTask
             TrimTranscriptLocked();
         }
 
-        LiveEvent?.Invoke(new SubagentEvent.ToolCallStarted(call.ToolName, call.ArgumentSummary));
+        RaiseLive(new SubagentEvent.ToolCallStarted(call.ToolName, call.ArgumentSummary));
         if (activityChanged is not null)
-            LiveEvent?.Invoke(activityChanged);
+            RaiseLive(activityChanged);
     }
 
     /// <summary>Records a finished tool invocation.</summary>
@@ -279,7 +289,7 @@ public sealed class SubagentTask
             TrimTranscriptLocked();
         }
 
-        LiveEvent?.Invoke(new SubagentEvent.ToolCallCompleted(
+        RaiseLive(new SubagentEvent.ToolCallCompleted(
             result.ToolName, result.Summary, result.RawResult, result.Elapsed, result.Outcome));
     }
 
@@ -301,7 +311,7 @@ public sealed class SubagentTask
             raised = new SubagentEvent.ActivityChanged(_activity);
         }
 
-        LiveEvent?.Invoke(raised);
+        RaiseLive(raised);
     }
 
     /// <summary>
@@ -341,8 +351,9 @@ public sealed class SubagentTask
     // ------------------------------------------------------------------ steering
 
     /// <summary>
-    /// Queues a follow-up instruction for delivery at the subagent's next turn boundary.
-    /// Returns false when the task is finished, the message is empty, or the inbox is full.
+    /// Queues a follow-up instruction for delivery after the subagent's current turn.
+    /// Returns false when the task is finished, no longer accepting steering, the message
+    /// is empty, or the inbox is full.
     /// </summary>
     public bool EnqueueSteering(string message)
     {
@@ -351,17 +362,39 @@ public sealed class SubagentTask
 
         lock (_gate)
         {
-            if (IsTerminalState(_state))
+            if (IsTerminalState(_state) || !_acceptingSteering)
                 return false;
 
             if (_inbox.Count >= MaxInboxMessages)
                 return false;
 
             _inbox.Enqueue(message);
+            _transcript.Add(new TranscriptEvent(
+                TranscriptEventKind.User, $"[follow-up] {message.Trim()}"));
+            TrimTranscriptLocked();
         }
 
-        LiveEvent?.Invoke(new SubagentEvent.SteeringQueued(message));
+        RaiseLive(new SubagentEvent.SteeringQueued(message));
         return true;
+    }
+
+    /// <summary>
+    /// Closes the steering inbox and returns any messages still queued. Once sealed, later
+    /// <see cref="EnqueueSteering"/> calls fail, so a message can never be accepted after
+    /// the runner has finished delivering and it cannot be lost silently.
+    /// </summary>
+    internal IReadOnlyList<string> SealSteering()
+    {
+        lock (_gate)
+        {
+            _acceptingSteering = false;
+
+            var messages = new List<string>();
+            while (_inbox.TryDequeue(out var message))
+                messages.Add(message);
+
+            return messages;
+        }
     }
 
     /// <summary>Removes and returns all queued follow-up messages.</summary>
@@ -400,7 +433,7 @@ public sealed class SubagentTask
             TrimTranscriptLocked();
         }
 
-        HelpRequested?.Invoke(message.Trim());
+        RaiseHelpRequested(message.Trim());
         return true;
     }
 
@@ -420,7 +453,7 @@ public sealed class SubagentTask
         }
 
         _stopwatch.Start();
-        LiveEvent?.Invoke(new SubagentEvent.StateChanged(previous, SubagentState.Running));
+        RaiseLive(new SubagentEvent.StateChanged(previous, SubagentState.Running));
     }
 
     internal void MarkCompleted(SubagentResult result)
@@ -436,12 +469,13 @@ public sealed class SubagentTask
             _result = result;
             CompletedAt = DateTimeOffset.UtcNow;
             _activity = null;
+            _acceptingSteering = false;
             FlushPendingLocked();
             TrimTranscriptLocked();
         }
 
         _stopwatch.Stop();
-        LiveEvent?.Invoke(new SubagentEvent.StateChanged(previous, SubagentState.Completed));
+        RaiseLive(new SubagentEvent.StateChanged(previous, SubagentState.Completed));
     }
 
     internal void MarkCancelled(SubagentResult? partial = null)
@@ -457,12 +491,13 @@ public sealed class SubagentTask
             _result = partial;
             CompletedAt = DateTimeOffset.UtcNow;
             _activity = null;
+            _acceptingSteering = false;
             FlushPendingLocked();
             TrimTranscriptLocked();
         }
 
         _stopwatch.Stop();
-        LiveEvent?.Invoke(new SubagentEvent.StateChanged(previous, SubagentState.Cancelled));
+        RaiseLive(new SubagentEvent.StateChanged(previous, SubagentState.Cancelled));
     }
 
     internal void MarkFailed(string error)
@@ -478,12 +513,13 @@ public sealed class SubagentTask
             _error = error;
             CompletedAt = DateTimeOffset.UtcNow;
             _activity = null;
+            _acceptingSteering = false;
             FlushPendingLocked();
             TrimTranscriptLocked();
         }
 
         _stopwatch.Stop();
-        LiveEvent?.Invoke(new SubagentEvent.StateChanged(previous, SubagentState.Failed));
+        RaiseLive(new SubagentEvent.StateChanged(previous, SubagentState.Failed));
     }
 
     /// <summary>
@@ -557,9 +593,59 @@ public sealed class SubagentTask
     {
         var excess = _transcript.Count - MaxTranscriptEntries;
         if (excess > 0)
+        {
             _transcript.RemoveRange(0, excess);
+            _droppedTranscriptEntries += excess;
+        }
+    }
+
+    /// <summary>
+    /// Raises a live event without letting a broken observer fault the subagent run.
+    /// Handlers may call back into the task, so this must be called outside <c>_gate</c>.
+    /// </summary>
+    private void RaiseLive(SubagentEvent e)
+    {
+        var handlers = LiveEvent;
+        if (handlers is null)
+            return;
+
+        foreach (var handler in handlers.GetInvocationList())
+        {
+            try { ((Action<SubagentEvent>)handler)(e); }
+            catch
+            {
+                // Observers must never break the run they are watching.
+            }
+        }
+    }
+
+    private void RaiseHelpRequested(string message)
+    {
+        var handlers = HelpRequested;
+        if (handlers is null)
+            return;
+
+        foreach (var handler in handlers.GetInvocationList())
+        {
+            try { ((Action<string>)handler)(message); }
+            catch
+            {
+                // A broken notification subscriber must not break the run.
+            }
+        }
     }
 
     private static bool IsTerminalState(SubagentState state) =>
         state is SubagentState.Completed or SubagentState.Failed or SubagentState.Cancelled;
 }
+
+/// <summary>
+/// A consistent view of a task's display transcript. <c>StartIndex</c> is the absolute
+/// position of <c>Entries[0]</c>; it grows as the capped transcript drops its oldest
+/// entries, letting incremental followers detect the shift.
+/// </summary>
+/// <param name="StartIndex">Absolute index of the first retained transcript entry.</param>
+/// <param name="Entries">A copy of the retained transcript entries, newest last.</param>
+public readonly record struct TranscriptSnapshotData(
+    long StartIndex,
+    IReadOnlyList<TranscriptEvent> Entries);

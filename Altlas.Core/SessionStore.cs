@@ -245,7 +245,14 @@ public sealed class SessionStore
             return result;
         }
 
-        result.Sort((a, b) => b.UpdatedUtc.CompareTo(a.UpdatedUtc));
+        // Newest first. Ids are timestamp-prefixed for generated sessions, so an id
+        // tiebreaker keeps the order stable when two files share a filesystem timestamp
+        // (common on coarse-grained filesystems and in fast tests).
+        result.Sort((a, b) =>
+        {
+            var byUpdated = b.UpdatedUtc.CompareTo(a.UpdatedUtc);
+            return byUpdated != 0 ? byUpdated : string.CompareOrdinal(b.Id, a.Id);
+        });
         return result;
     }
 

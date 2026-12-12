@@ -80,9 +80,24 @@ public sealed class SubagentRunner
     /// Runs one agent turn on the persistent engine/session for the given message.
     /// </param>
     /// <param name="ct">Cancellation token.</param>
-    public static async Task<SubagentRunOutcome> RunWithSteeringAsync(
+    public static Task<SubagentRunOutcome> RunWithSteeringAsync(
         SubagentTask task,
         Func<string, CancellationToken, Task<SubagentRunOutcome>> runTurn,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(runTurn);
+        return RunWithSteeringAsync(task, (message, _, turnCt) => runTurn(message, turnCt), ct);
+    }
+
+    /// <summary>
+    /// Same as <see cref="RunWithSteeringAsync(SubagentTask, Func{string, CancellationToken, Task{SubagentRunOutcome}}, CancellationToken)"/>,
+    /// but also passes the number of turns still allowed for the whole run. The executor
+    /// must apply that limit to its own engine (so a steering turn cannot grant a fresh
+    /// <c>MaxTurns</c> allowance); <see cref="int.MaxValue"/> means unlimited.
+    /// </summary>
+    public static async Task<SubagentRunOutcome> RunWithSteeringAsync(
+        SubagentTask task,
+        Func<string, int, CancellationToken, Task<SubagentRunOutcome>> runTurn,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(task);
@@ -91,7 +106,7 @@ public sealed class SubagentRunner
         var budget = task.Definition.MaxTurns > 0 ? task.Definition.MaxTurns : int.MaxValue;
         var stopwatch = Stopwatch.StartNew();
 
-        var outcome = await runTurn(task.TaskDescription, ct);
+        var outcome = await runTurn(task.TaskDescription, budget, ct);
         var turns = outcome.Turns;
         var toolCalls = outcome.ToolCalls;
         var limitReached = outcome.LimitReached;
@@ -102,12 +117,36 @@ public sealed class SubagentRunner
         {
             var messages = task.DrainSteering();
             if (messages.Count == 0)
-                break;
+            {
+                // Close the inbox atomically with the final drain. A message that raced in
+                // between the two calls is returned here and still delivered; anything
+                // accepted later is rejected instead of being lost silently.
+                messages = task.SealSteering();
+                if (messages.Count == 0)
+                    break;
+            }
 
             if (ct.IsCancellationRequested)
+            {
+                task.AppendTranscript(new TranscriptEvent(
+                    TranscriptEventKind.System,
+                    $"Run cancelled; {messages.Count} follow-up message(s) were not delivered."));
                 break;
+            }
 
-            if (turns >= budget)
+            // A limit stop means this run has already spent the whole turn budget. The
+            // engine reports the successful calls only (the rejected request is not a
+            // turn), so do not let the remaining-budget math hand out another turn.
+            if (limitReached)
+            {
+                task.AppendTranscript(new TranscriptEvent(
+                    TranscriptEventKind.System,
+                    $"Turn budget exhausted; {messages.Count} follow-up message(s) were not delivered."));
+                break;
+            }
+
+            var remaining = budget == int.MaxValue ? int.MaxValue : budget - turns;
+            if (remaining <= 0)
             {
                 task.AppendTranscript(new TranscriptEvent(
                     TranscriptEventKind.System,
@@ -116,13 +155,21 @@ public sealed class SubagentRunner
             }
 
             task.EmitActivity("incorporating follow-up instructions");
-            outcome = await runTurn(FormatSteeringInjection(messages), ct);
+            outcome = await runTurn(FormatSteeringInjection(messages), remaining, ct);
             turns += outcome.Turns;
             toolCalls += outcome.ToolCalls;
             limitReached |= outcome.LimitReached;
             cancelled |= outcome.Cancelled;
             task.SetTurnsUsed(turns);
         }
+
+        // Cover the cancellation/budget exits above: seal once more and report anything
+        // that arrived after the last drain so it is never lost without a trace.
+        var late = task.SealSteering();
+        if (late.Count > 0)
+            task.AppendTranscript(new TranscriptEvent(
+                TranscriptEventKind.System,
+                $"{late.Count} follow-up message(s) arrived after the run ended and were not delivered."));
 
         stopwatch.Stop();
 
@@ -149,21 +196,51 @@ public sealed class SubagentRunner
     }
 
     /// <summary>
-    /// Truncates text without splitting a UTF-16 surrogate pair or a grapheme cluster.
+    /// Truncates text without splitting a UTF-16 surrogate pair or a grapheme cluster and
+    /// keeps the requested character budget, including the truncation notice.
     /// </summary>
     internal static (string Text, bool Truncated) TruncateAtTextElement(string text, int maxChars)
     {
         if (maxChars <= 0 || text.Length <= maxChars)
             return (text, false);
 
-        var starts = StringInfo.ParseCombiningCharacters(text);
-        var keep = 0;
-        while (keep < starts.Length && starts[keep] < maxChars)
-            keep++;
+        var suffix = $"\n\n[Truncated: subagent result exceeded {maxChars:N0} characters]";
+        var bodyLimit = maxChars - suffix.Length;
 
-        var cut = keep < starts.Length ? starts[keep] : text.Length;
-        var kept = text[..cut];
-        return (kept + $"\n\n[Truncated: subagent result exceeded {maxChars:N0} characters]", true);
+        if (bodyLimit >= 1)
+        {
+            var body = CutAtTextElement(text, bodyLimit);
+            return (body + suffix, true);
+        }
+
+        // Too small to fit the notice: cut to the requested length without splitting
+        // an element, so the result still respects MaxResultChars.
+        return (CutAtTextElement(text, maxChars), true);
+    }
+
+    /// <summary>
+    /// Returns the longest prefix of <paramref name="text"/> that ends on a text-element
+    /// boundary and is no longer than <paramref name="limit"/> UTF-16 code units.
+    /// </summary>
+    private static string CutAtTextElement(string text, int limit)
+    {
+        if (limit <= 0)
+            return string.Empty;
+        if (limit >= text.Length)
+            return text;
+
+        var starts = StringInfo.ParseCombiningCharacters(text);
+        var cut = 0;
+        for (var i = 0; i < starts.Length; i++)
+        {
+            var end = i + 1 < starts.Length ? starts[i + 1] : text.Length;
+            if (end > limit)
+                break;
+
+            cut = end;
+        }
+
+        return text[..cut];
     }
 }
 

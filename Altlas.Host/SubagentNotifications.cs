@@ -39,7 +39,7 @@ public static class SubagentNotifications
           .Append(" (").Append(task.Definition.Name).Append(") needs input before it can continue.\n\n");
         sb.Append("Task: ").Append(Summarize(task.TaskDescription, 200)).Append('\n');
         sb.Append("The subagent says:\n").Append(message.Trim()).Append('\n');
-        sb.Append("\nReply with MessageSubagent (delivered at its next turn boundary), ");
+        sb.Append("\nReply with MessageSubagent (delivered after it finishes its current turn), ");
         sb.Append("or CancelSubagent / ResumeSubagent as appropriate.");
         return sb.ToString();
     }

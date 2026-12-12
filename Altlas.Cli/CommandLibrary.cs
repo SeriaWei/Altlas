@@ -537,9 +537,9 @@ public static class CommandLibrary
                 }
 
                 if (task.EnqueueSteering(payload))
-                    ctx.Renderer.Success($"Queued for {id}; delivered at its next turn boundary.");
+                    ctx.Renderer.Success($"Queued for {id}; delivered after its current turn.");
                 else
-                    ctx.Renderer.Error($"Could not queue the message for '{id}' (inbox full).");
+                    ctx.Renderer.Error($"Could not queue the message for '{id}' (it is finishing up or the inbox is full).");
                 return CommandOutcome.Continue;
 
             case "tail":
@@ -631,7 +631,7 @@ public static class CommandLibrary
     {
         ctx.Renderer.Info($"Following {task.Id} (Ctrl+C to stop)...\n");
 
-        var printed = 0;
+        long printedThrough = 0; // absolute index of the first entry not yet printed
         var deadline = DateTime.UtcNow.AddMinutes(10);
 
         while (!task.IsTerminal && DateTime.UtcNow < deadline)
@@ -644,21 +644,37 @@ public static class CommandLibrary
                 return;
             }
 
-            task.FlushTranscript();
-            var transcript = task.Transcript;
-            for (var i = printed; i < transcript.Count; i++)
-                ctx.Renderer.WriteLine(FormatTranscriptEntry(transcript[i]));
-            printed = transcript.Count;
+            PrintNewTranscriptEntries(ctx, task, ref printedThrough);
         }
 
-        task.FlushTranscript();
-        var remaining = task.Transcript;
-        for (var i = printed; i < remaining.Count; i++)
-            ctx.Renderer.WriteLine(FormatTranscriptEntry(remaining[i]));
+        PrintNewTranscriptEntries(ctx, task, ref printedThrough);
 
         ctx.Renderer.WriteLine();
         ctx.Renderer.Info($"Task {task.Id} reached {task.State}." +
             (task.IsTerminal ? "" : " (follow deadline reached)"));
+    }
+
+    /// <summary>
+    /// Prints transcript entries the caller has not seen yet. Tracks an absolute index so
+    /// entries dropped from the front of the capped transcript do not shift the cursor.
+    /// </summary>
+    private static void PrintNewTranscriptEntries(
+        CommandContext ctx,
+        SubagentTask task,
+        ref long printedThrough)
+    {
+        task.FlushTranscript();
+        var snapshot = task.TranscriptSnapshot;
+
+        for (var i = 0; i < snapshot.Entries.Count; i++)
+        {
+            var absoluteIndex = snapshot.StartIndex + i;
+            if (absoluteIndex < printedThrough)
+                continue;
+
+            ctx.Renderer.WriteLine(FormatTranscriptEntry(snapshot.Entries[i]));
+            printedThrough = absoluteIndex + 1;
+        }
     }
 
     /// <summary>Renders one transcript entry as a compact, prefixed console line.</summary>

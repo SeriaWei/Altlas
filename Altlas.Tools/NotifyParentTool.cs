@@ -7,8 +7,8 @@ namespace Altlas.Tools;
 /// The subagent's channel to the parent agent and user mid-run. When a subagent is
 /// blocked, needs a decision, or has important intermediate findings, it calls Notify;
 /// the message is routed to the manager, which surfaces it to the front ends and the
-/// main agent. Replies arrive as steering instructions at the subagent's next turn
-/// boundary. Only subagents get this tool — the main agent steers with MessageSubagent.
+/// main agent. Replies arrive as steering instructions after the subagent finishes its
+/// current turn. Only subagents get this tool — the main agent steers with MessageSubagent.
 /// </summary>
 public sealed class NotifyParentTool
 {
@@ -26,7 +26,7 @@ public sealed class NotifyParentTool
         "Send a message to the parent agent and the user while you are still working. " +
         "Use ONLY when you are blocked, need a decision, or have important intermediate " +
         "findings the parent must act on. Do not use for routine progress updates. " +
-        "Replies arrive as follow-up instructions at your next turn.")]
+        "Replies arrive as follow-up instructions after you finish your current turn.")]
     public string Notify(
         [Description("What you need: the question, the blocking issue, or the finding. Be specific.")] string message)
     {
@@ -40,6 +40,6 @@ public sealed class NotifyParentTool
             return "[ERROR] Notification not delivered: the per-task limit was reached or the task is unavailable.";
 
         return "[Delivered] The parent agent and user have been notified. " +
-               "If they reply, the message will reach you at your next turn boundary.";
+               "If they reply, the message will reach you after your current turn finishes.";
     }
 }

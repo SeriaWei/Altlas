@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using Microsoft.Extensions.AI;
 using Altlas.Core;
 using Altlas.Core.Configuration;
@@ -66,6 +67,43 @@ public sealed class SubagentFactory
         }
 
         return definitions;
+    }
+
+    /// <summary>
+    /// Builds the instruction block that tells the main agent which subagents exist and
+    /// what each one is good at. Without it the <c>agent</c> parameter of StartSubagent is
+    /// a blind guess, so configured descriptions would never reach the model.
+    /// </summary>
+    public string BuildDelegationInstructions()
+    {
+        var definitions = BuildDefinitions();
+        var sb = new StringBuilder();
+        sb.AppendLine("## Subagents");
+        sb.AppendLine(
+            "You can delegate self-contained tasks to a background subagent with the StartSubagent tool. " +
+            "Results are pushed back automatically; do not poll for them.");
+
+        if (definitions.Count == 0)
+        {
+            sb.AppendLine(
+                "No specialist subagents are configured. Omit `agent` (or pass `general-purpose`) " +
+                "to use the built-in general-purpose subagent.");
+            return sb.ToString().TrimEnd();
+        }
+
+        sb.AppendLine("Available subagents:");
+        foreach (var definition in definitions.Values)
+        {
+            var description = string.IsNullOrWhiteSpace(definition.Description)
+                ? "(no description)"
+                : definition.Description.Trim().Replace('\r', ' ').Replace('\n', ' ');
+
+            sb.Append("- ").Append(definition.Name).Append(": ").AppendLine(description);
+        }
+
+        sb.AppendLine(
+            "Omit `agent` to use the first configured subagent, or pass one of the names above to pick a specialist.");
+        return sb.ToString().TrimEnd();
     }
 
     /// <summary>
@@ -143,13 +181,15 @@ public sealed class SubagentFactory
                 engine.ThinkingEffort = subagentModel.ThinkingEffort;
                 engine.SupportedEfforts = subagentModel.ThinkingEfforts;
                 engine.MaxTokens = subagentModel.MaxTokens;
-                engine.MaxTurns = task.Definition.MaxTurns > 0 ? task.Definition.MaxTurns : null;
 
                 // Run with steering: follow-up messages queued mid-run are delivered at
                 // turn boundaries until the inbox drains, the budget is spent, or cancel.
+                // The runner hands each turn its remaining share of MaxTurns so steering
+                // cannot reset the budget.
                 var outcome = await SubagentRunner.RunWithSteeringAsync(
                     task,
-                    (message, turnCt) => RunEngineTurnAsync(engine!, message, turnCt),
+                    (message, remainingTurns, turnCt) =>
+                        RunEngineTurnAsync(engine!, message, remainingTurns, turnCt),
                     ct);
 
                 return outcome;
@@ -173,8 +213,12 @@ public sealed class SubagentFactory
     private static async Task<SubagentRunOutcome> RunEngineTurnAsync(
         AgentEngine engine,
         string message,
+        int remainingTurns,
         CancellationToken ct)
     {
+        // Remaining turns covers the whole run, including earlier steering turns.
+        engine.MaxTurns = remainingTurns == int.MaxValue ? null : Math.Max(1, remainingTurns);
+
         var turn = await engine.RunTurnAsync(message, ct);
         return new SubagentRunOutcome(
             turn.Text,
@@ -189,14 +233,22 @@ public sealed class SubagentFactory
 
     /// <summary>
     /// Seeds a resumed run from the source task's persisted session: model history for
-    /// the LLM and display transcript for observers. Missing or unreadable sources are
-    /// ignored — the run simply starts fresh.
+    /// the LLM and display transcript for observers. When the source is missing or
+    /// unreadable the run starts fresh and says so in the transcript, rather than
+    /// silently pretending it has the original history.
     /// </summary>
     private void SeedFromPreviousRun(SessionManager session, SubagentTask task, string sourceId)
     {
         var loaded = GetSubagentStore().Load(sourceId, _config.CompressionThreshold, session.MaxContextTokens);
         if (loaded is null)
+        {
+            // Do not pretend the run has history it does not have.
+            task.AppendTranscript(new TranscriptEvent(
+                TranscriptEventKind.System,
+                $"[warning] previous session '{sourceId}' could not be loaded; " +
+                "this run starts without the original history."));
             return;
+        }
 
         session.Restore(
             loaded.OriginalHistory,
@@ -219,9 +271,7 @@ public sealed class SubagentFactory
             if (session.OriginalHistory.Count > 0)
                 GetSubagentStore().Save(session, task.Id);
         }
-        catch (Exception ex) when (ex is System.IO.IOException
-            or System.UnauthorizedAccessException
-            or System.Text.Json.JsonException)
+        catch (Exception)
         {
             // Persistence is best effort; a failed save must not fail the run.
         }

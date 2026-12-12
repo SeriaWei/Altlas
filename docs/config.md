@@ -174,7 +174,7 @@ named specialist the main agent can delegate to via the `StartSubagent` tool.
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `Name` | string | — | Unique name the agent uses to select this subagent |
-| `Description` | string | `""` | One-liner describing what it is good at (the agent reads this to decide) |
+| `Description` | string | `""` | One-liner describing what it is good at; injected into the main agent's system prompt so it can choose |
 | `Instructions` | string | `""` | System instructions, appended after the shared environment block |
 | `Model` | string? | null | Model reference for this subagent; null = inherit the main session's model |
 | `AllowedTools` | string[]? | null | Tool whitelist; null = all tools (subagent control tools are always excluded) |
@@ -250,9 +250,9 @@ runs on an unexpected model.
 |---|---|
 | `StartSubagent(task, agent?, model?)` | Launch a background task; returns an id; push-based result |
 | `ListSubagents()` | List tasks with live state, activity, and queued follow-ups |
-| `MessageSubagent(id, message)` | Queue a follow-up instruction, delivered at the next turn boundary |
+| `MessageSubagent(id, message)` | Queue a follow-up instruction, delivered after the subagent's current turn finishes |
 | `CancelSubagent(id)` | Cancel a queued/running task |
-| `ResumeSubagent(id, instructions)` | Continue a finished task with its full persisted history |
+| `ResumeSubagent(id, instructions)` | Continue a finished task from its persisted history (warns if the session was pruned) |
 
 Subagents themselves get **no** subagent control tools (recursion is impossible) plus
 one extra tool: `NotifyParent(message)`, their uplink to the parent agent and user when

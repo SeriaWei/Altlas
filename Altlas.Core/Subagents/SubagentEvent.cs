@@ -38,6 +38,6 @@ public abstract record SubagentEvent
     /// </summary>
     public sealed record ActivityChanged(string? Description) : SubagentEvent;
 
-    /// <summary>A follow-up instruction was queued for delivery at the next turn boundary.</summary>
+    /// <summary>A follow-up instruction was queued for delivery after the current turn.</summary>
     public sealed record SteeringQueued(string Message) : SubagentEvent;
 }

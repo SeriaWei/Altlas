@@ -138,8 +138,9 @@ public sealed class RunSubagentTool : IToolFormatter
     }
 
     [Description(
-        "Send a follow-up instruction to a RUNNING subagent. The message is delivered at the " +
-        "subagent's next turn boundary, so it can steer, correct, or extend the task in flight. " +
+        "Send a follow-up instruction to a RUNNING subagent. It is delivered after the " +
+        "subagent finishes its current turn (which can be several tool calls away), so it can " +
+        "steer, correct, or extend the task in flight. " +
         "Use this instead of cancelling and restarting when the subagent only needs adjustment.")]
     public string Message(
         [Description("Task id from StartSubagent.")] string id,
@@ -159,9 +160,10 @@ public sealed class RunSubagentTool : IToolFormatter
             return $"[ERROR] Task '{id}' already {task.State.ToString().ToLowerInvariant()}; it can no longer be steered.";
 
         if (!_manager.SendMessage(id, message))
-            return $"[ERROR] Could not queue the message for '{id}' (inbox full: {SubagentTask.MaxInboxMessages} pending messages).";
+            return $"[ERROR] Could not queue the message for '{id}': it is finishing up or its " +
+                   $"inbox is full ({SubagentTask.MaxInboxMessages} pending messages).";
 
-        return $"[Queued: {id}] The message will be delivered to the subagent at its next turn boundary.";
+        return $"[Queued: {id}] The message will be delivered after the subagent finishes its current turn.";
     }
 
     [Description(
@@ -198,15 +200,21 @@ public sealed class RunSubagentTool : IToolFormatter
     /// </summary>
     private (SubagentDefinition Definition, string? Warning) ResolveDefinition(string? agent)
     {
-        if (string.IsNullOrWhiteSpace(agent) ||
-            string.Equals(agent.Trim(), DefaultAgentName, StringComparison.OrdinalIgnoreCase))
+        if (string.IsNullOrWhiteSpace(agent))
         {
             // Default: first configured definition, or the built-in general-purpose fallback.
             return (_definitions.Values.FirstOrDefault() ?? CreateDefaultDefinition(), null);
         }
 
-        if (_definitions.TryGetValue(agent, out var def))
+        var name = agent.Trim();
+
+        if (_definitions.TryGetValue(name, out var def))
             return (def, null);
+
+        // "general-purpose" is the documented default. If it is not configured, use the
+        // built-in definition rather than silently running an unrelated specialist.
+        if (string.Equals(name, DefaultAgentName, StringComparison.OrdinalIgnoreCase))
+            return (CreateDefaultDefinition(), null);
 
         var available = _definitions.Count == 0
             ? "none configured"

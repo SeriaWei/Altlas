@@ -154,8 +154,8 @@ public sealed class AgentSessionService : IToolObserver, IDisposable
     public bool CancelSubagent(string id) => _runtime.Subagents.Cancel(id);
 
     /// <summary>
-    /// Sends a follow-up instruction to a running subagent; delivered at its next turn
-    /// boundary. Returns false when the task is finished or the inbox is full.
+    /// Sends a follow-up instruction to a running subagent; delivered after its current
+    /// turn. Returns false when the task is finished or the inbox is full.
     /// </summary>
     public bool SendMessageToSubagent(string id, string message) => _runtime.Subagents.SendMessage(id, message);
 

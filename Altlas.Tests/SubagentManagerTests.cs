@@ -114,8 +114,9 @@ public class SubagentManagerTests
         var completed = await seen.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.True(completed.Result!.Truncated);
-        Assert.StartsWith(new string('x', 100), completed.Result.Result);
         Assert.Contains("Truncated", completed.Result.Result);
+        // The notice is part of the budget, so the whole result stays within the cap.
+        Assert.True(completed.Result.Result.Length <= 100);
     }
 
     [Fact]
@@ -247,6 +248,36 @@ public class SubagentManagerTests
     }
 
     [Fact]
+    public async Task TaskCompleted_TimesOut_WhenExecutorReportsCancellationInsteadOfThrowing()
+    {
+        // AgentEngine swallows OperationCanceledException and returns Cancelled=true, so
+        // the manager must detect the timeout from its own timer, not from an exception.
+        var runner = new SubagentRunner(async (_, ct) =>
+        {
+            try
+            {
+                await Task.Delay(Timeout.Infinite, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                // Engine behavior: report cancellation, do not rethrow.
+            }
+
+            return new SubagentRunOutcome("partial", 1, 0, TimeSpan.Zero, Cancelled: true);
+        });
+        using var mgr = new SubagentManager(runner);
+
+        var seen = new TaskCompletionSource<SubagentTask>();
+        mgr.TaskCompleted += t => seen.TrySetResult(t);
+
+        mgr.Start(new SubagentDefinition { Name = "slow", TimeoutSeconds = 1 }, "slow task");
+
+        var completed = await seen.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(SubagentState.Failed, completed.State);
+        Assert.Contains("Timed out", completed.Error);
+    }
+
+    [Fact]
     public async Task Start_QueuesTaskWhenConcurrencyLimitIsReached()
     {
         var firstTcs = new TaskCompletionSource<SubagentRunOutcome>();
@@ -298,8 +329,19 @@ public class SubagentManagerTests
         var (result, truncated) = SubagentRunner.TruncateAtTextElement(text, 2);
 
         Assert.True(truncated);
-        Assert.StartsWith("😀", result);
-        Assert.DoesNotContain("x", result.Split('\n')[0]);
+        Assert.True(result.Length <= 2);
+        Assert.Equal("😀", result);
+    }
+
+    [Fact]
+    public void TruncationNotice_StaysWithinTheCharacterBudget()
+    {
+        var text = new string('x', 1_000);
+
+        var (result, truncated) = SubagentRunner.TruncateAtTextElement(text, 100);
+
+        Assert.True(truncated);
+        Assert.True(result.Length <= 100);
         Assert.Contains("Truncated", result);
     }
 }
@@ -339,6 +381,33 @@ public class RunSubagentToolTests
 
             Assert.StartsWith("[Started:", result);
             Assert.Contains("agent: general-purpose", result);
+        }
+    }
+
+    [Fact]
+    public void Start_WithGeneralPurposeName_PrefersTheBuiltInDefaultOverAnUnrelatedSpecialist()
+    {
+        // Explicitly asking for the documented default must not silently run "researcher".
+        var (tool, manager) = Build(new Dictionary<string, SubagentDefinition> { ["researcher"] = Def("researcher") });
+        using (manager)
+        {
+            var result = tool.Start("do the thing", "general-purpose");
+
+            Assert.StartsWith("[Started:", result);
+            Assert.Contains("agent: general-purpose", result);
+        }
+    }
+
+    [Fact]
+    public void Start_WithOmittedAgent_UsesTheFirstConfiguredDefinition()
+    {
+        var (tool, manager) = Build(new Dictionary<string, SubagentDefinition> { ["researcher"] = Def("researcher") });
+        using (manager)
+        {
+            var result = tool.Start("do the thing");
+
+            Assert.StartsWith("[Started:", result);
+            Assert.Contains("agent: researcher", result);
         }
     }
 

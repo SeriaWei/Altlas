@@ -50,6 +50,45 @@ public class SubagentObservabilityTests
     }
 
     [Fact]
+    public void TranscriptSnapshot_TracksDroppedEntries()
+    {
+        var task = NewTask();
+        const int extra = 5;
+        var before = task.Transcript.Count;
+
+        for (var i = 0; i < SubagentTask.MaxTranscriptEntries + extra; i++)
+            task.AppendTranscript(new TranscriptEvent(TranscriptEventKind.System, $"entry {i}"));
+
+        var snapshot = task.TranscriptSnapshot;
+
+        Assert.Equal(before + extra, snapshot.StartIndex);
+        Assert.Equal(SubagentTask.MaxTranscriptEntries, snapshot.Entries.Count);
+        Assert.Equal($"entry {before + extra - 1}", snapshot.Entries[0].Text);
+        Assert.Equal(SubagentTask.MaxTranscriptEntries, task.Transcript.Count);
+    }
+
+    [Fact]
+    public void Task_IsolatesThrowingObservers()
+    {
+        var task = NewTask();
+        var liveEvents = 0;
+        var helpRequests = 0;
+
+        task.LiveEvent += _ => throw new InvalidOperationException("broken UI");
+        task.LiveEvent += _ => liveEvents++;
+        task.HelpRequested += _ => throw new InvalidOperationException("broken notifier");
+        task.HelpRequested += _ => helpRequests++;
+
+        task.EmitTextDelta("still works");
+        task.MarkRunning();
+
+        Assert.True(task.RequestHelp("need input"));
+        Assert.True(liveEvents >= 2); // TextDelta/activity + Running state change
+        Assert.Equal(1, helpRequests);
+        Assert.Equal(SubagentState.Running, task.State);
+    }
+
+    [Fact]
     public void Task_RaisesStateChangedOnTerminalTransitions()
     {
         var task = NewTask();
@@ -119,6 +158,29 @@ public class SubagentObservabilityTests
     }
 
     [Fact]
+    public void Inbox_RecordsSteeringMessageInTranscript()
+    {
+        var task = NewTask();
+
+        Assert.True(task.EnqueueSteering("steer me"));
+
+        Assert.Contains(task.Transcript,
+            e => e.Kind == TranscriptEventKind.User && e.Text.Contains("[follow-up] steer me"));
+    }
+
+    [Fact]
+    public void Inbox_RejectsMessagesAfterSealing()
+    {
+        var task = NewTask();
+        Assert.True(task.EnqueueSteering("first"));
+
+        var raced = task.SealSteering();
+
+        Assert.Equal(new[] { "first" }, raced);
+        Assert.False(task.EnqueueSteering("late"));
+    }
+
+    [Fact]
     public async Task RunWithSteering_DeliversQueuedMessagesAtTurnBoundaries()
     {
         var task = NewTask();
@@ -177,6 +239,64 @@ public class SubagentObservabilityTests
         Assert.Equal(1, calls);
         Assert.Equal(1, outcome.Turns);
         Assert.Contains(task.Transcript, e => e.Text.Contains("not delivered"));
+    }
+
+    [Fact]
+    public async Task RunWithSteering_PassesTheRemainingBudgetToEachTurn()
+    {
+        var task = NewTask(maxTurns: 5);
+        var budgets = new List<int>();
+
+        var outcome = await SubagentRunner.RunWithSteeringAsync(task, (message, remainingTurns, ct) =>
+        {
+            budgets.Add(remainingTurns);
+
+            if (budgets.Count == 1)
+            {
+                task.EnqueueSteering("follow-up");
+                return Task.FromResult(new SubagentRunOutcome("first", 1, 0, TimeSpan.Zero, false));
+            }
+
+            // Consume exactly what is left so the run never exceeds MaxTurns.
+            return Task.FromResult(new SubagentRunOutcome("second", remainingTurns, 0, TimeSpan.Zero, false));
+        });
+
+        Assert.Equal(new[] { 5, 4 }, budgets);
+        Assert.Equal(5, outcome.Turns);
+    }
+
+    [Fact]
+    public async Task RunWithSteering_StopsWhenTheEngineReportsTheTurnLimit()
+    {
+        var task = NewTask(maxTurns: 5);
+        task.EnqueueSteering("follow-up that will not fit");
+        var calls = 0;
+
+        var outcome = await SubagentRunner.RunWithSteeringAsync(task, (message, remainingTurns, ct) =>
+        {
+            calls++;
+            // The engine reports the successful calls only, so the rejected request is not
+            // included in Turns; the budget is still spent.
+            return Task.FromResult(new SubagentRunOutcome("done", remainingTurns - 1, 0, TimeSpan.Zero, false)
+            {
+                LimitReached = true,
+            });
+        });
+
+        Assert.Equal(1, calls);
+        Assert.True(outcome.LimitReached);
+        Assert.Contains(task.Transcript, e => e.Text.Contains("Turn budget exhausted"));
+    }
+
+    [Fact]
+    public async Task RunWithSteering_SealsTheInboxWhenDone()
+    {
+        var task = NewTask();
+
+        await SubagentRunner.RunWithSteeringAsync(task,
+            (message, ct) => Task.FromResult(new SubagentRunOutcome("done", 1, 0, TimeSpan.Zero, false)));
+
+        Assert.False(task.EnqueueSteering("too late"));
     }
 
     // ---------------------------------------------------------------------- help
@@ -240,6 +360,29 @@ public class SubagentObservabilityTests
         Assert.Equal(sourceId, resumed!.ResumeSourceId);
         Assert.Equal("researcher", resumed.Definition.Name);
         Assert.Equal("continue, but focus on the GUI", resumed.TaskDescription);
+    }
+
+    [Fact]
+    public async Task Resume_CarriesTheSourceModelOverride()
+    {
+        var tcs = new TaskCompletionSource<SubagentRunOutcome>();
+        var runner = new SubagentRunner((_, _) => tcs.Task);
+        using var mgr = new SubagentManager(runner);
+
+        var completed = new TaskCompletionSource<SubagentTask>();
+        mgr.TaskCompleted += t => completed.TrySetResult(t);
+
+        var sourceId = mgr.Start(
+            Def("researcher"),
+            "original task",
+            modelOverride: "alpha:alpha-model");
+
+        tcs.SetResult(new SubagentRunOutcome("done", 1, 0, TimeSpan.Zero, false));
+        await completed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var newId = mgr.Resume(sourceId, "continue");
+
+        Assert.Equal("alpha:alpha-model", mgr.Get(newId)!.ModelOverride);
     }
 
     [Fact]

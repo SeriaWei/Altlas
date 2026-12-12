@@ -261,8 +261,9 @@ public sealed class AgentRuntime : IDisposable
         return SessionId;
     }
 
-    /// <summary>Composes the system instructions: AGENTS.md plus the runtime environment block.</summary>
-    private string ComposeInstructions() => AgentInstructions.Compose(WorkingDirectory);
+    /// <summary>Composes the system instructions: AGENTS.md, the runtime environment block, and the subagent catalogue.</summary>
+    private string ComposeInstructions() =>
+        AgentInstructions.Compose(WorkingDirectory, _subagentFactory.BuildDelegationInstructions());
 
     private string ResolvePath(string path) =>
         System.IO.Path.IsPathRooted(path)

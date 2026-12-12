@@ -844,7 +844,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         else if (_service.SendMessageToSubagent(row.Id, text))
         {
             Items.Add(new SystemMessageItem(
-                $"Sent to {row.Id}; delivered at its next turn boundary.", SystemNoticeKind.Info));
+                $"Sent to {row.Id}; delivered after its current turn.", SystemNoticeKind.Info));
         }
         else
         {
@@ -1127,7 +1127,13 @@ public partial class MainViewModel : ObservableObject, IDisposable
             {
                 var fresh = new SubagentRow(t);
                 _subagentRows[t.Id] = fresh;
-                SubscribeSubagentLive(t);
+
+                // A task discovered here may already be finished (e.g. it completed
+                // before this timer tick). Its terminal event will never fire, so
+                // subscribing would leak the handler until the row is trimmed.
+                if (!t.IsTerminal)
+                    SubscribeSubagentLive(t);
+
                 Subagents.Insert(0, fresh);
             }
         }

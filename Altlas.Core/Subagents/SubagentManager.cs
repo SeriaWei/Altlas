@@ -113,7 +113,7 @@ public sealed class SubagentManager : IDisposable, IAsyncDisposable
         if (acquired)
             task.MarkRunning();
 
-        _ = RunTaskWithTrackingAsync(id, task, acquired);
+        _ = RunTaskWithTrackingAsync(task, acquired);
 
         return id;
     }
@@ -142,7 +142,11 @@ public sealed class SubagentManager : IDisposable, IAsyncDisposable
             throw new InvalidOperationException(
                 $"Task '{sourceId}' is still {source.State}; wait for it to finish before resuming.");
 
-        return Start(source.Definition, instructions, resumeSourceId: sourceId);
+        return Start(
+            source.Definition,
+            instructions,
+            resumeSourceId: sourceId,
+            modelOverride: source.ModelOverride);
     }
     /// <summary>
     /// Gets the current state and result of a task.
@@ -175,8 +179,8 @@ public sealed class SubagentManager : IDisposable, IAsyncDisposable
     }
 
     /// <summary>
-    /// Sends a follow-up instruction to a running task. The message is delivered at the
-    /// subagent's next turn boundary.
+    /// Sends a follow-up instruction to a running task. The message is delivered after the
+    /// subagent's current turn finishes.
     /// </summary>
     /// <param name="id">The task id.</param>
     /// <param name="message">The instruction to deliver.</param>
@@ -203,7 +207,7 @@ public sealed class SubagentManager : IDisposable, IAsyncDisposable
         return true;
     }
 
-    private async Task RunTaskWithTrackingAsync(string id, SubagentTask task, bool acquired)
+    private async Task RunTaskWithTrackingAsync(SubagentTask task, bool acquired)
     {
         // Yield so Start can return before a fast executor completes the task.
         await Task.Yield();
@@ -238,7 +242,16 @@ public sealed class SubagentManager : IDisposable, IAsyncDisposable
                 .RunAsync(task, linked.Token)
                 .ConfigureAwait(false);
 
-            if (result.Cancelled || task.Token.IsCancellationRequested)
+            // The real executor (AgentEngine) reports cancellation as a Cancelled outcome
+            // instead of throwing, so a timeout must be detected from the timer here;
+            // otherwise it would be indistinguishable from a user cancellation.
+            var timedOut = timeoutCts?.IsCancellationRequested == true;
+
+            if (task.Token.IsCancellationRequested)
+                task.MarkCancelled(result);
+            else if (result.Cancelled && timedOut)
+                task.MarkFailed($"Timed out after {task.Definition.TimeoutSeconds}s.");
+            else if (result.Cancelled)
                 task.MarkCancelled(result);
             else
                 task.MarkCompleted(result);
