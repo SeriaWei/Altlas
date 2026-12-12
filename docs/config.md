@@ -75,7 +75,7 @@ models under the same provider only need their `Id`.
 | `ApiKey` | Provider | ✅ | API key. Supports `"${ENV_VAR}"` expansion and placeholders (see Secrets) |
 | `Api` | Provider | ❌ | `"openai-responses"` (Responses API) or `"openai-completions"` (default) |
 | `Headers` | Provider | ❌ | Default headers for all models in the provider |
-| `Compat` | Provider | ❌ | Endpoint compatibility overrides (`SupportsDeveloperRole`, `MaxTokensField`) |
+| `Compat` | Provider | ❌ | Endpoint compatibility overrides (`SupportsDeveloperRole`, `MaxTokensField`, `ReasoningFields`) |
 | `Id` | Model | ✅ | Model ID sent to the API |
 | `Name` | Model | ❌ | Display name (defaults to `Id`) |
 | `MaxContextTokens` | Model | ❌ | Context window for compression threshold (defaults to 128000) |
@@ -116,6 +116,7 @@ Some OpenAI-compatible endpoints deviate from the standard. Use `Compat` on the 
 |---|---|---|
 | `SupportsDeveloperRole` | `true` | Endpoint accepts the `developer` role (reasoning models' system prompts). Note: Microsoft's SDK auto-detects from URL; flag stored for documentation. |
 | `MaxTokensField` | auto | `max_completion_tokens` (OpenAI new) or `max_tokens` (standard). |
+| `ReasoningFields` | built-in | Extra assistant-message field names that carry thinking text. Built-in defaults: `reasoning` (SenseNova), `thinking` (Ollama). Only needed for other names, e.g. `"ReasoningFields": ["thought"]`. |
 
 ### Supported effort levels (`SupportsReasoningEffort`)
 

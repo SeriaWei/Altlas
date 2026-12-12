@@ -176,7 +176,8 @@ public sealed class SubagentFactory
                     },
                     instructions: instructions,
                     onText: chunk => task.EmitTextDelta(chunk),
-                    guard: guard);
+                    guard: guard,
+                    extraReasoningFields: subagentProvider.Compat?.ReasoningFields);
 
                 engine.ThinkingEffort = subagentModel.ThinkingEffort;
                 engine.SupportedEfforts = subagentModel.ThinkingEfforts;

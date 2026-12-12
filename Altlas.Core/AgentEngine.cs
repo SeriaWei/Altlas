@@ -90,7 +90,8 @@ public class AgentEngine : IDisposable
         ToolGuard? guard = null,
         Action<CompressionReport>? onCompression = null,
         ToolRecorder? recorder = null,
-        IChatClient? compactionChatClient = null)
+        IChatClient? compactionChatClient = null,
+        IEnumerable<string>? extraReasoningFields = null)
     {
         // Compaction may be configured to use a cheaper model; fall back to the active one.
         _rawChatClient = compactionChatClient ?? chatClient;
@@ -102,7 +103,7 @@ public class AgentEngine : IDisposable
         _turnTracker = new TurnTrackingChatClient(sizeGuard);
         _chatClient = onThinking is null
             ? _turnTracker
-            : new ThinkingRevealChatClient(_turnTracker, onThinking);
+            : new ThinkingRevealChatClient(_turnTracker, onThinking, extraReasoningFields);
         _onText = onText;
         _onCompression = onCompression;
 

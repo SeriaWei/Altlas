@@ -139,6 +139,14 @@ public sealed class CompatConfig
     /// "max_completion_tokens" (OpenAI new) or "max_tokens" (standard).
     /// </summary>
     public string? MaxTokensField { get; set; }
+
+    /// <summary>
+    /// Additional assistant-message field names that carry thinking text, for
+    /// endpoints that deviate from OpenAI's "reasoning_content" convention.
+    /// Combined with the built-in defaults ("reasoning", "thinking"), so it is
+    /// only needed for other names.
+    /// </summary>
+    public List<string>? ReasoningFields { get; set; }
 }
 
 /// <summary>

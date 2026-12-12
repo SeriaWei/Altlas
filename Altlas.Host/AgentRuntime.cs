@@ -159,7 +159,8 @@ public sealed class AgentRuntime : IDisposable
             guard: Guard,
             onCompression: report => _onCompression?.Invoke(report),
             recorder: _recorder,
-            compactionChatClient: CompactionChatClient);
+            compactionChatClient: CompactionChatClient,
+            extraReasoningFields: Provider.Compat?.ReasoningFields);
 
         engine.ThinkingEffort = Model.ThinkingEffort;
         engine.SupportedEfforts = Model.ThinkingEfforts;

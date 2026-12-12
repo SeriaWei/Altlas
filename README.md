@@ -251,122 +251,13 @@ Resume with `/resume <id>` inside Altlas, `--resume <id>`, or `--continue` for t
 | `Grep` | Search file contents by regex; supports `include` glob, `-i`, `-C`, `-l` |
 | `Glob` | Find files by glob pattern (`**`, `*`, `?`, `{a,b}`) |
 
-## Project Structure
-
-```
-Altlas/
-├── Altlas.Core/          # Agent engine, session management, config
-│   ├── AgentEngine.cs         # Agent loop: streaming answer + thinking, cancellation, TurnResult
-│   ├── SessionManager.cs      # Dual-history compression, token estimate, tool-call history
-│   ├── SessionStore.cs        # Per-workspace session persistence (JSONL)
-│   ├── FileSnapshotStore.cs   # Pre-change snapshots backing /undo
-│   ├── ToolGuard.cs           # Snapshots + observer notification per tool call
-│   ├── ToolPolicy.cs          # Which tools mutate files, path extraction
-│   ├── ToolArguments.cs       # Reads AIFunctionArguments (values arrive as JsonElement)
-│   ├── ToolCallLogger.cs      # Wraps tools, reports calls/results
-│   ├── ChatClientFactory.cs   # OpenAI-compatible client factory
-│   ├── Configuration/
-│   │   ├── ModelConfig.cs        # Provider/model config models
-│   │   ├── SecretResolver.cs     # ${VAR} / ${VAR:-default} expansion
-│   │   ├── UserAuthStore.cs      # ~/.altlas/auth.json loader
-│   │   └── CredentialResolver.cs # Key precedence: literal → env → auth file
-│   ├── AgentsMdLoader.cs      # AGENTS.md discovery & loading
-│   ├── EnvironmentInfoBuilder.cs # OS/shell detection for the system prompt
-│   ├── ThinkingRevealChatClient.cs # Streams reasoning content to the UI
-│   └── ToolResultFormatter.cs # IToolFormatter + ToolRegistration record
-├── Altlas.Tools/         # Built-in tools
-│   ├── ReadFileTool.cs
-│   ├── WriteFileTool.cs
-│   ├── EditFileTool.cs
-│   ├── FilePatchTool.cs
-│   ├── ExecuteCommandTool.cs  # EncodedCommand on Windows; kills the tree on timeout
-│   ├── BackgroundCommandTool.cs  # Tool surface: start / poll / list / kill / cleanup
-│   ├── BackgroundCommandManager.cs # Process lifetime, output pumping, tree-kill
-│   ├── GrepTool.cs
-│   ├── GlobTool.cs
-│   └── ToolRegistry.cs
-├── Altlas.Ui/            # Presentation layer (Spectre.Console)
-│   ├── ConsoleCapabilities.cs # ANSI / Unicode / interactivity detection, UTF-8 + VT setup
-│   ├── IRenderer.cs           # UI contract used by the REPL
-│   ├── SpectreRenderer.cs     # Panels, tables, rules, spinner, streaming output
-│   ├── MarkdownStreamRenderer.cs # Incremental Markdown → styled lines
-│   ├── LineEditor.cs          # History, Tab completion, editing keys
-│   ├── HistoryStore.cs        # ~/.altlas/history
-│   └── Theme.cs               # Glyphs (ASCII fallback) and ANSI helpers
-├── Altlas.Cli/           # CLI entry point
-│   ├── Program.cs             # Argument parsing, startup, one-shot mode, `init`
-│   ├── CliOptions.cs          # Option parsing
-│   ├── AgentRuntime.cs        # (moved to Altlas.Host)
-│   ├── Repl.cs                # Loop, commands, status line, Ctrl+C
-│   ├── CommandRegistry.cs     # Commands, aliases, typo suggestions
-│   └── ToolPresentation.cs    # Renderer bridge for tool traffic
-│   └── appsettings.json
-├── Altlas.Host/          # Headless engine host (class library)
-│   ├── AgentRuntime.cs        # Model/session/engine state, rebuilt on switch
-│   ├── ModelManager.cs        # Provider/model selection
-│   ├── ConfigLocator.cs       # Config resolution order + template
-│   └── SubagentFactory.cs     # Background subagent construction
-├── Altlas.Gui/           # Desktop GUI (Avalonia 12 + CommunityToolkit.Mvvm)
-│   ├── Models/                # ChatItem hierarchy: User / Assistant / Thinking / ToolCall / System
-│   ├── Services/
-│   │   └── AgentSessionService.cs  # Main-thread-safe facade over AgentRuntime (events)
-│   ├── ViewModels/
-│   │   ├── MainViewModel.cs        # Chat flow, sessions, models, background tasks, diff
-│   │   └── ChatItemCollection.cs
-│   ├── Views/
-│   │   ├── MainWindow.axaml/.cs
-│   │   └── (chat bubbles, tool cards, input bar)
-│   ├── Behaviors/ Converters/ Styles/
-│   └── Altlas.Gui.csproj
-└── Altlas.Tests/         # Unit tests (322 tests)
-    ├── AgentEngineTests.cs
-    ├── AgentStreamingTests.cs
-    ├── AgentsMdLoaderTests.cs
-    ├── BackgroundCommandTests.cs
-    ├── CliTests.cs
-    ├── CredentialTests.cs
-    ├── EnvironmentInfoBuilderTests.cs
-    ├── LineEditorTests.cs
-    ├── MarkdownStreamRendererTests.cs
-    ├── ModelConfigTests.cs
-    ├── RendererTests.cs
-    ├── SessionManagerTests.cs
-    ├── SessionStoreTests.cs
-    ├── ToolArgumentsTests.cs
-    ├── ToolCallLoggerTests.cs
-    ├── ToolFormatterTests.cs
-    ├── ToolGuardTests.cs
-    └── ToolTests.cs
-```
-```csharp
-namespace Altlas.Tools;
-
-public sealed class MyCustomTool
-{
-    public Task<string> DoSomething(string input)
-    {
-        return Task.FromResult($"Result: {input}");
-    }
-}
-```
-
-2. Register it in `ToolRegistry.CreateTools()`:
-
-```csharp
-var myTool = AIFunctionFactory.Create(
-    typeof(MyCustomTool).GetMethod(nameof(MyCustomTool.DoSomething))!,
-    new MyCustomTool(),
-    name: "MyCustomTool",
-    description: "Does something useful.");
-```
-
 ## Running Tests
 
 ```bash
 dotnet test
 ```
 
-376 tests cover the engine, tools, configuration, session persistence, compaction,
+The suite covers the engine, tools, configuration, session persistence, compaction,
 the renderer, Markdown streaming, the line editor, snapshots and CLI parsing.
 
 See `docs/ux-research-and-plan.md` for the UX audit that motivated these changes.
