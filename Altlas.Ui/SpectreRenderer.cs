@@ -38,6 +38,14 @@ public sealed class SpectreRenderer : IRenderer
     private bool _spinnerVisible;
     private DateTime _lastActivityUtc = DateTime.UtcNow;
 
+    /// <summary>Drives the live countdown shown while waiting out a 429 backoff.</summary>
+    private const int RateLimitTickMs = 250;
+
+    private CancellationTokenSource? _rateLimitCts;
+    private Task? _rateLimitTask;
+    private DateTime _rateLimitDeadline;
+    private bool _rateLimitLineOpen;
+
     private bool _thinkingActive;
     private bool _answerActive;
     private bool _disposed;
@@ -286,6 +294,35 @@ public sealed class SpectreRenderer : IRenderer
 
     public void Warn(string message) => Emit(message, Theme.ResultWarn.TrimEnd(), Capabilities.Ansi ? Ansi.BoldYellow : PlainText);
 
+    public void RateLimitRetry(RateLimitRetryInfo info)
+    {
+        // No ANSI (redirected output, plain console): a redrawing line would corrupt the
+        // log, so show the static notice instead.
+        if (!Capabilities.Ansi || !Capabilities.Interactive)
+        {
+            Warn(info.ToNotice());
+            return;
+        }
+
+        lock (_gate)
+        {
+            if (_disposed)
+                return;
+
+            FinalizeRateLimitLocked();
+
+            // The idle spinner would draw over this line; stay quiet until the wait ends.
+            _spinnerLabel = null;
+
+            _rateLimitLineOpen = true;
+            var icon = Ansi.BoldYellow(Theme.ResultWarn.TrimEnd());
+            _raw.Write($"  {icon} {Ansi.BoldYellow(info.ToNotice())}");
+            _raw.Flush();
+
+            StartRateLimitCountdown(info);
+        }
+    }
+
     public void Error(string message) => Emit(message, Theme.ResultFail.TrimEnd(), Capabilities.Ansi ? Ansi.BoldRed : PlainText);
 
     public void Write(string text)
@@ -321,6 +358,8 @@ public sealed class SpectreRenderer : IRenderer
     {
         lock (_gate)
         {
+            // Anything else being written must first close the open countdown line.
+            FinalizeRateLimitLocked();
             ClearSpinnerLocked();
             write();
         }
@@ -339,11 +378,91 @@ public sealed class SpectreRenderer : IRenderer
     {
         lock (_gate)
         {
+            FinalizeRateLimitLocked();
             ClearSpinnerLocked();
             _lastActivityUtc = DateTime.UtcNow;
             if (label is not null)
                 _spinnerLabel = label;
         }
+    }
+
+    /// <summary>
+    /// Starts the task that redraws the rate-limit line with the remaining seconds until
+    /// the wait elapses, then closes the line.
+    /// </summary>
+    private void StartRateLimitCountdown(RateLimitRetryInfo info)
+    {
+        var cts = new CancellationTokenSource();
+        _rateLimitCts = cts;
+        _rateLimitDeadline = DateTime.UtcNow + info.Delay;
+        var token = cts.Token;
+
+        _rateLimitTask = Task.Run(async () =>
+        {
+            try
+            {
+                // Poll often so the line closes promptly, but only redraw when the whole
+                // second changes: the countdown reads 5s, 4s, 3s, ... with no decimals.
+                var lastShown = -1;
+
+                while (!token.IsCancellationRequested)
+                {
+                    var remaining = _rateLimitDeadline - DateTime.UtcNow;
+                    if (remaining <= TimeSpan.Zero)
+                        break;
+
+                    var shown = (int)Math.Ceiling(remaining.TotalSeconds);
+                    if (shown == lastShown)
+                    {
+                        await Task.Delay(RateLimitTickMs, token);
+                        continue;
+                    }
+
+                    lastShown = shown;
+
+                    lock (_gate)
+                    {
+                        if (_disposed || token.IsCancellationRequested)
+                            break;
+
+                        var icon = Ansi.BoldYellow(Theme.ResultWarn.TrimEnd());
+                        _raw.Write($"\r{Ansi.ClearToEndOfLine}  {icon} {Ansi.BoldYellow(info.ToNotice(remaining))}");
+                        _raw.Flush();
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // A broken pipe or a cancelled task must not take the agent down.
+            }
+            finally
+            {
+                lock (_gate)
+                {
+                    // A newer notice (or a renderer write) may already have replaced this one.
+                    if (ReferenceEquals(_rateLimitCts, cts))
+                        FinalizeRateLimitLocked();
+                }
+            }
+        });
+    }
+
+    /// <summary>Closes the countdown line, if one is still open. Caller must hold the gate.</summary>
+    private void FinalizeRateLimitLocked()
+    {
+        if (_rateLimitTask is null)
+            return;
+
+        _rateLimitCts?.Cancel();
+        _rateLimitTask = null;
+        _rateLimitCts = null;
+
+        if (!_rateLimitLineOpen)
+            return;
+
+        _rateLimitLineOpen = false;
+        _raw.Write(Environment.NewLine);
+        _raw.Flush();
     }
 
     private void EnsureSpinner()
@@ -434,6 +553,7 @@ public sealed class SpectreRenderer : IRenderer
         {
             _spinnerLabel = null;
             ClearSpinnerLocked();
+            FinalizeRateLimitLocked();
         }
 
         StopSpinner();

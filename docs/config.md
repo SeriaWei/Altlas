@@ -24,6 +24,8 @@ Edit the file that is actually loaded — `/config` inside Altlas prints its pat
 | `DefaultModel` | string | `""` | Model reference for the main session, `"provider:model"` or bare `"model"` |
 | `CompressionThreshold` | number | `0.7` | Context usage ratio (0–1) that triggers compaction |
 | `CompactionModel` | string? | null | Cheaper model used for compaction summaries; null = active model |
+| `RateLimitMaxRetries` | number | `5` | Retries after the initial attempt when a provider answers HTTP 429; `0` disables retrying |
+| `RateLimitBaseDelaySeconds` | number | `5` | Seconds to wait before the first 429 retry; the wait doubles each retry (5s, 10s, 20s, …) |
 | `WorkingDirectory` | string | `.` | Base directory for file/shell tools and AGENTS.md discovery |
 | `Subagents` | array | `[]` | Named subagent definitions (see below) |
 
@@ -51,6 +53,8 @@ Complete example:
   "DefaultModel": "openai:gpt-4o",
   "CompressionThreshold": 0.7,
   "CompactionModel": "deepseek:deepseek-chat",
+  "RateLimitMaxRetries": 5,
+  "RateLimitBaseDelaySeconds": 5,
   "WorkingDirectory": ".",
   "Subagents": [
     {
@@ -63,6 +67,27 @@ Complete example:
   ]
 }
 ```
+
+## Rate-limit retries (HTTP 429)
+
+Providers answer `429` when a quota or rate limit is hit (`quota_exceeded_error`, and
+similar). Altlas does not surface that immediately: `RetryingChatClient` wraps every chat
+client and waits it out with exponential backoff, honouring a `Retry-After` header when the
+provider sends one. Each wait is capped at five minutes so a large `Retry-After` cannot stall
+a turn forever.
+
+Every retry is announced before the wait starts. In the CLI the notice lives on one
+line and ticks down the remaining seconds ("retry 2/5 in 10s" → "… in 9s" → …), so a
+slow provider never looks frozen; the GUI shows the same notice as a transcript line:
+
+```
+⚠ Rate limited (HTTP 429) — retry 2/5 in 10s: quota_exceeded_error: 8
+```
+
+Tune the behaviour with `RateLimitMaxRetries` and `RateLimitBaseDelaySeconds` (defaults 5 and
+5 seconds, giving waits of 5s, 10s, 20s, 40s, 80s). Retries in a running subagent are announced
+the same way. A 429 that arrives after the model has already streamed part of its answer is
+**not** retried, because replaying the request would duplicate the output.
 
 ## Provider / model fields
 

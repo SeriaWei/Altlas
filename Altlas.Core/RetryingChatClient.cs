@@ -2,9 +2,44 @@ using System.ClientModel;
 using System.Globalization;
 using System.Net;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using Microsoft.Extensions.AI;
 
 namespace Altlas.Core;
+
+/// <summary>
+/// Details of one rate-limit retry, handed to the UI right before the delay elapses so
+/// the user sees what is happening instead of a silent pause.
+/// </summary>
+/// <param name="Attempt">1-based retry number (1 = first retry after the failed request).</param>
+/// <param name="MaxRetries">Total retries configured for this client.</param>
+/// <param name="Delay">How long the client will wait before the next attempt.</param>
+/// <param name="Detail">Provider message behind the 429, when one could be extracted.</param>
+public sealed record RateLimitRetryInfo(int Attempt, int MaxRetries, TimeSpan Delay, string? Detail)
+{
+    /// <summary>
+    /// One-line status shown by both front ends, e.g.
+    /// "Rate limited (HTTP 429) — retry 2/5 in 10s: quota_exceeded_error: 8".
+    /// The countdown ticks whole seconds, so no decimal point is ever shown.
+    /// </summary>
+    /// <param name="remaining">
+    /// Seconds still to wait; pass a shrinking value to render a live countdown
+    /// ("... in 4s" redrawn every tick) instead of the static wait.
+    /// </param>
+    public string ToNotice(TimeSpan? remaining = null)
+    {
+        var seconds = remaining is { } left && left > TimeSpan.Zero
+            ? Math.Ceiling(left.TotalSeconds)
+            : Delay.TotalSeconds;
+
+        var shown = seconds >= 10
+            ? seconds.ToString("0", CultureInfo.InvariantCulture)
+            : seconds.ToString("0.#", CultureInfo.InvariantCulture);
+
+        var notice = $"Rate limited (HTTP 429) \u2014 retry {Attempt}/{MaxRetries} in {shown}s";
+        return string.IsNullOrWhiteSpace(Detail) ? notice : $"{notice}: {Detail}";
+    }
+}
 
 /// <summary>
 /// Wraps an <see cref="IChatClient"/> and retries requests that fail with HTTP 429
@@ -14,10 +49,13 @@ namespace Altlas.Core;
 public sealed class RetryingChatClient : DelegatingChatClient
 {
     /// <summary>Number of retries performed after the initial attempt.</summary>
-    public const int DefaultMaxRetries = 3;
+    public const int DefaultMaxRetries = 5;
 
     /// <summary>Delay before the first retry. Later retries double this value.</summary>
-    public static readonly TimeSpan DefaultBaseDelay = TimeSpan.FromSeconds(2);
+    public static readonly TimeSpan DefaultBaseDelay = TimeSpan.FromSeconds(5);
+
+    /// <summary>Upper bound for any single wait, so a large Retry-After cannot stall a turn.</summary>
+    public static readonly TimeSpan MaxDelay = TimeSpan.FromMinutes(5);
 
     private const int TooManyRequests = 429;
 
@@ -26,10 +64,11 @@ public sealed class RetryingChatClient : DelegatingChatClient
     private readonly Func<TimeSpan, CancellationToken, Task> _delay;
 
     /// <summary>
-    /// Optional callback invoked before each retry with the 1-based retry number
-    /// and the delay that is about to be applied.
+    /// Optional callback invoked before each retry, carrying the retry number, the
+    /// configured limit, the delay about to be applied, and the provider's message.
+    /// May fire on a worker thread.
     /// </summary>
-    public Action<int, TimeSpan>? OnRetry { get; set; }
+    public Action<RateLimitRetryInfo>? OnRetry { get; set; }
 
     /// <param name="innerClient">The client to wrap.</param>
     /// <param name="maxRetries">Maximum number of retries after the initial attempt.</param>
@@ -145,18 +184,97 @@ public sealed class RetryingChatClient : DelegatingChatClient
     private async Task DelayBeforeRetryAsync(int attempt, Exception ex, CancellationToken ct)
     {
         var delay = GetDelay(attempt, ex);
-        OnRetry?.Invoke(attempt + 1, delay);
+        OnRetry?.Invoke(new RateLimitRetryInfo(
+            attempt + 1,
+            _maxRetries,
+            delay,
+            Summarize(ex)));
+
         await _delay(delay, ct).ConfigureAwait(false);
     }
 
     private TimeSpan GetDelay(int attempt, Exception ex)
     {
-        if (GetRetryAfter(ex) is { } retryAfter)
-            return retryAfter;
+        var delay = GetRetryAfter(ex) is { } retryAfter
+            ? retryAfter
+            : ExponentialDelay(attempt);
 
-        // Exponential backoff: baseDelay * 2^attempt, capped at five minutes.
+        // Neither a provider-supplied Retry-After nor our own backoff may outrun MaxDelay.
+        return delay > MaxDelay ? MaxDelay : delay;
+    }
+
+    private TimeSpan ExponentialDelay(int attempt)
+    {
         var ticks = _baseDelay.Ticks * Math.Pow(2, attempt);
-        return TimeSpan.FromTicks((long)Math.Min(ticks, TimeSpan.FromMinutes(5).Ticks));
+        return TimeSpan.FromTicks((long)Math.Min(ticks, MaxDelay.Ticks));
+    }
+
+    /// <summary>
+    /// Best one-line explanation of the failure: the provider's own error from the
+    /// response body when it has one, otherwise the exception message. Collapsed to a
+    /// single line and capped in length, e.g. "quota_exceeded_error: 8".
+    /// </summary>
+    private static string? Summarize(Exception ex)
+    {
+        var detail = GetProviderError(ex) ?? ex.Message;
+        if (string.IsNullOrWhiteSpace(detail))
+            return null;
+
+        // Providers may embed newlines or a full JSON body; collapse it to a single line.
+        var line = string.Join(' ', detail
+            .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            .Trim();
+
+        if (line.Length == 0)
+            return null;
+
+        const int maxLength = 160;
+        return line.Length <= maxLength ? line : line[..maxLength] + "\u2026";
+    }
+
+    /// <summary>
+    /// Reads <c>error.message</c> (falling back to <c>error.code</c>/<c>error.type</c>)
+    /// out of a 429 response body, which is where OpenAI-compatible providers put the
+    /// reason for the rejection.
+    /// </summary>
+    private static string? GetProviderError(Exception? ex)
+    {
+        for (var current = ex; current is not null; current = current.InnerException)
+        {
+            if (current is not ClientResultException clientException)
+                continue;
+
+            try
+            {
+                var content = clientException.GetRawResponse()?.Content;
+                if (content is null)
+                    continue;
+
+                using var document = JsonDocument.Parse(content.ToString());
+                if (document.RootElement.ValueKind != JsonValueKind.Object
+                    || !document.RootElement.TryGetProperty("error", out var error)
+                    || error.ValueKind != JsonValueKind.Object)
+                {
+                    continue;
+                }
+
+                foreach (var field in new[] { "message", "code", "type" })
+                {
+                    if (error.TryGetProperty(field, out var value)
+                        && value.ValueKind == JsonValueKind.String
+                        && !string.IsNullOrWhiteSpace(value.GetString()))
+                    {
+                        return value.GetString();
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // Not JSON, or the body was not buffered: fall back to the exception message.
+            }
+        }
+
+        return null;
     }
 
     /// <summary>Returns true when the exception (or anything it wraps) is an HTTP 429.</summary>

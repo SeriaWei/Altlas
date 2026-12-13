@@ -1,5 +1,7 @@
 using Altlas.Core;
 
+using Altlas.Core;
+
 namespace Altlas.Ui;
 
 /// <summary>Everything the welcome banner needs to know about the running session.</summary>
@@ -78,6 +80,13 @@ public interface IRenderer : IDisposable
 
     /// <summary>Reports a tool result.</summary>
     void ToolResult(string toolName, string summary, TimeSpan elapsed, ToolOutcome outcome);
+
+    /// <summary>
+    /// Announces a rate-limit retry. An ANSI terminal gets a live countdown on one line
+    /// ("retry 1/5 in 5s" redrawn every tick until the wait elapses); anything else gets
+    /// the static one-line notice.
+    /// </summary>
+    void RateLimitRetry(RateLimitRetryInfo info);
 
     // --- Messages ---
 

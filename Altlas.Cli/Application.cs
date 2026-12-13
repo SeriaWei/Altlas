@@ -98,7 +98,11 @@ public static class Application
                 location,
                 credentials,
                 workingDirectory,
-                toolObserver: new RendererToolObserver(renderer));
+                toolObserver: new RendererToolObserver(renderer),
+                // A 429 backoff can take tens of seconds; announce it and tick the
+                // remaining seconds on one live line instead of letting the turn look
+                // frozen until the provider finally answers (or gives up).
+                onRateLimitRetry: info => renderer.RateLimitRetry(info));
         }
         catch (InvalidOperationException ex)
         {

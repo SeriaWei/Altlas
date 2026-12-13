@@ -177,6 +177,27 @@ public sealed class AppConfig
     public string? CompactionModel { get; set; }
 
     /// <summary>
+    /// Retries performed after the initial attempt when a provider answers HTTP 429
+    /// (rate limited / quota exceeded). Each retry waits longer than the previous one
+    /// (exponential backoff, starting at <see cref="RateLimitBaseDelaySeconds"/>).
+    /// Set to 0 to disable retrying.
+    /// </summary>
+    public int RateLimitMaxRetries { get; set; } = RetryingChatClient.DefaultMaxRetries;
+
+    /// <summary>
+    /// Seconds to wait before the first 429 retry; the wait doubles on every retry.
+    /// </summary>
+    public double RateLimitBaseDelaySeconds { get; set; } =
+        RetryingChatClient.DefaultBaseDelay.TotalSeconds;
+
+    /// <summary><see cref="RateLimitMaxRetries"/> clamped to a usable value.</summary>
+    public int EffectiveRateLimitMaxRetries => Math.Max(0, RateLimitMaxRetries);
+
+    /// <summary><see cref="RateLimitBaseDelaySeconds"/> clamped to a usable value.</summary>
+    public TimeSpan EffectiveRateLimitBaseDelay =>
+        TimeSpan.FromSeconds(Math.Max(0, RateLimitBaseDelaySeconds));
+
+    /// <summary>
     /// Working directory for file tools.
     /// </summary>
     public string WorkingDirectory { get; set; } = Environment.CurrentDirectory;

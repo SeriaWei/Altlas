@@ -98,6 +98,65 @@ public class RetryingChatClientTests
     }
 
     [Fact]
+    public async Task GetResponseAsync_CapsOversizedRetryAfter()
+    {
+        var response429 = new FakePipelineResponse(429);
+        response429.SetHeader("Retry-After", "7200");
+
+        var inner = new FlakyChatClient(attempt => attempt == 1
+            ? throw new ClientResultException(response429, null)
+            : new ChatResponse(new ChatMessage(ChatRole.Assistant, "ok")));
+        var delays = new List<TimeSpan>();
+        var client = new RetryingChatClient(inner, delay: RecordDelay(delays));
+
+        await client.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")]);
+
+        // A provider asking for two hours must not stall the turn for that long.
+        Assert.Equal([RetryingChatClient.MaxDelay], delays);
+    }
+
+    [Fact]
+    public async Task OnRetry_ReportsAttemptLimitAndDelay()
+    {
+        var inner = new FlakyChatClient(attempt => attempt <= 2
+            ? throw RateLimited()
+            : new ChatResponse(new ChatMessage(ChatRole.Assistant, "ok")));
+
+        var notices = new List<RateLimitRetryInfo>();
+        var client = new RetryingChatClient(
+            inner,
+            maxRetries: 4,
+            baseDelay: TimeSpan.FromSeconds(3),
+            delay: RecordDelay([]))
+        {
+            OnRetry = notices.Add,
+        };
+
+        await client.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")]);
+
+        Assert.Equal([1, 2], notices.Select(n => n.Attempt));
+        Assert.All(notices, n => Assert.Equal(4, n.MaxRetries));
+        Assert.Equal([TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(6)], notices.Select(n => n.Delay));
+        // The provider's message travels with the notice so the user knows why.
+        Assert.Contains("rate limited", notices[0].Detail, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void RateLimitRetryInfo_FormatsNoticeForTheUi()
+    {
+        var info = new RateLimitRetryInfo(
+            2, 5, TimeSpan.FromSeconds(4), "HTTP 429 (quota_exceeded_error: 8)");
+
+        Assert.Equal(
+            "Rate limited (HTTP 429) \u2014 retry 2/5 in 4s: HTTP 429 (quota_exceeded_error: 8)",
+            info.ToNotice());
+
+        Assert.Equal(
+            "Rate limited (HTTP 429) \u2014 retry 1/5 in 1.5s",
+            new RateLimitRetryInfo(1, 5, TimeSpan.FromSeconds(1.5), null).ToNotice());
+    }
+
+    [Fact]
     public async Task Streaming_RetriesWhenFailureHappensBeforeAnyOutput()
     {
         var inner = new FlakyStreamingChatClient();

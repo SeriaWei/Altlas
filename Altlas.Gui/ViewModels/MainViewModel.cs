@@ -148,9 +148,19 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 return ErrorVm($"'{location.Path}' defines no providers.");
 
             var credentials = CredentialResolver.Resolve(config);
-            var runtime = new AgentRuntime(config, location, credentials, workingDirectory);
+
+            // The runtime (and therefore its chat clients) is built before the view model
+            // exists, so relay rate-limit notices through a holder wired up right below.
+            Action<RateLimitRetryInfo>? relay = null;
+            var runtime = new AgentRuntime(
+                config,
+                location,
+                credentials,
+                workingDirectory,
+                onRateLimitRetry: info => relay?.Invoke(info));
             var service = new AgentSessionService(runtime);
             var vm = new MainViewModel(service);
+            relay = info => vm.AddSystemNotice(info.ToNotice(), SystemNoticeKind.Warning);
             vm.Initialize();
             return vm;
         }
@@ -209,6 +219,13 @@ public partial class MainViewModel : ObservableObject, IDisposable
         if (Dispatcher.UIThread.CheckAccess()) a();
         else Dispatcher.UIThread.Post(a);
     }
+
+    /// <summary>
+    /// Appends a system notice to the transcript from outside the UI thread.
+    /// Used for rate-limit retries, which surface while a turn is still running.
+    /// </summary>
+    public void AddSystemNotice(string text, SystemNoticeKind kind) => OnUi(() =>
+        Items.Add(new SystemMessageItem(text, kind)));
 
     private void OnTurnStarted() => OnUi(() =>
     {

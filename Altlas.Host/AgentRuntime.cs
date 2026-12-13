@@ -26,7 +26,8 @@ public sealed class AgentRuntime : IDisposable
         ConfigLocation configLocation,
         CredentialResolution credentials,
         string workingDirectory,
-        IToolObserver? toolObserver = null)
+        IToolObserver? toolObserver = null,
+        Action<RateLimitRetryInfo>? onRateLimitRetry = null)
     {
         Config = config;
         ConfigLocation = configLocation;
@@ -38,7 +39,10 @@ public sealed class AgentRuntime : IDisposable
         Background = new BackgroundCommandManager(workingDirectory);
 
         // Build subagent infrastructure via the factory
-        _subagentFactory = new SubagentFactory(config, workingDirectory);
+        _subagentFactory = new SubagentFactory(config, workingDirectory)
+        {
+            OnRateLimitRetry = onRateLimitRetry,
+        };
         var subagentDefinitions = _subagentFactory.BuildDefinitions();
         var subagentRunner = _subagentFactory.BuildRunner();
         Subagents = new SubagentManager(subagentRunner);
@@ -56,7 +60,10 @@ public sealed class AgentRuntime : IDisposable
             Guard.AddObserver(toolObserver);
 
         // Initialize model via ModelManager
-        _models = new ModelManager(config);
+        _models = new ModelManager(config)
+        {
+            OnRateLimitRetry = onRateLimitRetry,
+        };
         _models.Initialize();
 
         Session = new SessionManager(config.CompressionThreshold, _models.Model.EffectiveMaxContextTokens);

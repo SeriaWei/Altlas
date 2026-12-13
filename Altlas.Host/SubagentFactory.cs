@@ -50,6 +50,12 @@ public sealed class SubagentFactory
     }
 
     /// <summary>
+    /// Invoked before each rate-limit retry of a subagent's model so the front end can
+    /// show the wait. May fire on a worker thread.
+    /// </summary>
+    public Action<RateLimitRetryInfo>? OnRateLimitRetry { get; set; }
+
+    /// <summary>
     /// Builds subagent definitions from configuration, keyed by name (case-insensitive).
     /// </summary>
     public IReadOnlyDictionary<string, SubagentDefinition> BuildDefinitions()
@@ -123,7 +129,12 @@ public sealed class SubagentFactory
 
             try
             {
-                chatClient = ChatClientFactory.CreateChatClient(subagentProvider, subagentModel);
+                chatClient = ChatClientFactory.CreateChatClient(
+                    subagentProvider,
+                    subagentModel,
+                    _config.EffectiveRateLimitMaxRetries,
+                    _config.EffectiveRateLimitBaseDelay,
+                    OnRateLimitRetry);
                 session = new SessionManager(
                     _config.CompressionThreshold,
                     subagentModel.EffectiveMaxContextTokens);

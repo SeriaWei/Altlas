@@ -18,6 +18,21 @@ public sealed class ModelManager
         _config = config;
     }
 
+    /// <summary>
+    /// Invoked before each rate-limit retry so the front end can show the wait.
+    /// Set before <see cref="Initialize"/>; may fire on a worker thread.
+    /// </summary>
+    public Action<RateLimitRetryInfo>? OnRateLimitRetry { get; set; }
+
+    /// <summary>Builds a client with the configured retry policy and notification hook.</summary>
+    private IChatClient BuildClient(ProviderConfig provider, ModelEntry model) =>
+        ChatClientFactory.CreateChatClient(
+            provider,
+            model,
+            _config.EffectiveRateLimitMaxRetries,
+            _config.EffectiveRateLimitBaseDelay,
+            OnRateLimitRetry);
+
     /// <summary>The currently selected model.</summary>
     public ModelEntry Model { get; private set; } = null!;
 
@@ -59,7 +74,7 @@ public sealed class ModelManager
 
         Model = resolved.Model;
         Provider = resolved.Provider;
-        ChatClient = ChatClientFactory.CreateChatClient(Provider, Model);
+        ChatClient = BuildClient(Provider, Model);
         _compactionClient = CreateCompactionClient();
     }
 
@@ -84,7 +99,7 @@ public sealed class ModelManager
             return null;
         }
 
-        return ChatClientFactory.CreateChatClient(resolved.Value.Provider, resolved.Value.Model);
+        return BuildClient(resolved.Value.Provider, resolved.Value.Model);
     }
 
     /// <summary>
@@ -105,7 +120,7 @@ public sealed class ModelManager
 
         Model = resolved.Value.Model;
         Provider = resolved.Value.Provider;
-        ChatClient = ChatClientFactory.CreateChatClient(Provider, Model);
+        ChatClient = BuildClient(Provider, Model);
         _compactionClient = CreateCompactionClient();
 
         // The previous clients hold an HttpClient; release them now that we switched.

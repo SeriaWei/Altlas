@@ -19,7 +19,21 @@ public static class ChatClientFactory
     /// <summary>
     /// Creates an IChatClient from a provider and model configuration.
     /// </summary>
-    public static IChatClient CreateChatClient(ProviderConfig provider, ModelEntry model)
+    /// <param name="provider">Connection settings (endpoint, key, headers).</param>
+    /// <param name="model">Model to talk to.</param>
+    /// <param name="maxRetries">
+    /// Retries after the initial attempt when the provider answers HTTP 429.
+    /// </param>
+    /// <param name="baseDelay">Initial backoff delay; doubles on each subsequent retry.</param>
+    /// <param name="onRetry">
+    /// Invoked before each retry so the UI can show the wait instead of going silent.
+    /// </param>
+    public static IChatClient CreateChatClient(
+        ProviderConfig provider,
+        ModelEntry model,
+        int maxRetries = RetryingChatClient.DefaultMaxRetries,
+        TimeSpan? baseDelay = null,
+        Action<RateLimitRetryInfo>? onRetry = null)
     {
         OpenAIClientOptions? options = null;
 
@@ -67,9 +81,13 @@ public static class ChatClientFactory
             msChatClient = new HeaderInjectingChatClient(msChatClient, headers);
         }
 
-        // Providers occasionally answer 429 (rate limited); retry those with a delay
-        // before surfacing the failure to the agent loop.
-        return new RetryingChatClient(msChatClient);
+        // Providers occasionally answer 429 (rate limited / quota exceeded); retry those
+        // with a delay before surfacing the failure to the agent loop. The SDK also retries
+        // a 429 a few times on its own, but with no real backoff — the wrapper is what
+        // spaces the attempts out and tells the user about each wait via onRetry.
+        var retrying = new RetryingChatClient(msChatClient, maxRetries, baseDelay);
+        retrying.OnRetry = onRetry;
+        return retrying;
     }
 
     /// <summary>

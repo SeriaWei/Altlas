@@ -141,4 +141,46 @@ public class RendererTests
         Assert.Contains("WriteFile", text);
         Assert.Contains("failed", text);
     }
+
+    [Fact]
+    public void RateLimitRetry_PlainConsole_ShowsStaticNotice()
+    {
+        var (renderer, writer) = Create();
+
+        var text = Output(renderer, writer, r =>
+            r.RateLimitRetry(new RateLimitRetryInfo(1, 5, TimeSpan.FromSeconds(5), "quota_exceeded_error: 8")));
+
+        Assert.Contains("Rate limited (HTTP 429) — retry 1/5 in 5s: quota_exceeded_error: 8", text);
+    }
+
+    [Fact]
+    public void RateLimitRetry_AnsiConsole_CountsDownOnOneLineThenClosesIt()
+    {
+        var writer = new StringWriter();
+        var renderer = new SpectreRenderer(
+            new ConsoleCapabilities(Ansi: true, Unicode: false, Interactive: true, Width: 80, Height: 24),
+            writer);
+
+        renderer.RateLimitRetry(
+            new RateLimitRetryInfo(2, 5, TimeSpan.FromSeconds(2), "quota_exceeded_error: 8"));
+
+        // Let the countdown tick past the first whole second.
+        Thread.Sleep(1200);
+        renderer.Flush();
+        var midWait = writer.ToString();
+
+        Assert.Contains("retry 2/5 in 2s", midWait);
+        Assert.Contains("retry 2/5 in 1s", midWait);   // whole seconds only, no decimals
+        Assert.Contains("\r", midWait);               // the line is redrawn in place
+        Assert.DoesNotContain("in 1.", midWait);
+
+        // After the wait elapses the line is closed, so later output starts on a fresh line.
+        Thread.Sleep(1200);
+        renderer.WriteLine("next output");
+        renderer.Flush();
+
+        var lines = writer.ToString().Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
+        Assert.Equal("next output", lines[^1]);
+        Assert.DoesNotContain("retry 2/5", lines[^1]);
+    }
 }
