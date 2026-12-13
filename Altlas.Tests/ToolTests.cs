@@ -57,12 +57,14 @@ public class ReadFileToolTests
         await File.WriteAllLinesAsync(filePath, new[] { "a", "b", "c", "d", "e" });
 
         var tool = new ReadFileTool(_testDir);
-        var result = await tool.Read("lines.txt", offset: 2, limit: 2);
+        // offset is 1-based and matches the displayed line numbers: offset 3 starts at "c".
+        var result = await tool.Read("lines.txt", offset: 3, limit: 2);
 
         Assert.Contains("3 | c", result);
         Assert.Contains("4 | d", result);
-        Assert.DoesNotContain("a", result.Split('\n').Where(l => l.Contains('|')).ToList());
+        Assert.DoesNotContain("2 | b", result);
         Assert.Contains("total 5 lines", result);
+        Assert.Contains("offset=5", result); // more lines remain: continuation hint
     }
 
     [Fact]
@@ -106,6 +108,101 @@ public class ReadFileToolTests
 
         Assert.Contains("1000 | line999", result);
         Assert.Contains("total 1000 lines", result);
+    }
+
+    [Fact]
+    public async Task Read_LargeFile_TruncatesAtLineCap_WithContinuation()
+    {
+        var filePath = Path.Combine(_testDir, "big.txt");
+        var lines = Enumerable.Range(0, 3000).Select(i => $"line{i}").ToArray();
+        await File.WriteAllLinesAsync(filePath, lines);
+
+        var tool = new ReadFileTool(_testDir);
+        var result = await tool.Read("big.txt");
+
+        Assert.Contains("2000 | line1999", result);
+        Assert.DoesNotContain("2001 |", result);
+        Assert.Contains("total 3000 lines", result);
+        Assert.Contains("offset=2001", result); // tells the model where to continue
+    }
+
+    [Fact]
+    public async Task Read_LimitAboveCap_IsClampedToCap()
+    {
+        var filePath = Path.Combine(_testDir, "big.txt");
+        var lines = Enumerable.Range(0, 3000).Select(i => $"line{i}").ToArray();
+        await File.WriteAllLinesAsync(filePath, lines);
+
+        var tool = new ReadFileTool(_testDir);
+        var result = await tool.Read("big.txt", limit: 5000);
+
+        Assert.Contains("2000 | line1999", result);
+        Assert.DoesNotContain("2001 |", result);
+    }
+
+    [Fact]
+    public async Task Read_OffsetIsOneBased_MatchesDisplayedLineNumbers()
+    {
+        var filePath = Path.Combine(_testDir, "lines.txt");
+        await File.WriteAllLinesAsync(filePath, new[] { "a", "b", "c" });
+
+        var tool = new ReadFileTool(_testDir);
+        var result = await tool.Read("lines.txt", offset: 2, limit: 1);
+
+        Assert.Contains("2 | b", result);
+    }
+
+    [Fact]
+    public async Task Read_ZeroOffset_TreatedAsFirstLine()
+    {
+        var filePath = Path.Combine(_testDir, "lines.txt");
+        await File.WriteAllLinesAsync(filePath, new[] { "a", "b" });
+
+        var tool = new ReadFileTool(_testDir);
+        var result = await tool.Read("lines.txt", offset: 0);
+
+        Assert.Contains("1 | a", result);
+    }
+
+    [Fact]
+    public async Task Read_BinaryFile_ReturnsError()
+    {
+        var filePath = Path.Combine(_testDir, "data.bin");
+        await File.WriteAllBytesAsync(filePath, new byte[] { 0x41, 0x00, 0x42 });
+
+        var tool = new ReadFileTool(_testDir);
+        var result = await tool.Read("data.bin");
+
+        Assert.Contains("[ERROR]", result);
+        Assert.Contains("Binary", result);
+    }
+
+    [Fact]
+    public async Task Read_Utf16FileWithBom_IsDecodedAutomatically()
+    {
+        // Encoding is auto-detected: a UTF-16 BOM wins over the NUL-byte binary
+        // heuristic (its content legitimately contains NUL bytes).
+        var filePath = Path.Combine(_testDir, "utf16.txt");
+        await File.WriteAllTextAsync(filePath, "hello utf16", System.Text.Encoding.Unicode);
+
+        var tool = new ReadFileTool(_testDir);
+        var result = await tool.Read("utf16.txt");
+
+        Assert.DoesNotContain("[ERROR]", result);
+        Assert.Contains("hello utf16", result);
+    }
+
+    [Fact]
+    public async Task Read_VeryLongLine_TruncatedWithMarker()
+    {
+        var filePath = Path.Combine(_testDir, "min.js");
+        await File.WriteAllTextAsync(filePath, new string('x', 50_000));
+
+        var tool = new ReadFileTool(_testDir);
+        var result = await tool.Read("min.js");
+
+        Assert.Contains("...[truncated]", result);
+        Assert.DoesNotContain(new string('x', 40_000), result); // the full line is not echoed
     }
 
     internal void Dispose()
@@ -163,6 +260,21 @@ public class WriteFileToolTests
         await tool.Write(filePath, "absolute content");
 
         Assert.True(File.Exists(filePath));
+    }
+
+    [Fact]
+    public async Task Write_PathBlockedByExistingFile_ReturnsError_InsteadOfThrowing()
+    {
+        // A file standing where a directory must be created used to throw
+        // IOException, which crashed the whole agent run; it must come back
+        // as a tool error the model can see and react to.
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "blocker"), "not a directory");
+
+        var tool = new WriteFileTool(_testDir);
+        var result = await tool.Write("blocker/inside.txt", "content");
+
+        Assert.Contains("[ERROR]", result);
+        Assert.DoesNotContain("[OK]", result);
     }
 
     internal void Dispose()
@@ -249,6 +361,22 @@ public class EditFileToolTests
 
         Assert.Contains("ERROR", result);
         Assert.Contains("String not found", result);
+    }
+
+    [Fact]
+    public async Task Edit_StringNotFound_ErrorDoesNotEchoTheSearchText()
+    {
+        // The model already knows what it searched for; echoing a large needle
+        // back would bloat the error without helping.
+        var filePath = Path.Combine(_testDir, "test.txt");
+        await File.WriteAllTextAsync(filePath, "hello world");
+
+        var tool = new EditFileTool(_testDir);
+        var longNeedle = new string('x', 500);
+        var result = await tool.Edit("test.txt", longNeedle, "replacement");
+
+        Assert.Contains("String not found", result);
+        Assert.DoesNotContain(longNeedle, result);
     }
 
     [Fact]
@@ -486,8 +614,35 @@ public class FilePatchToolTests
         await tool.Patch("test.txt", startLine: 2, endLine: 2, "X");
 
         var content = await File.ReadAllTextAsync(filePath);
-        Assert.Equal("a\nX\nc\n", content);
+        Assert.Equal("a\nX\nc", content);
         Assert.DoesNotContain("\r", content);
+    }
+
+    [Fact]
+    public async Task Patch_PreservesMissingTrailingNewline()
+    {
+        // Patching must not add a newline outside the replaced range.
+        var filePath = Path.Combine(_testDir, "test.txt");
+        await File.WriteAllTextAsync(filePath, "a\nb"); // no trailing newline
+
+        var tool = new FilePatchTool(_testDir);
+        await tool.Patch("test.txt", startLine: 1, endLine: 1, "X");
+
+        var content = await File.ReadAllTextAsync(filePath);
+        Assert.Equal("X\nb", content);
+    }
+
+    [Fact]
+    public async Task Patch_PreservesTrailingNewlineWhenItExists()
+    {
+        var filePath = Path.Combine(_testDir, "test.txt");
+        await File.WriteAllTextAsync(filePath, "a\nb\n"); // has trailing newline
+
+        var tool = new FilePatchTool(_testDir);
+        await tool.Patch("test.txt", startLine: 2, endLine: 2, "X");
+
+        var content = await File.ReadAllTextAsync(filePath);
+        Assert.Equal("a\nX\n", content);
     }
 
     [Fact]
@@ -574,7 +729,9 @@ public class GrepToolTests
         var tool = new GrepTool(_testDir);
         var result = await tool.Search("match", maxResults: 5);
 
-        Assert.Equal(5, result.Split('\n').Length);
+        var resultLines = result.Split('\n');
+        Assert.Equal(5, resultLines.Length - 1); // five matches plus the overflow notice
+        Assert.Contains("maxResults", resultLines[^1]);
     }
 
     [Fact]
@@ -832,6 +989,52 @@ public class GrepToolTests
         Assert.Contains("t.txt:1: hello", result);
     }
 
+    [Fact]
+    public async Task Search_DefaultExcludes_SkipBuildAndVcsDirectories()
+    {
+        var obj = Path.Combine(_testDir, "obj");
+        Directory.CreateDirectory(obj);
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "keep.cs"), "needle");
+        await File.WriteAllTextAsync(Path.Combine(obj, "gen.cs"), "needle");
+
+        var tool = new GrepTool(_testDir);
+
+        var defaultRun = await tool.Search("needle");
+        Assert.Contains("keep.cs", defaultRun);
+        Assert.DoesNotContain("gen.cs", defaultRun);
+
+        var optIn = await tool.Search("needle", noDefaultExcludes: true);
+        Assert.Contains("gen.cs", optIn);
+    }
+
+    [Fact]
+    public async Task Search_ExcludeParameter_Works()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "a.cs"), "needle");
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "b.min.js"), "needle");
+
+        var tool = new GrepTool(_testDir);
+        var result = await tool.Search("needle", exclude: "*.min.js");
+
+        Assert.Contains("a.cs", result);
+        Assert.DoesNotContain("b.min.js", result);
+    }
+
+    [Fact]
+    public async Task Search_VeryLongLine_IsTruncatedInOutput()
+    {
+        // One minified line must not dump megabytes into the context.
+        // "needle" sits at the start so it survives the truncation.
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "min.js"), "needle " + new string('x', 5000));
+
+        var tool = new GrepTool(_testDir);
+        var result = await tool.Search("needle");
+
+        Assert.Contains("needle", result); // the match itself is still visible
+        Assert.Contains("...[line truncated]", result);
+        Assert.True(result.Split('\n')[0].Length < 2100);
+    }
+
     internal void Dispose()
     {
         if (Directory.Exists(_testDir))
@@ -919,7 +1122,9 @@ public class GlobToolTests
         var tool = new GlobTool(_testDir);
         var result = await tool.Search("*.txt", maxResults: 3);
 
-        Assert.Equal(3, result.Split('\n').Length);
+        var resultLines = result.Split('\n');
+        Assert.Equal(3, resultLines.Length - 1); // three paths plus the overflow notice
+        Assert.Contains("maxResults", resultLines[^1]);
     }
 
     [Fact]
@@ -1077,6 +1282,27 @@ public class GlobToolTests
         // Opting out restores strict matching.
         var strict = await tool.Search("*.cs", ignoreCase: false);
         Assert.Contains("No files matching", strict);
+    }
+
+    [Fact]
+    public async Task Search_DefaultExcludes_SkipBuildAndVcsDirectories()
+    {
+        var dirs = new[] { "obj", "bin", "node_modules", ".git" };
+        foreach (var d in dirs)
+        {
+            Directory.CreateDirectory(Path.Combine(_testDir, d));
+            await File.WriteAllTextAsync(Path.Combine(_testDir, d, "generated.cs"), "g");
+        }
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "keep.cs"), "k");
+
+        var tool = new GlobTool(_testDir);
+
+        var defaultRun = await tool.Search("*.cs");
+        Assert.Contains("keep.cs", defaultRun);
+        Assert.DoesNotContain("generated.cs", defaultRun);
+
+        var optIn = await tool.Search("*.cs", noDefaultExcludes: true);
+        Assert.Equal(5, optIn.Split('\n').Length); // 4 generated + keep.cs
     }
 
     internal void Dispose()

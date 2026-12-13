@@ -47,11 +47,36 @@ public class ToolFormatterTests
     }
 
     [Fact]
-    public void EditFile_ShowsOutput_OnSuccess()
+    public void EditFile_SuppressesOutput_OnSuccess()
     {
+        // Consistent with ReadFile/WriteFile: success is silent, errors show.
         var tool = new EditFileTool(_testDir);
         var formatted = tool.FormatResult("[OK] Replaced 1 occurrence(s) in test.cs");
-        Assert.Contains("OK", formatted);
+        Assert.Equal("", formatted);
+    }
+
+    [Fact]
+    public void EditFile_ShowsOutput_OnError()
+    {
+        var tool = new EditFileTool(_testDir);
+        var formatted = tool.FormatResult("[ERROR] String not found in test.cs");
+        Assert.StartsWith("[ERROR]", formatted);
+    }
+
+    [Fact]
+    public void FilePatch_SuppressesOutput_OnSuccess()
+    {
+        var tool = new FilePatchTool(_testDir);
+        var formatted = tool.FormatResult("[OK] Replaced lines 2-4 (3 lines) with 1 lines in test.cs. New total: 3 lines");
+        Assert.Equal("", formatted);
+    }
+
+    [Fact]
+    public void FilePatch_ShowsOutput_OnError()
+    {
+        var tool = new FilePatchTool(_testDir);
+        var formatted = tool.FormatResult("[ERROR] End line 10 exceeds file length (3 lines)");
+        Assert.StartsWith("[ERROR]", formatted);
     }
 
     [Fact]

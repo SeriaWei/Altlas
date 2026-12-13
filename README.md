@@ -239,7 +239,7 @@ Resume with `/resume <id>` inside Altlas, `--resume <id>`, or `--continue` for t
 
 | Tool | Description |
 |------|-------------|
-| `ReadFile` | Read file contents with line numbers; supports `offset`/`limit` for large files |
+| `ReadFile` | Read file contents with line numbers; 1-based `offset`/`limit` for large files, encoding auto-detected (BOM, else UTF-8), capped per call (2000 lines / 32000 chars) with a continue hint, binary files rejected |
 | `WriteFile` | Write content to a file (creates parent directories if needed) |
 | `EditFile` | Replace an exact string in a file (`path`, `oldString`, `newString`, optional `replaceAll`) |
 | `FilePatch` | Replace a 1-based inclusive line range (`path`, `startLine`, `endLine`, `newContent`) |
@@ -249,8 +249,8 @@ Resume with `/resume <id>` inside Altlas, `--resume <id>`, or `--continue` for t
 | `ListBackgroundCommands` | List tracked tasks, newest first, with state and elapsed time |
 | `KillBackgroundCommand` | Terminate a running task's whole process tree |
 | `CleanupBackgroundCommands` | Forget finished tasks; running ones are untouched |
-| `Grep` | Search file contents by regex; supports `include` glob, `-i`, `-C`, `-l` |
-| `Glob` | Find files by glob pattern (`**`, `*`, `?`, `{a,b}`); `exclude` list, case-insensitive by default |
+| `Grep` | Search file contents by regex; supports `include`/`exclude` globs, `-i`, `-C`, `-l`; skips `bin`/`obj`/`node_modules`/`.git` by default |
+| `Glob` | Find files by glob pattern (`**`, `*`, `?`, `{a,b}`); `exclude` list, case-insensitive by default; skips `bin`/`obj`/`node_modules`/`.git` by default |
 
 ## Running Tests
 

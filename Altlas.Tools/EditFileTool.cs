@@ -10,6 +10,11 @@ namespace Altlas.Tools;
 /// Only the matched ranges are rewritten; the rest of the file keeps its
 /// original bytes, including its line endings.
 /// </summary>
+/// <remarks>
+/// The preferred tool for targeted changes: matching is by content, not by
+/// line number, so it stays correct even after earlier edits shifted lines.
+/// <see cref="FilePatchTool"/> exists for rewriting whole known ranges of lines.
+/// </remarks>
 public sealed class EditFileTool : IToolFormatter
 {
     private readonly string _workingDirectory;
@@ -19,7 +24,7 @@ public sealed class EditFileTool : IToolFormatter
         _workingDirectory = workingDirectory;
     }
 
-    [Description("Replace an exact string in a file. Line endings are matched leniently: CRLF and LF are equivalent.")]
+    [Description("Replace an exact string in a file - the preferred way to make a targeted edit. Matching is by content, not line numbers, so earlier edits never invalidate it. Line endings are matched leniently: CRLF and LF are equivalent. Use FilePatch instead to rewrite a whole known range of lines.")]
     public Task<string> Edit(
         [Description("File path, relative to the working directory or absolute.")] string path,
         [Description("Exact text to replace, including whitespace. Add context to make it unique. Line endings may differ from the file.")] string oldString,
@@ -36,7 +41,18 @@ public sealed class EditFileTool : IToolFormatter
         if (oldString.Length == 0)
             return Task.FromResult("[ERROR] oldString must not be empty.");
 
-        var content = File.ReadAllText(fullPath);
+        string content;
+        try
+        {
+            content = File.ReadAllText(fullPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return Task.FromResult($"[ERROR] Failed to read {fullPath}: {ex.Message}");
+        }
+
+        string result;
+        int replacements;
 
         // Fast path: exact match. Only the matched range is rewritten, so every
         // other byte (including the file's line endings) is left untouched.
@@ -46,41 +62,52 @@ public sealed class EditFileTool : IToolFormatter
             if (!replaceAll && exactMatches.Count > 1)
                 return Task.FromResult(MultipleMatchesError(fullPath, exactMatches.Count));
 
-            var exactResult = replaceAll
+            result = replaceAll
                 ? content.Replace(oldString, newString, StringComparison.Ordinal)
                 : ReplaceFirst(content, oldString, newString);
+            replacements = exactMatches.Count;
+        }
+        else
+        {
+            // Fallback: match with line endings normalized to LF. Match positions are
+            // mapped back onto the original content so only the matched ranges are
+            // rewritten; the rest of the file keeps its original line endings.
+            var normalizedOld = LineEndings.Normalize(oldString);
+            var normalizedMatches = FindAll(LineEndings.Normalize(content), normalizedOld);
 
-            File.WriteAllText(fullPath, exactResult);
-            return Task.FromResult($"[OK] Replaced {exactMatches.Count} occurrence(s) in {fullPath}");
+            if (normalizedMatches.Count == 0)
+                return Task.FromResult(StringNotFoundError(fullPath));
+
+            if (!replaceAll && normalizedMatches.Count > 1)
+                return Task.FromResult(MultipleMatchesError(fullPath, normalizedMatches.Count));
+
+            // Inserted text uses the file's dominant line ending to avoid mixing styles.
+            var newLine = LineEndings.Detect(content);
+            var normalizedNew = LineEndings.Convert(newString, newLine);
+
+            result = ReplaceNormalizedRanges(content, normalizedMatches, normalizedOld.Length, normalizedNew);
+            replacements = normalizedMatches.Count;
         }
 
-        // Fallback: match with line endings normalized to LF. Match positions are
-        // mapped back onto the original content so only the matched ranges are
-        // rewritten; the rest of the file keeps its original line endings.
-        var normalizedOld = LineEndings.Normalize(oldString);
-        var normalizedMatches = FindAll(LineEndings.Normalize(content), normalizedOld);
+        try
+        {
+            File.WriteAllText(fullPath, result);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return Task.FromResult($"[ERROR] Failed to write {fullPath}: {ex.Message}");
+        }
 
-        if (normalizedMatches.Count == 0)
-            return Task.FromResult($"[ERROR] String not found in {fullPath}:\n{oldString}");
-
-        if (!replaceAll && normalizedMatches.Count > 1)
-            return Task.FromResult(MultipleMatchesError(fullPath, normalizedMatches.Count));
-
-        // Inserted text uses the file's dominant line ending to avoid mixing styles.
-        var newLine = LineEndings.Detect(content);
-        var normalizedNew = LineEndings.Convert(newString, newLine);
-
-        var result = ReplaceNormalizedRanges(content, normalizedMatches, normalizedOld.Length, normalizedNew);
-        File.WriteAllText(fullPath, result);
-
-        return Task.FromResult($"[OK] Replaced {normalizedMatches.Count} occurrence(s) in {fullPath}");
+        return Task.FromResult($"[OK] Replaced {replacements} occurrence(s) in {fullPath}");
     }
 
     /// <inheritdoc/>
     public string FormatResult(object? result)
     {
-        // Always show: success or error, the user needs to know what changed
-        return result?.ToString() ?? "";
+        // Show errors, suppress successful edits (the model already knows what
+        // changed; consistent with ReadFile/WriteFile).
+        var str = result?.ToString() ?? "";
+        return str.StartsWith("[ERROR]") ? str : "";
     }
 
     private static string ReplaceFirst(string content, string oldValue, string newValue)
@@ -140,4 +167,13 @@ public sealed class EditFileTool : IToolFormatter
         $"[ERROR] Found {count} occurrences of the string in {fullPath}. " +
         $"Provide a more unique oldString (include surrounding context), " +
         $"or use replaceAll=true to replace all.";
+
+    /// <summary>
+    /// Not-found error without echoing oldString: the model already knows what
+    /// it searched for, and echoing a large needle would bloat the error.
+    /// </summary>
+    private static string StringNotFoundError(string fullPath) =>
+        $"[ERROR] String not found in {fullPath}. The oldString does not match the file content " +
+        "exactly (whitespace and indentation matter; line endings are matched leniently). " +
+        "Use ReadFile to inspect the current content, then retry with an oldString that matches it.";
 }

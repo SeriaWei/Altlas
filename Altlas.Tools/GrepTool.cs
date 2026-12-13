@@ -14,6 +14,9 @@ namespace Altlas.Tools;
 /// </remarks>
 public sealed class GrepTool : IToolFormatter
 {
+    /// <summary>Maximum characters of a hit or context line echoed to the model.</summary>
+    internal const int MaxLineChars = 2000;
+
     private readonly string _workingDirectory;
 
     public GrepTool(string workingDirectory)
@@ -21,7 +24,7 @@ public sealed class GrepTool : IToolFormatter
         _workingDirectory = workingDirectory;
     }
 
-    [Description("Search file contents by regex, recursively through subdirectories. Output: file:line: content.")]
+    [Description("Search file contents by regex, recursively through subdirectories. Directories named bin, obj, node_modules, and .git are skipped by default. Output: file:line: content.")]
     public Task<string> Search(
         [Description("Regex to match on each line.")] string pattern,
         [Description("Directory or single file to search. Default: '.'.")] string path = ".",
@@ -30,7 +33,9 @@ public sealed class GrepTool : IToolFormatter
         [Description("Prefix hits with 'file:line:'. Default: true.")] bool showLineNumbers = true,
         [Description("Case-insensitive match. Default: false.")] bool ignoreCase = false,
         [Description("Context lines before/after each hit. Default: 0.")] int context = 0,
-        [Description("Return only file names. Default: false.")] bool filesOnly = false)
+        [Description("Return only file names. Default: false.")] bool filesOnly = false,
+        [Description("Optional comma-separated glob patterns to exclude, e.g. '*.g.cs,*.min.js'. A bare pattern such as 'vendor' excludes that name at any depth.")] string? exclude = null,
+        [Description("Also search inside bin, obj, node_modules, and .git, which are skipped by default. Default: false.")] bool noDefaultExcludes = false)
     {
         var searchPath = Path.IsPathRooted(path)
             ? path
@@ -71,6 +76,21 @@ public sealed class GrepTool : IToolFormatter
             ? null
             : GlobTool.CreatePathMatcher(include);
 
+        // Default skips plus whatever the caller excluded. An explicitly named
+        // file is always searched (same rule as the include glob).
+        var excludeEntries = new List<string>();
+        if (!isSingleFile)
+        {
+            if (!noDefaultExcludes)
+                excludeEntries.AddRange(GlobTool.DefaultExcludePatterns);
+            if (!string.IsNullOrWhiteSpace(exclude))
+                excludeEntries.AddRange(exclude.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        }
+
+        var isExcluded = excludeEntries.Count > 0
+            ? GlobTool.CreateExcludeMatcher(excludeEntries)
+            : null;
+
         var results = new List<string>();
         var matchedFiles = new HashSet<string>();
         var hitCount = 0; // matched lines so far; context lines are not counted
@@ -96,6 +116,9 @@ public sealed class GrepTool : IToolFormatter
             if (!isSingleFile && includeMatch != null && !includeMatch(relativePath))
                 continue;
 
+            if (!isSingleFile && isExcluded != null && isExcluded(relativePath))
+                continue;
+
             if (filesOnly && matchedFiles.Contains(relativePath))
                 continue;
 
@@ -111,59 +134,105 @@ public sealed class GrepTool : IToolFormatter
 
                 fs.Position = 0;
                 using var reader = new StreamReader(fs);
-                var lines = reader.ReadToEnd().Split('\n');
 
-                // Collect hit indices first: context is merged in a second pass so
-                // that leading context prints before its hit (grep's order) and two
-                // nearby hits do not print the same context line twice. Context
-                // lines deliberately do not count against maxResults, which is
-                // documented as a limit on matched lines.
-                var hits = new List<int>();
-                for (var i = 0; i < lines.Length; i++)
+                // Stream line by line instead of loading whole files into memory:
+                // a huge log must not become one giant string. Leading context
+                // comes from a small rolling window; trailing context is attached
+                // to each hit as later lines stream past, so the per-file output
+                // is identical to a whole-file implementation.
+                var hits = new List<Hit>();
+                var recent = new Queue<(int No, string Text)>();
+                int lineNo = 0;
+                bool capped = false;
+                string? rawLine;
+
+                while ((rawLine = reader.ReadLine()) != null)
                 {
-                    var text = lines[i].TrimEnd('\r');
-                    if (string.IsNullOrEmpty(text) && i == lines.Length - 1) continue;
-                    if (!regex.IsMatch(text)) continue;
+                    lineNo++;
+                    var line = rawLine.TrimEnd('\r');
 
-                    hits.Add(i);
-                    if (filesOnly) break;                        // one entry per file
-                    if (++hitCount >= maxResults) break;
+                    // Trailing context for earlier hits in this file.
+                    foreach (var hit in hits)
+                    {
+                        if (hit.Remaining > 0 && lineNo > hit.Index && lineNo <= hit.Index + context)
+                        {
+                            hit.Trailing.Add((lineNo, line));
+                            hit.Remaining--;
+                        }
+                    }
+
+                    if (!capped && regex.IsMatch(line))
+                    {
+                        hitCount++;
+                        hits.Add(new Hit
+                        {
+                            Index = lineNo,
+                            Text = line,
+                            Leading = context > 0 ? recent.ToList() : new List<(int No, string Text)>(),
+                            Remaining = context,
+                        });
+
+                        if (filesOnly)
+                        {
+                            matchedFiles.Add(relativePath);
+                            break; // one entry per file
+                        }
+
+                        if (hitCount >= maxResults)
+                        {
+                            // Stop matching, but keep streaming long enough to
+                            // attach trailing context to the final hit.
+                            capped = true;
+                            if (context == 0) break;
+                        }
+                    }
+
+                    // Rolling window of the lines before the current one.
+                    if (context > 0)
+                    {
+                        recent.Enqueue((lineNo, line));
+                        while (recent.Count > context) recent.Dequeue();
+                    }
+
+                    if (capped && lineNo >= hits[^1].Index + context) break;
                 }
 
-                if (hits.Count == 0) continue;
+                if (hits.Count == 0 || filesOnly) continue;
 
-                if (filesOnly)
-                {
-                    matchedFiles.Add(relativePath);
-                    continue;
-                }
-
-                var hitSet = new HashSet<int>(hits);
-                var emitted = new SortedSet<int>();
+                // Merge hits and context lines per file, deduplicating by line
+                // index: a line that is trailing context for one hit and leading
+                // context for the next appears once, like the grep convention.
+                var byIndex = new Dictionary<int, string>();
+                var hitSet = new HashSet<int>();
                 foreach (var hit in hits)
                 {
-                    var to = Math.Min(lines.Length - 1, hit + context);
-                    for (var i = Math.Max(0, hit - context); i <= to; i++)
-                        emitted.Add(i);
+                    hitSet.Add(hit.Index);
+                    byIndex[hit.Index] = hit.Text;
+                    foreach (var (no, text) in hit.Leading) byIndex.TryAdd(no, text);
+                    foreach (var (no, text) in hit.Trailing) byIndex.TryAdd(no, text);
                 }
 
-                foreach (var i in emitted)
+                var lastHit = hits[^1].Index;
+                foreach (var (no, text) in byIndex.OrderBy(kv => kv.Key))
                 {
-                    var text = lines[i].TrimEnd('\r');
-                    if (hitSet.Contains(i))
+                    // Cap echoed line length so one minified line cannot dump
+                    // megabytes into the context.
+                    var display = text.Length > MaxLineChars
+                        ? text[..MaxLineChars] + "...[line truncated]"
+                        : text;
+
+                    if (hitSet.Contains(no))
                     {
                         results.Add(showLineNumbers
-                            ? $"{relativePath}:{i + 1}: {text}"
-                            : $"{relativePath}: {text}");
+                            ? $"{relativePath}:{no}: {display}"
+                            : $"{relativePath}: {display}");
                         continue;
                     }
 
                     // Context convention: "-" before a hit, "+" after. A line that
                     // is trailing context for one hit and leading context for the
                     // next is reported as leading ("-"), matching grep.
-                    // hits is sorted, so "is there a hit below this line?" is O(1).
-                    var leadsIntoHit = hits[^1] > i;
-                    results.Add($"{relativePath}:{i + 1}{(leadsIntoHit ? '-' : '+')} {text}");
+                    results.Add($"{relativePath}:{no}{(lastHit > no ? '-' : '+')} {display}");
                 }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
@@ -176,9 +245,31 @@ public sealed class GrepTool : IToolFormatter
             return Task.FromResult($"[No matches found for '{pattern}' in {searchPath}]");
 
         if (filesOnly)
-            return Task.FromResult(string.Join("\n", matchedFiles));
+        {
+            var filesOutput = string.Join("\n", matchedFiles);
+            if (matchedFiles.Count >= maxResults)
+                filesOutput += $"\n[{matchedFiles.Count} files listed, capped at maxResults={maxResults} - there may be more; narrow the search or raise maxResults]";
+            return Task.FromResult(filesOutput);
+        }
 
-        return Task.FromResult(string.Join("\n", results));
+        var output = string.Join("\n", results);
+
+        // Hitting the cap is not distinguishable from "exactly this many" —
+        // say so, or the model cannot tell whether to narrow the search.
+        if (hitCount >= maxResults)
+            output += $"\n[{results.Count} lines shown, capped at maxResults={maxResults} - there may be more matches; narrow the pattern or add filters, or raise maxResults]";
+
+        return Task.FromResult(output);
+    }
+
+    /// <summary>One matched line with its surrounding context, collected while streaming.</summary>
+    private sealed class Hit
+    {
+        public required int Index { get; init; }
+        public required string Text { get; init; }
+        public List<(int No, string Text)> Leading { get; init; } = new();
+        public List<(int No, string Text)> Trailing { get; init; } = new();
+        public int Remaining { get; set; }
     }
 
     /// <inheritdoc/>

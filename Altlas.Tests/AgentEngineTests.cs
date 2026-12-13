@@ -96,7 +96,7 @@ public class ToolRegistryTests
         var parameters = readFile.JsonSchema.GetProperty("properties");
         Assert.Contains("relative to the working directory",
             parameters.GetProperty("path").GetProperty("description").GetString());
-        Assert.Contains("0-based",
+        Assert.Contains("1-based",
             parameters.GetProperty("offset").GetProperty("description").GetString());
         Assert.Contains("-1",
             parameters.GetProperty("limit").GetProperty("description").GetString());

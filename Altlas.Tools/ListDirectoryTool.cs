@@ -92,8 +92,9 @@ public sealed class ListDirectoryTool : IToolFormatter
                 }
             }
 
-            directories.Sort(StringComparer.OrdinalIgnoreCase);
-            files.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
+            // entries was sorted by full path before iteration, and all entries
+            // share the same parent prefix, so both lists are already in name
+            // order - no second sort needed.
 
             var sb = new StringBuilder();
             sb.AppendLine($"Directory: {searchPath}");

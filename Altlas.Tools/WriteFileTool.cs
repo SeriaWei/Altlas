@@ -24,11 +24,22 @@ public sealed class WriteFileTool : IToolFormatter
             ? path
             : Path.Combine(_workingDirectory, path);
 
-        var dir = Path.GetDirectoryName(fullPath);
-        if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-            Directory.CreateDirectory(dir);
+        try
+        {
+            var dir = Path.GetDirectoryName(fullPath);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                Directory.CreateDirectory(dir);
 
-        File.WriteAllText(fullPath, content);
+            File.WriteAllText(fullPath, content);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            // File-system failures must come back as tool errors: an unhandled
+            // exception would crash the whole agent run instead of letting the
+            // model see the problem and retry.
+            return Task.FromResult($"[ERROR] Failed to write {fullPath}: {ex.Message}");
+        }
+
         return Task.FromResult($"[OK] Written {content.Length} chars to {fullPath}");
     }
 

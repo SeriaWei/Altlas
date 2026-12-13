@@ -9,6 +9,13 @@ namespace Altlas.Tools;
 /// </summary>
 public sealed class GlobTool : IToolFormatter
 {
+    /// <summary>
+    /// Directory names skipped unless the caller opts in: build output and VCS
+    /// internals dominate any recursive search with generated files. Shared with
+    /// <see cref="GrepTool"/> so both tools skip the same noise.
+    /// </summary>
+    internal static readonly IReadOnlyList<string> DefaultExcludePatterns = new[] { "bin", "obj", "node_modules", ".git" };
+
     private readonly string _workingDirectory;
 
     public GlobTool(string workingDirectory)
@@ -16,13 +23,14 @@ public sealed class GlobTool : IToolFormatter
         _workingDirectory = workingDirectory;
     }
 
-    [Description("Find files by glob pattern, recursively through subdirectories (supports **, *, ?, {a,b}).")]
+    [Description("Find files by glob pattern, recursively through subdirectories (supports **, *, ?, {a,b}). Directories named bin, obj, node_modules, and .git are skipped by default.")]
     public Task<string> Search(
         [Description("Glob pattern. A bare pattern like '*.cs' matches at any depth; include a directory like 'src/*.cs' to narrow it.")] string pattern,
         [Description("Directory to search. Default: '.'.")] string path = ".",
         [Description("Max paths to return. Default: 50.")] int maxResults = 50,
         [Description("Optional comma-separated glob patterns to exclude, e.g. '**/obj/**,**/bin/**,*.g.cs'. A bare pattern such as 'bin' excludes that name at any depth, and a directory pattern excludes everything beneath it.")] string? exclude = null,
-        [Description("Match case-insensitively. Default: true.")] bool ignoreCase = true)
+        [Description("Match case-insensitively. Default: true.")] bool ignoreCase = true,
+        [Description("Also search inside bin, obj, node_modules, and .git, which are skipped by default. Default: false.")] bool noDefaultExcludes = false)
     {
         var searchPath = Path.IsPathRooted(path)
             ? path
@@ -30,6 +38,10 @@ public sealed class GlobTool : IToolFormatter
 
         if (!Directory.Exists(searchPath))
             return Task.FromResult($"[ERROR] Directory not found: {searchPath}");
+
+        // maxResults <= 0 would otherwise return an empty result that reads as
+        // "no files match" rather than as bad input (same guard Grep uses).
+        maxResults = Math.Max(1, maxResults);
 
         try
         {
@@ -39,9 +51,17 @@ public sealed class GlobTool : IToolFormatter
             // ("**" is parsed as a subdirectory name, "{" is literal), which
             // throws IOException before any file is ever looked at.
             var isMatch = CreatePathMatcher(pattern, ignoreCase);
-            var isExcluded = string.IsNullOrWhiteSpace(exclude)
-                ? null
-                : CreateExcludeMatcher(exclude, ignoreCase);
+
+            // Default skips plus whatever the caller excluded.
+            var excludeEntries = new List<string>();
+            if (!noDefaultExcludes)
+                excludeEntries.AddRange(DefaultExcludePatterns);
+            if (!string.IsNullOrWhiteSpace(exclude))
+                excludeEntries.AddRange(exclude.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+
+            var isExcluded = excludeEntries.Count > 0
+                ? CreateExcludeMatcher(excludeEntries, ignoreCase)
+                : null;
 
             var results = new List<string>();
             var options = new EnumerationOptions
@@ -66,7 +86,14 @@ public sealed class GlobTool : IToolFormatter
             if (results.Count == 0)
                 return Task.FromResult($"[No files matching '{pattern}' in {searchPath}]");
 
-            return Task.FromResult(string.Join("\n", results));
+            var output = string.Join("\n", results);
+
+            // Hitting the cap is not distinguishable from "exactly this many" —
+            // say so, or the model cannot tell whether to narrow the search.
+            if (results.Count >= maxResults)
+                output += $"\n[{results.Count} results shown, capped at maxResults={maxResults} - there may be more; narrow the pattern or raise maxResults]";
+
+            return Task.FromResult(output);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -106,26 +133,25 @@ public sealed class GlobTool : IToolFormatter
     }
 
     /// <summary>
-    /// Builds a matcher for the comma-separated exclude list. Each entry is matched as a
+    /// Builds a matcher for a list of glob exclude patterns. Each entry is matched as a
     /// glob; on top of that, an entry also excludes everything beneath a matching directory,
     /// so <c>**/obj</c> and <c>**/obj/**</c> behave the same. A bare entry such as
     /// <c>bin</c> excludes that name at any depth, matching the bare-pattern rule of the
     /// include pattern.
     /// </summary>
-    internal static Func<string, bool> CreateExcludeMatcher(string exclude, bool ignoreCase = true)
+    internal static Func<string, bool> CreateExcludeMatcher(IEnumerable<string> entries, bool ignoreCase = true)
     {
-        var entries = exclude
-            .Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        var normalized = entries
             .Select(e => e.StartsWith("./", StringComparison.Ordinal) ? e[2..] : e)
             .ToList();
 
-        var regexes = entries
+        var regexes = normalized
             .Select(e => new System.Text.RegularExpressions.Regex(
                 GlobToRegex(e),
                 System.Text.RegularExpressions.RegexOptions.Compiled | Options(ignoreCase)))
             .ToList();
 
-        var bareRegexes = entries
+        var bareRegexes = normalized
             .Where(e => !e.Contains('/') && !e.Contains('\\'))
             .Select(e => new System.Text.RegularExpressions.Regex(
                 GlobToRegex(e),
