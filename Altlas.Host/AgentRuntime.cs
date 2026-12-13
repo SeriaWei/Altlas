@@ -300,8 +300,9 @@ public sealed class AgentRuntime : IDisposable
 
     public void Dispose()
     {
-        Engine?.Dispose();
-        Engine = null!;
+        // The engine owns no disposable resources (its chat client is disposed by
+        // ModelManager below; the session and guard live here), so there is nothing
+        // to release on the engine itself.
         _models.DisposeClient();
         Background.Dispose();
         Subagents.Dispose();

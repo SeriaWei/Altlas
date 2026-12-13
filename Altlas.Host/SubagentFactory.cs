@@ -212,7 +212,8 @@ public sealed class SubagentFactory
                 if (session is not null)
                     TrySaveSession(session, task);
 
-                engine?.Dispose();
+                // The engine holds no disposable resources of its own; its chat client is
+                // released right below.
                 (chatClient as IDisposable)?.Dispose();
 
                 // Kills any background command the subagent left running.

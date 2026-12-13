@@ -1,7 +1,5 @@
 using Altlas.Core;
 
-using Altlas.Core;
-
 namespace Altlas.Ui;
 
 /// <summary>Everything the welcome banner needs to know about the running session.</summary>

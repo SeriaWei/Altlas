@@ -31,8 +31,16 @@ public sealed record TurnResult(
 /// <summary>
 /// Core agent engine that orchestrates the LLM conversation loop,
 /// tool invocation, and session compression.
+/// <para>
+/// The engine owns no disposable resources of its own: the chat client pipeline
+/// belongs to whoever built it (disposed there, e.g. <c>ModelManager</c>), and the
+/// session, tool guard, and recorder are injected by the host. <c>ChatClientAgent</c>
+/// itself is not <see cref="IDisposable"/>. Engines replaced on model switches or
+/// session changes are simply dropped, so a future Dispose here would leak or
+/// double-release someone else's resources.
+/// </para>
 /// </summary>
-public class AgentEngine : IDisposable
+public class AgentEngine
 {
     private readonly IChatClient _rawChatClient;
     private readonly IChatClient _chatClient;
@@ -338,8 +346,4 @@ public class AgentEngine : IDisposable
         return true;
     }
 
-    public void Dispose()
-    {
-        // ChatClientAgent may hold resources; dispose when the engine is done.
-    }
 }
