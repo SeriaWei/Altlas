@@ -131,9 +131,17 @@ public class AgentEngine
         _rawChatClient = compactionChatClient ?? chatClient;
         _session = session;
 
+        // Some endpoints answer with the model's raw tool-call markup in the content
+        // field instead of a structured tool_calls block (seen with SenseNova: the
+        // special tokens arrive detokenized as "<｜DSML｜invoke name=\"...\">"). That text
+        // reaches the function-invoking layer as a plain answer, so the loop would end
+        // without running the tool. This client recovers those calls below the agent, so
+        // they are invoked like any other call and the loop keeps going.
+        var textToolCalls = new TextToolCallChatClient(chatClient);
+
         // Guard each individual request against tool output that grew past the window
         // inside one turn. The session-level summary still runs between turns.
-        var sizeGuard = new ToolResultElisionChatClient(chatClient, session);
+        var sizeGuard = new ToolResultElisionChatClient(textToolCalls, session);
         _turnTracker = new TurnTrackingChatClient(sizeGuard);
         _chatClient = onThinking is null
             ? _turnTracker
