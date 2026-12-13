@@ -461,4 +461,36 @@ public class RunSubagentToolTests
             Assert.StartsWith("[ERROR]", result);
         }
     }
+
+    [Fact]
+    public async Task CancelAll_CancelsAllRunningTasks()
+    {
+        var runner = new SubagentRunner(async (_, token) =>
+        {
+            // Simulate a long-running task that respects cancellation
+            await Task.Delay(TimeSpan.FromSeconds(10), token);
+            return new SubagentRunOutcome("done", 1, 0, TimeSpan.Zero, false);
+        });
+        using var mgr = new SubagentManager(runner, maxConcurrent: 4);
+
+        // Start 3 tasks
+        var id1 = mgr.Start(Def("agent1"), "task 1");
+        var id2 = mgr.Start(Def("agent2"), "task 2");
+        var id3 = mgr.Start(Def("agent3"), "task 3");
+
+        // Verify they're running
+        Assert.Equal(SubagentState.Running, mgr.Get(id1)!.State);
+        Assert.Equal(SubagentState.Running, mgr.Get(id2)!.State);
+        Assert.Equal(SubagentState.Running, mgr.Get(id3)!.State);
+
+        // Cancel all
+        var cancelled = mgr.CancelAll();
+        Assert.Equal(3, cancelled);
+
+        // Verify they transition to cancelled state
+        await Task.Delay(100); // Give time for cancellation to propagate
+        Assert.Equal(SubagentState.Cancelled, mgr.Get(id1)!.State);
+        Assert.Equal(SubagentState.Cancelled, mgr.Get(id2)!.State);
+        Assert.Equal(SubagentState.Cancelled, mgr.Get(id3)!.State);
+    }
 }

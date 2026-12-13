@@ -17,7 +17,7 @@ A general-purpose AI Agent CLI built on .NET 10, C#, and Microsoft Agent Framewo
 - **No Confirmation Prompts** — Tools run straight away; `/undo` makes a turn reversible
 - **Undo** — `/undo` restores the files a turn touched
 - **Session Persistence** — Sessions are saved per workspace under `~/.altlas/sessions/<workspace>`; resume with `/resume` or `--continue`
-- **Rich REPL** — Command history, Tab completion, Ctrl+C to interrupt a turn, status line, `/help`
+- **Rich REPL** — Command history, Tab completion, ESC to interrupt a turn, status line, `/help`
 - **Session Compression** — Checkpoint-based: the full original history is kept, an LLM summary covers older turns, and a safe turn-aligned tail is sent verbatim; the checkpoint survives save/load and model switches; `CompactionModel` in the config can route summaries to a cheaper model; `/context` shows usage
 - **Rate-Limit Retries** — HTTP 429 (quota/rate limit) is waited out with exponential backoff instead of failing the turn, and every retry is announced with a live countdown on one line ("retry 2/5 in 10s" ticking down) so a slow provider never looks frozen
 - **AGENTS.md** — Project-level instructions loaded automatically and injected as the agent's system prompt
@@ -151,7 +151,7 @@ it has been going. The indicator disappears when everything finishes. `/subagent
 | `Enter` | Submit |
 | `↑` / `↓` | Recall history (`~/.altlas/history`) |
 | `Tab` | Complete commands, model references, session ids |
-| `Ctrl+C` | Interrupt the running turn (press twice to leave) |
+| `ESC` | Interrupt the running turn and cancel all subagents |
 | `Ctrl+D` | End of input |
 | `Ctrl+L` | Clear the screen |
 | `Ctrl+U` / `Ctrl+K` / `Ctrl+W` | Delete to start / to end / previous word |
@@ -200,7 +200,7 @@ What keeps a run safe instead:
 
 - Every file a mutating tool touches is snapshotted **before** it changes.
 - `/undo` restores the files from the last turn (up to 10 turns, 4 MB per turn).
-- `ExecuteCommand` kills its whole process tree on timeout or Ctrl+C.
+- `ExecuteCommand` kills its whole process tree on timeout or cancellation.
 - Background commands keep running across turns, but Altlas kills them when it exits.
 - Tool lines show exactly what ran and what came back, so you can audit after the fact.
 

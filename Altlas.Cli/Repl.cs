@@ -26,6 +26,8 @@ public sealed class Repl : IDisposable
     private volatile bool _cancelRequested;
     private string? _lastStatusKey;
     private bool _disposed;
+    private Task? _escapeMonitorTask;
+    private CancellationTokenSource? _escapeMonitorCts;
 
     // Background subagent notification plumbing. Completions and mid-run help requests
     // are queued by the manager's events (fired on worker threads) and drained on the
@@ -178,6 +180,9 @@ public sealed class Repl : IDisposable
 
         _renderer.TurnStarted();
 
+        // Start monitoring for ESC key during the turn
+        StartEscapeMonitor(_turnCts.Token);
+
         try
         {
             var result = isNotification
@@ -214,6 +219,7 @@ public sealed class Repl : IDisposable
         }
         finally
         {
+            StopEscapeMonitor();
             _turnCts.Dispose();
             _turnCts = null;
             PersistSession();
@@ -247,6 +253,7 @@ public sealed class Repl : IDisposable
         {
             _cancelRequested = true;
             cts.Cancel();
+            CancelAllSubagents();
             return;
         }
 
@@ -254,6 +261,83 @@ public sealed class Repl : IDisposable
         _cancelRequested = true;
         _renderer.WriteLine();
         _renderer.Warn("Interrupted. Type /exit to quit, or press Enter to continue.");
+    }
+
+    /// <summary>
+    /// Cancels all running and queued subagents.
+    /// </summary>
+    private void CancelAllSubagents()
+    {
+        var count = _runtime.Subagents.CancelAll();
+        if (count > 0)
+        {
+            _renderer.Info($"Cancelled {count} background subagent{(count == 1 ? "" : "s")}.");
+        }
+    }
+
+    /// <summary>
+    /// Starts monitoring for ESC key press during a turn. When ESC is detected,
+    /// cancels the current turn and all running subagents.
+    /// </summary>
+    private void StartEscapeMonitor(CancellationToken turnToken)
+    {
+        StopEscapeMonitor();
+
+        _escapeMonitorCts = CancellationTokenSource.CreateLinkedTokenSource(turnToken);
+        _escapeMonitorTask = Task.Run(async () =>
+        {
+            try
+            {
+                while (!_escapeMonitorCts.Token.IsCancellationRequested)
+                {
+                    if (Console.KeyAvailable)
+                    {
+                        var key = Console.ReadKey(intercept: true);
+                        if (key.Key == ConsoleKey.Escape)
+                        {
+                            if (_turnCts is { } cts && !cts.IsCancellationRequested)
+                            {
+                                _cancelRequested = true;
+                                cts.Cancel();
+                                CancelAllSubagents();
+                            }
+                            return;
+                        }
+                    }
+                    await Task.Delay(50, _escapeMonitorCts.Token).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Expected when turn completes or monitor is stopped
+            }
+            catch
+            {
+                // Ignore other errors in monitor
+            }
+        }, _escapeMonitorCts.Token);
+    }
+
+    /// <summary>
+    /// Stops the ESC key monitor.
+    /// </summary>
+    private void StopEscapeMonitor()
+    {
+        if (_escapeMonitorCts is not null)
+        {
+            try
+            {
+                _escapeMonitorCts.Cancel();
+                _escapeMonitorTask?.Wait(TimeSpan.FromSeconds(0.5));
+            }
+            catch { }
+            finally
+            {
+                _escapeMonitorCts.Dispose();
+                _escapeMonitorCts = null;
+                _escapeMonitorTask = null;
+            }
+        }
     }
 
     // ---------------------------------------------------------------- dispatching
@@ -569,6 +653,7 @@ public sealed class Repl : IDisposable
         _disposed = true;
         _runtime.Subagents.TaskCompleted -= OnSubagentCompleted;
         _runtime.Subagents.TaskNotified -= OnSubagentNotified;
+        StopEscapeMonitor();
         _turnCts?.Dispose();
     }
 }

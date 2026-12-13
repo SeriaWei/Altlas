@@ -179,6 +179,21 @@ public sealed class SubagentManager : IDisposable, IAsyncDisposable
     }
 
     /// <summary>
+    /// Cancels all queued and running tasks. Returns the number of tasks that were cancelled.
+    /// </summary>
+    /// <returns>The number of tasks for which cancellation was requested.</returns>
+    public int CancelAll()
+    {
+        int cancelled = 0;
+        foreach (var task in _tasks.Values)
+        {
+            if (task.Cancel())
+                cancelled++;
+        }
+        return cancelled;
+    }
+
+    /// <summary>
     /// Sends a follow-up instruction to a running task. The message is delivered after the
     /// subagent's current turn finishes.
     /// </summary>
