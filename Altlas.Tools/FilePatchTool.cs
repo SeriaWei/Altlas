@@ -43,8 +43,10 @@ public sealed class FilePatchTool : IToolFormatter
         string[] lines;
         try
         {
+            // Read once: the line array is derived from the same text so a patch can
+            // never compute its ranges against content the file no longer has.
             original = File.ReadAllText(fullPath);
-            lines = File.ReadAllLines(fullPath);
+            lines = SplitLines(original);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -80,7 +82,8 @@ public sealed class FilePatchTool : IToolFormatter
 
         try
         {
-            File.WriteAllText(fullPath, output);
+            // Keep the file's original encoding; patching must not silently re-encode it.
+            FileEncoding.WriteAllText(fullPath, output);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -93,6 +96,22 @@ public sealed class FilePatchTool : IToolFormatter
         return Task.FromResult(
             $"[OK] Replaced lines {startLine}-{endLine} ({endLine - startLine + 1} lines) " +
             $"with {newLines.Length} lines in {fullPath}. New total: {allLines.Count} lines");
+    }
+
+    /// <summary>
+    /// Splits text into lines the same way <see cref="File.ReadAllLines"/> does, without a
+    /// second file read: CRLF, CR and LF are all line breaks, and a trailing break does
+    /// not produce a final empty line.
+    /// </summary>
+    private static string[] SplitLines(string text)
+    {
+        if (text.Length == 0)
+            return Array.Empty<string>();
+
+        var normalized = text.Replace("\r\n", "\n").Replace('\r', '\n');
+        var parts = normalized.Split('\n');
+
+        return normalized.EndsWith('\n') ? parts[..^1] : parts;
     }
 
     /// <inheritdoc/>

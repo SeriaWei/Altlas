@@ -24,9 +24,15 @@ public sealed class ToolGuard
     }
 
     /// <summary>Registers an observer (the UI shows it, the engine records it).</summary>
+    /// <remarks>
+    /// Registration is idempotent per instance. Callers rebuild the engine repeatedly
+    /// (model switch, new session, AGENTS.md reload) while reusing one guard and one
+    /// recorder; without this check each rebuild would notify the recorder again and
+    /// duplicate every tool result in the session history.
+    /// </remarks>
     public ToolGuard AddObserver(IToolObserver observer)
     {
-        if (observer is not null)
+        if (observer is not null && !_observers.Contains(observer))
             _observers.Add(observer);
 
         return this;

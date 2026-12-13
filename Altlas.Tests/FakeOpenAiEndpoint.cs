@@ -14,6 +14,7 @@ public sealed class FakeOpenAiEndpoint : IDisposable
     private readonly CancellationTokenSource _cts = new(TimeSpan.FromSeconds(30));
     private Task? _loop;
     private int _requests;
+    private readonly List<IReadOnlyDictionary<string, string>> _requestHeaders = new();
 
     public FakeOpenAiEndpoint(int failFirst, string failBody, string okBody, int failStatus = 429)
     {
@@ -21,6 +22,32 @@ public sealed class FakeOpenAiEndpoint : IDisposable
         FailBody = failBody;
         OkBody = okBody;
         FailStatus = failStatus;
+    }
+
+    /// <summary>
+    /// When true, every response is an SSE stream (one text chunk then [DONE]) instead of
+    /// a JSON body, so the streaming request path can be exercised against real HTTP.
+    /// </summary>
+    public bool Streaming { get; set; }
+
+    /// <summary>Headers of every request the server has received, oldest first.</summary>
+    public IReadOnlyList<IReadOnlyDictionary<string, string>> RequestHeaders
+    {
+        get
+        {
+            lock (_requestHeaders)
+                return _requestHeaders.ToArray();
+        }
+    }
+
+    /// <summary>Headers of the most recent request, or null before the first one.</summary>
+    public IReadOnlyDictionary<string, string>? LastRequestHeaders
+    {
+        get
+        {
+            lock (_requestHeaders)
+                return _requestHeaders.Count == 0 ? null : _requestHeaders[^1];
+        }
     }
 
     /// <summary>How many leading requests are answered with the failure response.</summary>
@@ -106,9 +133,19 @@ public sealed class FakeOpenAiEndpoint : IDisposable
             received += read;
         }
 
+        lock (_requestHeaders)
+            _requestHeaders.Add(ParseHeaders(headerText));
+
         Interlocked.Increment(ref _requests);
 
         var fail = Requests <= FailFirst;
+
+        if (Streaming && !fail)
+        {
+            await WriteStreamingAsync(stream);
+            return;
+        }
+
         var payload = Encoding.UTF8.GetBytes(fail ? FailBody : OkBody);
         var status = fail ? $"{FailStatus} Rate Limited" : "200 OK";
         var responseHead = Encoding.ASCII.GetBytes(
@@ -118,6 +155,41 @@ public sealed class FakeOpenAiEndpoint : IDisposable
         await stream.WriteAsync(responseHead, _cts.Token);
         await stream.WriteAsync(payload, _cts.Token);
         await stream.FlushAsync(_cts.Token);
+    }
+
+    /// <summary>Writes a minimal SSE chat-completions stream: one content delta, then [DONE].</summary>
+    private async Task WriteStreamingAsync(NetworkStream stream)
+    {
+        var head = Encoding.ASCII.GetBytes(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n" +
+            "Cache-Control: no-cache\r\nConnection: close\r\n\r\n");
+        await stream.WriteAsync(head, _cts.Token);
+
+        const string chunk =
+            """
+            {"id":"1","object":"chat.completion.chunk","created":0,"model":"test","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":null}]}
+            """;
+        var body = Encoding.UTF8.GetBytes($"data: {chunk}\n\ndata: [DONE]\n\n");
+        await stream.WriteAsync(body, _cts.Token);
+        await stream.FlushAsync(_cts.Token);
+    }
+
+    private static IReadOnlyDictionary<string, string> ParseHeaders(string headerText)
+    {
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        // Only the request head, not any body bytes that arrived in the same read.
+        var end = headerText.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+        var head = end >= 0 ? headerText[..end] : headerText;
+
+        foreach (var line in head.Split("\r\n", StringSplitOptions.RemoveEmptyEntries))
+        {
+            var colon = line.IndexOf(':');
+            if (colon > 0)
+                result[line[..colon].Trim()] = line[(colon + 1)..].Trim();
+        }
+
+        return result;
     }
 
     private static int ParseContentLength(string header)

@@ -116,7 +116,11 @@ public class AgentEngine
         _onCompression = onCompression;
 
         // Tool traffic is always recorded, even when no guard was supplied, so later
-        // turns can see what the tools actually returned.
+        // turns can see what the tools actually returned. The guard de-duplicates by
+        // reference: a recorder handed in by the caller is typically already observed by
+        // the guard handed in alongside it, and re-registering it on every engine rebuild
+        // (model switch, new session, reload) would multiply each tool result N times in
+        // the session history — silently corrupting the conversation fed to the model.
         _guard = guard ?? new ToolGuard();
         _recorder = recorder ?? new ToolRecorder();
         _guard.AddObserver(_recorder);

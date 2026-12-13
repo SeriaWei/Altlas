@@ -10,6 +10,8 @@ namespace Altlas.Gui.Views;
 
 public partial class MainWindow : Window
 {
+    private MainViewModel? _hooked;
+
     public MainWindow()
     {
         InitializeComponent();
@@ -18,22 +20,45 @@ public partial class MainWindow : Window
         DataContextChanged += (_, _) =>
         {
             if (DataContext is MainViewModel m) Hook(m);
+            else Unhook();
         };
         Opened += (_, _) => this.FindControl<TextBox>("ComposerBox")?.Focus();
+        Closed += (_, _) => Unhook();
     }
 
     private void InitializeComponent() => AvaloniaXamlLoader.Load(this);
 
     private void Hook(MainViewModel vm)
     {
+        // DataContextChanged can fire more than once (and with the same instance), so
+        // drop the previous subscription first: without this, handlers accumulate and
+        // every theme change or close request runs N times.
+        Unhook();
+        _hooked = vm;
+
         vm.ThemeChanged += ApplyTheme;
         vm.ScrollToEndRequested += ScrollToEnd;
-        vm.CloseRequested += () => Close();
+        vm.CloseRequested += Close;
         ApplyTheme(vm.IsDark);
 
         var composer = this.FindControl<TextBox>("ComposerBox");
         if (composer is not null)
             composer.AddHandler(KeyDownEvent, OnComposerKeyDown, RoutingStrategies.Tunnel);
+    }
+
+    private void Unhook()
+    {
+        var composer = this.FindControl<TextBox>("ComposerBox");
+        if (composer is not null)
+            composer.RemoveHandler(KeyDownEvent, OnComposerKeyDown);
+
+        if (_hooked is null)
+            return;
+
+        _hooked.ThemeChanged -= ApplyTheme;
+        _hooked.ScrollToEndRequested -= ScrollToEnd;
+        _hooked.CloseRequested -= Close;
+        _hooked = null;
     }
 
     // The palette lives in ThemeDictionaries, so switching RequestedThemeVariant is enough —

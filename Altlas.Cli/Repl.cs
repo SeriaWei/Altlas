@@ -290,61 +290,72 @@ public sealed class Repl : IDisposable
     {
         StopEscapeMonitor();
 
-        _escapeMonitorCts = CancellationTokenSource.CreateLinkedTokenSource(turnToken);
+        // Capture the CTS locally: the field is cleared when the monitor stops, and a
+        // running task that read the field would hit a NullReferenceException.
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(turnToken);
+        _escapeMonitorCts = cts;
+
         _escapeMonitorTask = Task.Run(async () =>
         {
             try
             {
-                while (!_escapeMonitorCts.Token.IsCancellationRequested)
+                while (!cts.Token.IsCancellationRequested)
                 {
                     if (Console.KeyAvailable)
                     {
                         var key = Console.ReadKey(intercept: true);
                         if (key.Key == ConsoleKey.Escape)
                         {
-                            if (_turnCts is { } cts && !cts.IsCancellationRequested)
+                            if (_turnCts is { } turnCts && !turnCts.IsCancellationRequested)
                             {
                                 _cancelRequested = true;
-                                cts.Cancel();
+                                turnCts.Cancel();
                                 CancelAllSubagents();
                             }
                             return;
                         }
                     }
-                    await Task.Delay(50, _escapeMonitorCts.Token).ConfigureAwait(false);
+                    await Task.Delay(50, cts.Token).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException)
             {
                 // Expected when turn completes or monitor is stopped
             }
-            catch
+            catch (Exception ex)
             {
-                // Ignore other errors in monitor
+                // Console.KeyAvailable throws when stdin is redirected (piped input,
+                // CI). That is not fatal: the turn simply cannot be interrupted by ESC.
+                System.Diagnostics.Debug.WriteLine($"ESC monitor stopped: {ex.GetType().Name}: {ex.Message}");
             }
-        }, _escapeMonitorCts.Token);
+        }, cts.Token);
     }
 
     /// <summary>
-    /// Stops the ESC key monitor.
+    /// Stops the ESC key monitor without blocking. The CTS is disposed once the monitor
+    /// task has actually finished, so the task can never observe a disposed token.
     /// </summary>
     private void StopEscapeMonitor()
     {
-        if (_escapeMonitorCts is not null)
+        var cts = _escapeMonitorCts;
+        var task = _escapeMonitorTask;
+        _escapeMonitorCts = null;
+        _escapeMonitorTask = null;
+
+        if (cts is null)
+            return;
+
+        cts.Cancel();
+
+        if (task is null || task.IsCompleted)
         {
-            try
-            {
-                _escapeMonitorCts.Cancel();
-                _escapeMonitorTask?.Wait(TimeSpan.FromSeconds(0.5));
-            }
-            catch { }
-            finally
-            {
-                _escapeMonitorCts.Dispose();
-                _escapeMonitorCts = null;
-                _escapeMonitorTask = null;
-            }
+            cts.Dispose();
+            return;
         }
+
+        // Dispose only after the monitor has unwound, so a tick that already read
+        // cts.Token cannot trip over a disposed source.
+        _ = task.ContinueWith(_ => cts.Dispose(), TaskScheduler.Default);
     }
 
     // ---------------------------------------------------------------- dispatching

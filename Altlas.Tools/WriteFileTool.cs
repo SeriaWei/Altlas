@@ -30,7 +30,8 @@ public sealed class WriteFileTool : IToolFormatter
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
                 Directory.CreateDirectory(dir);
 
-            File.WriteAllText(fullPath, content);
+            // An existing file keeps its encoding; a new one is UTF-8 without a BOM.
+            FileEncoding.WriteAllText(fullPath, content);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {

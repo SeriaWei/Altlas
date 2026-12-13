@@ -55,12 +55,14 @@ public sealed class GrepTool : IToolFormatter
         context = Math.Max(0, context);
 
         // Parse the pattern up front so invalid regexes return a tool
-        // error instead of throwing out of the tool.
+        // error instead of throwing out of the tool. Compiled is deliberately not
+        // used: it builds a non-collectible dynamic assembly per call, and since .NET 7
+        // interpreted regexes are at least as fast for one-shot searches like these.
         Regex regex;
         try
         {
-            regex = new Regex(pattern, RegexOptions.Compiled |
-                (ignoreCase ? RegexOptions.IgnoreCase : RegexOptions.None));
+            regex = new Regex(pattern,
+                ignoreCase ? RegexOptions.IgnoreCase : RegexOptions.None);
         }
         catch (ArgumentException ex)
         {

@@ -91,7 +91,9 @@ public sealed class EditFileTool : IToolFormatter
 
         try
         {
-            File.WriteAllText(fullPath, result);
+            // Keep the file's original encoding: re-encoding would silently corrupt
+            // a UTF-16 file or strip a UTF-8 BOM the reader honours.
+            FileEncoding.WriteAllText(fullPath, result);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {

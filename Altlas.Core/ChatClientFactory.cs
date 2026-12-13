@@ -1,6 +1,7 @@
 using Microsoft.Extensions.AI;
 using OpenAI;
 using System.ClientModel;
+using System.ClientModel.Primitives;
 using Altlas.Core.Configuration;
 
 namespace Altlas.Core;
@@ -35,14 +36,27 @@ public static class ChatClientFactory
         TimeSpan? baseDelay = null,
         Action<RateLimitRetryInfo>? onRetry = null)
     {
-        OpenAIClientOptions? options = null;
+        OpenAIClientOptions options = new();
 
         if (!string.IsNullOrWhiteSpace(provider.BaseUrl))
         {
-            options = new OpenAIClientOptions
-            {
-                Endpoint = new Uri(provider.BaseUrl),
-            };
+            options.Endpoint = new Uri(provider.BaseUrl);
+        }
+
+        // Merge provider-level headers with model-level overrides.
+        var headers = new Dictionary<string, string>(provider.Headers);
+        if (model.Headers != null)
+        {
+            foreach (var h in model.Headers)
+                headers[h.Key] = h.Value;
+        }
+
+        // Headers must be attached to the HTTP request itself. ChatOptions.AdditionalProperties
+        // is not a header transport: values stored there never reach the wire, on the
+        // streaming path or any other. A pipeline policy applies them to every attempt.
+        if (headers.Count > 0)
+        {
+            options.AddPolicy(new CustomHeaderPolicy(headers), PipelinePosition.PerTry);
         }
 
         OpenAIClient openAIClient;
@@ -52,14 +66,7 @@ public static class ChatClientFactory
         var credential = new ApiKeyCredential(
             string.IsNullOrWhiteSpace(provider.ApiKey) ? DummyApiKey : provider.ApiKey);
 
-        if (options != null)
-        {
-            openAIClient = new OpenAIClient(credential, options);
-        }
-        else
-        {
-            openAIClient = new OpenAIClient(credential);
-        }
+        openAIClient = new OpenAIClient(credential, options);
 
         IChatClient msChatClient = provider.Api switch
         {
@@ -67,19 +74,6 @@ public static class ChatClientFactory
             _ => OpenAIClientExtensions.AsIChatClient(
                 openAIClient.GetChatClient(model.Id)),
         };
-
-        // Merge provider-level headers with model-level overrides
-        var headers = new Dictionary<string, string>(provider.Headers);
-        if (model.Headers != null)
-        {
-            foreach (var h in model.Headers)
-                headers[h.Key] = h.Value;
-        }
-
-        if (headers.Count > 0)
-        {
-            msChatClient = new HeaderInjectingChatClient(msChatClient, headers);
-        }
 
         // Providers occasionally answer 429 (rate limited / quota exceeded); retry those
         // with a delay before surfacing the failure to the agent loop. The SDK also retries
@@ -105,29 +99,43 @@ public static class ChatClientFactory
 }
 
 /// <summary>
-/// Wraps an IChatClient and injects custom HTTP headers via AdditionalProperties.
+/// Adds configured headers to every HTTP request the client sends.
 /// </summary>
-internal sealed class HeaderInjectingChatClient : DelegatingChatClient
+/// <remarks>
+/// Implemented as an HTTP pipeline policy rather than a chat-client wrapper: headers
+/// belong on the request, and a policy is the only layer that sees the request for
+/// both the streaming and non-streaming paths.
+/// </remarks>
+internal sealed class CustomHeaderPolicy : PipelinePolicy
 {
-    private readonly Dictionary<string, string> _headers;
+    private readonly IReadOnlyDictionary<string, string> _headers;
 
-    public HeaderInjectingChatClient(IChatClient innerClient, Dictionary<string, string> headers)
-        : base(innerClient)
+    public CustomHeaderPolicy(IReadOnlyDictionary<string, string> headers)
     {
         _headers = headers;
     }
 
-    public override Task<ChatResponse> GetResponseAsync(
-        IEnumerable<ChatMessage> messages,
-        ChatOptions? options = null,
-        CancellationToken ct = default)
+    public override void Process(
+        PipelineMessage message,
+        IReadOnlyList<PipelinePolicy> pipeline,
+        int currentIndex)
     {
-        options ??= new ChatOptions();
-        foreach (var header in _headers)
-        {
-            options.AdditionalProperties ??= new AdditionalPropertiesDictionary();
-            options.AdditionalProperties[header.Key] = header.Value;
-        }
-        return base.GetResponseAsync(messages, options, ct);
+        Apply(message);
+        ProcessNext(message, pipeline, currentIndex);
+    }
+
+    public override ValueTask ProcessAsync(
+        PipelineMessage message,
+        IReadOnlyList<PipelinePolicy> pipeline,
+        int currentIndex)
+    {
+        Apply(message);
+        return ProcessNextAsync(message, pipeline, currentIndex);
+    }
+
+    private void Apply(PipelineMessage message)
+    {
+        foreach (var (name, value) in _headers)
+            message.Request.Headers.Set(name, value);
     }
 }

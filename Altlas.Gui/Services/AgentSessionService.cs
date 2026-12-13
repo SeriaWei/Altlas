@@ -31,10 +31,15 @@ public sealed class AgentSessionService : IToolObserver, IDisposable
             onThinking: chunk => ThinkingChunk?.Invoke(chunk),
             onText: chunk => TextChunk?.Invoke(chunk),
             onCompression: report => Compressed?.Invoke(report));
-        _runtime.Subagents.TaskCompleted += task => SubagentCompleted?.Invoke(task);
-        _runtime.Subagents.TaskStarted += task => SubagentStarted?.Invoke(task);
-        _runtime.Subagents.TaskNotified += (task, message) => SubagentNotified?.Invoke(task, message);
+        _runtime.Subagents.TaskCompleted += OnSubagentCompleted;
+        _runtime.Subagents.TaskStarted += OnSubagentStarted;
+        _runtime.Subagents.TaskNotified += OnSubagentNotified;
     }
+
+    // Named handlers, not lambdas: Dispose must be able to unsubscribe them.
+    private void OnSubagentCompleted(SubagentTask task) => SubagentCompleted?.Invoke(task);
+    private void OnSubagentStarted(SubagentTask task) => SubagentStarted?.Invoke(task);
+    private void OnSubagentNotified(SubagentTask task, string message) => SubagentNotified?.Invoke(task, message);
 
     // --- events (may fire on worker threads) ---
     public event Action<string>? ThinkingChunk;
@@ -181,6 +186,9 @@ public sealed class AgentSessionService : IToolObserver, IDisposable
         if (_disposed)
             return;
         _disposed = true;
+        _runtime.Subagents.TaskCompleted -= OnSubagentCompleted;
+        _runtime.Subagents.TaskStarted -= OnSubagentStarted;
+        _runtime.Subagents.TaskNotified -= OnSubagentNotified;
         _turnCts?.Cancel();
         _turnCts?.Dispose();
         _runtime.Dispose();

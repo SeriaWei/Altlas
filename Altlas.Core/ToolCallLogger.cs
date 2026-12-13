@@ -59,19 +59,20 @@ public sealed class ToolCallLogger : DelegatingAIFunction
             // corrected arguments.
             sw.Stop();
             var error = BuildInvocationError(ex);
-            Report(Name, error, sw.Elapsed, ToolOutcome.Error);
+            Report(Name, error, error, sw.Elapsed, ToolOutcome.Error);
             return error;
         }
         catch (OperationCanceledException)
         {
             sw.Stop();
-            Report(Name, "cancelled", sw.Elapsed, ToolOutcome.Error);
+            Report(Name, "cancelled", "cancelled", sw.Elapsed, ToolOutcome.Error);
             throw;
         }
         catch (Exception ex)
         {
             sw.Stop();
-            Report(Name, $"{ex.GetType().Name}: {ex.Message}", sw.Elapsed, ToolOutcome.Error);
+            var error = $"{ex.GetType().Name}: {ex.Message}";
+            Report(Name, error, error, sw.Elapsed, ToolOutcome.Error);
             throw;
         }
 
@@ -80,16 +81,20 @@ public sealed class ToolCallLogger : DelegatingAIFunction
         // --- Result ---
         var outcome = IsErrorResult(result) ? ToolOutcome.Error : ToolOutcome.Success;
         var display = _formatter?.FormatResult(result) ?? Summarize(result);
-        Report(Name, display, sw.Elapsed, outcome);
+
+        // Summary is what the console shows; RawResult is what the model gets. A formatter
+        // may legitimately blank the display for a successful read/write/edit, but the
+        // engine writes RawResult into the session history, so it must keep the real text.
+        Report(Name, display, AsRawText(result), sw.Elapsed, outcome);
 
         return result;
     }
 
-    private void Report(string toolName, string display, TimeSpan elapsed, ToolOutcome outcome)
+    private void Report(string toolName, string display, string raw, TimeSpan elapsed, ToolOutcome outcome)
     {
         if (_guard is not null)
         {
-            _guard.AfterInvoke(toolName, display, display, elapsed, outcome);
+            _guard.AfterInvoke(toolName, display, raw, elapsed, outcome);
             return;
         }
 
@@ -98,6 +103,16 @@ public sealed class ToolCallLogger : DelegatingAIFunction
 
         _onResult?.Invoke($"← {toolName}: {display} ({FormatElapsed(elapsed)})");
     }
+
+    /// <summary>Full result text as the model receives it, without display truncation.</summary>
+    private static string AsRawText(object? result) => result switch
+    {
+        null => string.Empty,
+        string text => text,
+        System.Text.Json.JsonElement e when e.ValueKind == System.Text.Json.JsonValueKind.String
+            => e.GetString() ?? string.Empty,
+        _ => result.ToString() ?? string.Empty,
+    };
 
     /// <summary>
     /// Builds a tool error result for argument-binding failures, telling the model
