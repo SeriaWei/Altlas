@@ -24,6 +24,7 @@ public sealed class Repl : IDisposable
 
     private CancellationTokenSource? _turnCts;
     private volatile bool _cancelRequested;
+    private volatile bool _exitRequested;
     private string? _lastStatusKey;
     private bool _disposed;
     private Task? _escapeMonitorTask;
@@ -79,8 +80,6 @@ public sealed class Repl : IDisposable
     /// <summary>Prints the welcome banner.</summary>
     public void ShowBanner()
     {
-        var report = AgentsMdLoader.LoadReport(_runtime.WorkingDirectory);
-
         _renderer.Banner(new BannerInfo(
             Title: "Altlas Agent",
             Version: Version,
@@ -88,10 +87,6 @@ public sealed class Repl : IDisposable
             ModelRef: _runtime.ModelRef,
             Thinking: _runtime.ThinkingEffort ?? "off",
             WorkingDirectory: _runtime.WorkingDirectory,
-            Tools: _runtime.Tools.Select(t => t.Tool.Name).ToList(),
-            Instructions: report.Found
-                ? $"AGENTS.md ({report.FileCount} file{(report.FileCount == 1 ? "" : "s")}, {report.Characters / 1024.0:0.#} KB)"
-                : "runtime environment only",
             ConfigPath: _runtime.ConfigLocation.Path));
     }
 
@@ -106,13 +101,20 @@ public sealed class Repl : IDisposable
 
             while (true)
             {
+                // A pending Ctrl+C exit wins over any queued notification work.
+                if (_exitRequested)
+                    break;
+
+                // Clear any stale cancel flag (e.g. ESC interrupting the previous turn)
+                // so the next Read waits for real input instead of returning instantly.
+                _cancelRequested = false;
+
                 // Surface any subagent completions that arrived since the last iteration.
                 await DrainSubagentNotificationsAsync();
                 MaybePrintStatus();
 
                 var read = _editor.Read(_renderer.Theme.Prompt, complete: CompleteInput, initialText: resumeDraft);
                 resumeDraft = null;
-                _cancelRequested = false;
 
                 if (read.Status == LineReadStatus.Eof)
                 {
@@ -122,6 +124,9 @@ public sealed class Repl : IDisposable
 
                 if (read.Status == LineReadStatus.Cancelled)
                 {
+                    if (_exitRequested)
+                        break;
+
                     _renderer.Warn("Cancelled. Type /exit to quit.");
                     continue;
                 }
@@ -245,22 +250,24 @@ public sealed class Repl : IDisposable
         }
     }
 
+    /// <summary>
+    /// Ctrl+C requests a clean exit - ESC is the way to interrupt a turn. The event is
+    /// swallowed so shutdown stays orderly: any in-flight turn is cancelled, and the main
+    /// loop notices <see cref="_exitRequested"/> and breaks out on its next pass.
+    /// </summary>
     private void OnCancelKeyPress(object? sender, ConsoleCancelEventArgs e)
     {
         e.Cancel = true;
+        _exitRequested = true;
 
         if (_turnCts is { } cts && !cts.IsCancellationRequested)
         {
-            _cancelRequested = true;
             cts.Cancel();
             CancelAllSubagents();
-            return;
         }
 
-        // A second Ctrl+C while idle (or right after a cancel) leaves the REPL.
+        // Wake the editor so an idle REPL notices the exit immediately.
         _cancelRequested = true;
-        _renderer.WriteLine();
-        _renderer.Warn("Interrupted. Type /exit to quit, or press Enter to continue.");
     }
 
     /// <summary>

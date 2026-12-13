@@ -75,7 +75,7 @@ public class RendererTests
     }
 
     [Fact]
-    public void Banner_ContainsModelAndTools()
+    public void Banner_ContainsSessionIdentity()
     {
         var (renderer, writer) = Create();
 
@@ -86,13 +86,10 @@ public class RendererTests
             ModelRef: "foundry:gpt-6-luna",
             Thinking: "high",
             WorkingDirectory: @"D:\proj",
-            Tools: ["ReadFile", "Grep"],
-            Instructions: "AGENTS.md (1 file)",
             ConfigPath: @"D:\proj\appsettings.json")));
 
         Assert.Contains("Altlas Agent", text);
         Assert.Contains("foundry:gpt-6-luna", text);
-        Assert.Contains("ReadFile", text);
         Assert.Contains(@"D:\proj", text);
     }
 

@@ -9,9 +9,12 @@ namespace Altlas.Ui;
 /// <param name="ModelRef">Full <c>provider:model</c> reference.</param>
 /// <param name="Thinking">Active thinking effort, or "off".</param>
 /// <param name="WorkingDirectory">Absolute working directory.</param>
-/// <param name="Tools">Tool names available to the agent.</param>
-/// <param name="Instructions">Where the system instructions came from (e.g. "AGENTS.md (3 files)").</param>
 /// <param name="ConfigPath">Config file actually loaded.</param>
+/// <remarks>
+/// Deliberately narrow: the banner only carries the session identity. The tool inventory and
+/// the AGENTS.md report are reachable on demand (<c>/tools</c>, <c>/agents</c>), so they are
+/// not repeated on every start.
+/// </remarks>
 public sealed record BannerInfo(
     string Title,
     string Version,
@@ -19,8 +22,6 @@ public sealed record BannerInfo(
     string ModelRef,
     string Thinking,
     string WorkingDirectory,
-    IReadOnlyList<string> Tools,
-    string Instructions,
     string ConfigPath);
 
 /// <summary>

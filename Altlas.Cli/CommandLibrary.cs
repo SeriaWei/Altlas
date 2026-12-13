@@ -399,7 +399,7 @@ public static class CommandLibrary
 
         renderer.WriteLine();
         renderer.WriteLine("  Tab completes commands and model references.");
-        renderer.WriteLine("  Up/Down arrow recalls history. Ctrl+C interrupts a running turn.");
+        renderer.WriteLine("  Up/Down arrow recalls history. ESC interrupts a running turn; Ctrl+C exits.");
         renderer.WriteLine("  A trailing backslash continues the line for multi-line prompts.");
         renderer.WriteLine("  Anything that is not a command is sent to the model.");
     }
@@ -623,13 +623,13 @@ public static class CommandLibrary
     }
 
     /// <summary>
-    /// Follows a task's transcript live until it finishes, the user cancels (Ctrl+C),
+    /// Follows a task's transcript live until it finishes, the user exits (Ctrl+C),
     /// or a safety deadline passes. Prints only new entries each poll so the output
     /// reads like a stream.
     /// </summary>
     private static async Task TailTaskAsync(CommandContext ctx, SubagentTask task)
     {
-        ctx.Renderer.Info($"Following {task.Id} (Ctrl+C to stop)...\n");
+        ctx.Renderer.Info($"Following {task.Id} (Ctrl+C to exit)...\n");
 
         long printedThrough = 0; // absolute index of the first entry not yet printed
         var deadline = DateTime.UtcNow.AddMinutes(10);

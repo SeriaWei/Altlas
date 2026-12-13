@@ -81,8 +81,6 @@ public sealed class SpectreRenderer : IRenderer
             $"[bold]Model[/]      {MarkupEscape(info.ModelRef)}",
             $"[bold]Thinking[/]   {MarkupEscape(info.Thinking)}",
             $"[bold]Working dir[/] {MarkupEscape(info.WorkingDirectory)}",
-            $"[bold]Tools[/]      {MarkupEscape(string.Join(", ", info.Tools))}",
-            $"[bold]Context[/]    {MarkupEscape(info.Instructions)}",
             $"[bold]Config[/]     {MarkupEscape(info.ConfigPath)}",
         };
 
@@ -96,7 +94,7 @@ public sealed class SpectreRenderer : IRenderer
 
         SafeWrite(() => _console.Write(panel));
         WriteLineSpinnerSafe(string.Empty);
-        var hint = $"Type /help for commands. Ctrl+C interrupts a running turn.";
+        var hint = "Type /help for commands. ESC interrupts a turn; Ctrl+C exits.";
         WriteLineSpinnerSafe(Capabilities.Ansi ? Ansi.Gray(hint) : hint);
         _out.Flush();
     }

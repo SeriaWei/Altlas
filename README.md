@@ -152,6 +152,7 @@ it has been going. The indicator disappears when everything finishes. `/subagent
 | `↑` / `↓` | Recall history (`~/.altlas/history`) |
 | `Tab` | Complete commands, model references, session ids |
 | `ESC` | Interrupt the running turn and cancel all subagents |
+| `Ctrl+C` | Exit Altlas (cancels any running turn) |
 | `Ctrl+D` | End of input |
 | `Ctrl+L` | Clear the screen |
 | `Ctrl+U` / `Ctrl+K` / `Ctrl+W` | Delete to start / to end / previous word |
