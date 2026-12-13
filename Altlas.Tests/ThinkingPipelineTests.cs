@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using System.Text.Json;
 using Altlas.Core;
 using Altlas.Core.Configuration;
 using Microsoft.Extensions.AI;
@@ -53,6 +54,17 @@ public class ThinkingPipelineTests : IAsyncDisposable
 
             var isStream = _lastRequestBody.Contains("\"stream\":true") ||
                            _lastRequestBody.Contains("\"stream\": true");
+            if (ctx.Request.Url?.AbsolutePath.EndsWith("/responses", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                var error = Encoding.UTF8.GetBytes("{\"error\":{\"message\":\"test response\"}}");
+                ctx.Response.ContentType = "application/json";
+                ctx.Response.StatusCode = 400;
+                ctx.Response.ContentLength64 = error.Length;
+                await ctx.Response.OutputStream.WriteAsync(error);
+                ctx.Response.Close();
+                continue;
+            }
+
             var body = isStream ? BuildSse() : BuildJson();
             var bytes = Encoding.UTF8.GetBytes(body);
             ctx.Response.ContentType = isStream ? "text/event-stream" : "application/json";
@@ -83,10 +95,11 @@ public class ThinkingPipelineTests : IAsyncDisposable
         + "\"content\":\"Hello world\"}}],"
         + "\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2,\"total_tokens\":3}}";
 
-    private ProviderConfig MakeProvider() => new()
+    private ProviderConfig MakeProvider(string api = "openai-completions") => new()
     {
         BaseUrl = _prefix.TrimEnd('/'),
         ApiKey = "test-key",
+        Api = api,
     };
 
     private ModelEntry MakeModel() => new()
@@ -166,6 +179,30 @@ public class ThinkingPipelineTests : IAsyncDisposable
         }
 
         Assert.Empty(thoughts);
+    }
+
+    [Fact]
+    public async Task ResponsesApi_ReasoningSummaryOption_IsSentSeparatelyFromEffort()
+    {
+        var inner = ChatClientFactory.CreateChatClient(
+            MakeProvider("openai-responses"), MakeModel(), maxRetries: 0);
+
+        await Assert.ThrowsAnyAsync<Exception>(() => inner.GetResponseAsync(
+            [new ChatMessage(ChatRole.User, "hi")],
+            new ChatOptions
+            {
+                Reasoning = new ReasoningOptions
+                {
+                    Effort = ReasoningEffort.ExtraHigh,
+                    Output = ReasoningOutput.Summary,
+                },
+            }));
+
+        Assert.NotNull(_lastRequestBody);
+        using var request = JsonDocument.Parse(_lastRequestBody!);
+        var reasoning = request.RootElement.GetProperty("reasoning");
+        Assert.Equal("xhigh", reasoning.GetProperty("effort").GetString());
+        Assert.Equal("concise", reasoning.GetProperty("summary").GetString());
     }
 
     [Fact]

@@ -192,6 +192,8 @@ public class AgentEngineTests
 
         Assert.Equal("Test response", result);
         Assert.NotNull(mockClient.LastMessages);
+        Assert.Equal(ReasoningEffort.High, mockClient.LastOptions?.Reasoning?.Effort);
+        Assert.Equal(ReasoningOutput.Summary, mockClient.LastOptions?.Reasoning?.Output);
     }
 
     [Fact]
@@ -308,6 +310,7 @@ public class AgentEngineTests
     {
         private readonly string _response;
         public IEnumerable<ChatMessage>? LastMessages;
+        public ChatOptions? LastOptions { get; private set; }
 
         public MockChatClient(string response)
         {
@@ -341,6 +344,7 @@ public class AgentEngineTests
             CancellationToken ct = default)
         {
             LastMessages = messages;
+            LastOptions = options;
             return StreamingResponse(_response, ct);
         }
 

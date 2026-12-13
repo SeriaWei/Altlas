@@ -215,6 +215,9 @@ public class AgentEngine
             runOptions.ChatOptions.Reasoning = new ReasoningOptions
             {
                 Effort = ResolveEffort(effort),
+                // The Responses API returns reasoning as a separate summary output;
+                // effort alone does not ask the provider to include that summary.
+                Output = ReasoningOutput.Summary,
             };
         }
 
