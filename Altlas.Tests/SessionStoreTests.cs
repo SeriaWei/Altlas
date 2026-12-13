@@ -158,6 +158,42 @@ public class SessionStoreTests : IDisposable
     }
 
     [Fact]
+    public void Load_SkipsDamagedLinesAndKeepsTheRest()
+    {
+        var store = new SessionStore(_directory.Path);
+        var session = new SessionManager();
+        session.AddUserMessage("hello");
+        session.AddAssistantMessage("hi there");
+
+        var id = store.Save(session, "partly-broken");
+        var path = System.IO.Path.Combine(_directory.Path, id + ".jsonl");
+
+        // A truncated line in the middle (crash, manual edit) must not cost the file.
+        var lines = File.ReadAllLines(path).ToList();
+        lines.Insert(1, "{ this line is broken");
+        File.WriteAllLines(path, lines);
+
+        var loaded = store.Load(id);
+
+        Assert.NotNull(loaded);
+        Assert.Equal(2, loaded!.OriginalHistory.Count);
+        Assert.Equal("hello", loaded.OriginalHistory[0].Text);
+        Assert.Equal("hi there", loaded.OriginalHistory[1].Text);
+    }
+
+    [Fact]
+    public void Save_LeavesNoTemporaryFileBehind()
+    {
+        var store = new SessionStore(_directory.Path);
+        var session = new SessionManager();
+        session.AddUserMessage("hello");
+
+        store.Save(session, "atomic");
+
+        Assert.Empty(System.IO.Directory.EnumerateFiles(_directory.Path, "*.tmp"));
+    }
+
+    [Fact]
     public async Task Save_Then_Load_RestoresTheCompactionCheckpoint()
     {
         var store = new SessionStore(_directory.Path);

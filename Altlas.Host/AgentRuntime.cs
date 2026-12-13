@@ -20,6 +20,8 @@ public sealed class AgentRuntime : IDisposable
     private readonly FileSnapshotStore _snapshots;
     private readonly SessionStore _store;
     private readonly SubagentFactory _subagentFactory;
+    private AgentEngine? _engine;
+    private bool _resetAgentSession;
 
     public AgentRuntime(
         AppConfig config,
@@ -69,7 +71,7 @@ public sealed class AgentRuntime : IDisposable
         Session = new SessionManager(config.CompressionThreshold, _models.Model.EffectiveMaxContextTokens);
         _transcriptObserver.Session = Session;
         Instructions = ComposeInstructions();
-        Engine = BuildEngine();
+        BuildEngine();
     }
 
     public AppConfig Config { get; }
@@ -106,7 +108,7 @@ public sealed class AgentRuntime : IDisposable
     public string ModelRef => _models.ModelRef;
 
     public SessionManager Session { get; private set; }
-    public AgentEngine Engine { get; private set; }
+    public AgentEngine Engine => _engine ?? throw new InvalidOperationException("The agent engine is not initialized.");
     public string Instructions { get; private set; }
 
     /// <summary>Id of the session currently in memory (null when never saved).</summary>
@@ -143,9 +145,14 @@ public sealed class AgentRuntime : IDisposable
         _onCompression = onCompression;
     }
 
-    /// <summary>Rebuilds the agent engine, preserving the session.</summary>
+    /// <summary>Rebuilds the agent engine, preserving the session and the framework session.</summary>
     public AgentEngine BuildEngine()
     {
+        // A new conversation drops the framework session; a rebuild (model switch,
+        // instruction reload) keeps the one the current engine is using.
+        var agentSession = _resetAgentSession ? null : _engine?.AgentSession;
+        _resetAgentSession = false;
+
         var engine = new AgentEngine(
             ChatClient,
             Session,
@@ -167,12 +174,15 @@ public sealed class AgentRuntime : IDisposable
             onCompression: report => _onCompression?.Invoke(report),
             recorder: _recorder,
             compactionChatClient: CompactionChatClient,
-            extraReasoningFields: Provider.Compat?.ReasoningFields);
+            extraReasoningFields: Provider.Compat?.ReasoningFields,
+            agentSession: agentSession,
+            supportsReasoningSummary: string.Equals(Provider.Api, "openai-responses", StringComparison.OrdinalIgnoreCase));
 
         engine.ThinkingEffort = Model.ThinkingEffort;
         engine.SupportedEfforts = Model.ThinkingEfforts;
         engine.MaxTokens = Model.MaxTokens;
 
+        _engine = engine;
         return engine;
     }
 
@@ -202,7 +212,7 @@ public sealed class AgentRuntime : IDisposable
         Session = session;
         _transcriptObserver.Session = Session;
 
-        Engine = BuildEngine();
+        BuildEngine();
         return true;
     }
 
@@ -231,7 +241,7 @@ public sealed class AgentRuntime : IDisposable
     public AgentsMdReport ReloadInstructions()
     {
         Instructions = ComposeInstructions();
-        Engine = BuildEngine();
+        BuildEngine();
         return AgentsMdLoader.LoadReport(WorkingDirectory);
     }
 
@@ -242,7 +252,8 @@ public sealed class AgentRuntime : IDisposable
         _transcriptObserver.Session = Session;
         _snapshots.Clear();
         SessionId = null;
-        Engine = BuildEngine();
+        _resetAgentSession = true;
+        BuildEngine();
     }
 
     /// <summary>
@@ -258,7 +269,8 @@ public sealed class AgentRuntime : IDisposable
         _transcriptObserver.Session = Session;
         SessionId = id;
         _snapshots.Clear();
-        Engine = BuildEngine();
+        _resetAgentSession = true;
+        BuildEngine();
         return true;
     }
 

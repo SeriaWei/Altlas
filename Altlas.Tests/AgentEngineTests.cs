@@ -158,6 +158,28 @@ public class AgentEngineTests
     }
 
     [Fact]
+    public async Task SecondTurn_SendsPriorHistoryAndOnlyTheNewUserMessage()
+    {
+        // The long-lived agent session supplies the history; the engine sends only the
+        // new message. Anything else would duplicate the conversation in the request.
+        var mockClient = new MockChatClient("Response");
+        var engine = new AgentEngine(
+            mockClient,
+            new SessionManager(),
+            ToolRegistry.CreateTools("/tmp"));
+
+        await engine.RunAsync("First");
+        await engine.RunAsync("Second");
+
+        var sent = mockClient.LastMessages!.ToList();
+        Assert.Equal(3, sent.Count);
+        Assert.Equal("First", sent[0].Text);
+        Assert.Equal(ChatRole.Assistant, sent[1].Role);
+        Assert.Equal("Second", sent[2].Text);
+        Assert.Equal(ChatRole.User, sent[2].Role);
+    }
+
+    [Fact]
     public async Task RunAsync_TriggersCompression_WhenThresholdExceeded()
     {
         // Test compression directly through SessionManager
@@ -185,7 +207,10 @@ public class AgentEngineTests
         var mockClient = new MockChatClient("Test response");
         var session = new SessionManager();
         var tools = ToolRegistry.CreateTools("/tmp");
-        var engine = new AgentEngine(mockClient, session, tools);
+        var engine = new AgentEngine(mockClient, session, tools)
+        {
+            SupportsReasoningSummary = true,
+        };
 
         engine.ThinkingEffort = "high";
         var result = await engine.RunAsync("Think hard about this");
@@ -194,6 +219,23 @@ public class AgentEngineTests
         Assert.NotNull(mockClient.LastMessages);
         Assert.Equal(ReasoningEffort.High, mockClient.LastOptions?.Reasoning?.Effort);
         Assert.Equal(ReasoningOutput.Summary, mockClient.LastOptions?.Reasoning?.Output);
+    }
+
+    [Fact]
+    public async Task RunAsync_WithoutSummarySupport_OmitsSummaryOutput()
+    {
+        // Chat Completions endpoints map the effort but ignore the output hint.
+        var mockClient = new MockChatClient("Test response");
+        var engine = new AgentEngine(
+            mockClient,
+            new SessionManager(),
+            ToolRegistry.CreateTools("/tmp"));
+
+        engine.ThinkingEffort = "high";
+        await engine.RunAsync("Think hard about this");
+
+        Assert.Equal(ReasoningEffort.High, mockClient.LastOptions?.Reasoning?.Effort);
+        Assert.Null(mockClient.LastOptions?.Reasoning?.Output);
     }
 
     [Fact]

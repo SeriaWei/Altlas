@@ -188,7 +188,9 @@ public sealed class SubagentFactory
                     instructions: instructions,
                     onText: chunk => task.EmitTextDelta(chunk),
                     guard: guard,
-                    extraReasoningFields: subagentProvider.Compat?.ReasoningFields);
+                    extraReasoningFields: subagentProvider.Compat?.ReasoningFields,
+                    supportsReasoningSummary: string.Equals(
+                        subagentProvider.Api, "openai-responses", StringComparison.OrdinalIgnoreCase));
 
                 engine.ThinkingEffort = subagentModel.ThinkingEffort;
                 engine.SupportedEfforts = subagentModel.ThinkingEfforts;

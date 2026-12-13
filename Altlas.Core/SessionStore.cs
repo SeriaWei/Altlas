@@ -147,17 +147,50 @@ public sealed class SessionStore
                 CallId: ev.CallId))
             .ToList();
 
-        using var writer = new StreamWriter(path, append: false, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-        foreach (var entry in entries)
-            writer.WriteLine(JsonSerializer.Serialize(entry, JsonOptions));
-        if (checkpoint is not null)
-            writer.WriteLine(JsonSerializer.Serialize(checkpoint, JsonOptions));
-        foreach (var entry in events)
-            writer.WriteLine(JsonSerializer.Serialize(entry, JsonOptions));
+        // Write to a temporary file and replace the previous version in one step. A crash
+        // mid-write then leaves the old session intact instead of a half-written file that
+        // would fail to load. The temporary name is unique so concurrent saves of the same
+        // session cannot clobber each other's staging file.
+        var temp = $"{path}.{Guid.NewGuid():N}.tmp";
+        using (var writer = new StreamWriter(temp, append: false, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false)))
+        {
+            foreach (var entry in entries)
+                writer.WriteLine(JsonSerializer.Serialize(entry, JsonOptions));
+            if (checkpoint is not null)
+                writer.WriteLine(JsonSerializer.Serialize(checkpoint, JsonOptions));
+            foreach (var entry in events)
+                writer.WriteLine(JsonSerializer.Serialize(entry, JsonOptions));
+        }
 
-        PruneOldSessions();
+        Replace(temp, path);
+
+        PruneOldSessions(sessionId);
 
         return sessionId;
+    }
+
+    /// <summary>
+    /// Moves <paramref name="temp"/> over <paramref name="path"/>. Uses
+    /// <see cref="File.Replace(string, string, string?)"/> when the target exists so the
+    /// session keeps its original creation time, and falls back to a plain move on
+    /// filesystems that do not support replace.
+    /// </summary>
+    private static void Replace(string temp, string path)
+    {
+        if (!File.Exists(path))
+        {
+            File.Move(temp, path);
+            return;
+        }
+
+        try
+        {
+            File.Replace(temp, path, destinationBackupFileName: null);
+        }
+        catch (Exception ex) when (ex is IOException or PlatformNotSupportedException or UnauthorizedAccessException)
+        {
+            File.Move(temp, path, overwrite: true);
+        }
     }
 
     /// <summary>Loads a session's messages, or null when the id is unknown or unreadable.</summary>
@@ -174,13 +207,26 @@ public sealed class SessionStore
             string? summary = null;
             var compactionThrough = 0;
             var compressionCount = 0;
+            var unreadable = 0;
 
             foreach (var line in File.ReadLines(path))
             {
                 if (line.Trim().Length == 0)
                     continue;
 
-                var entry = JsonSerializer.Deserialize<SessionEntry>(line, JsonOptions);
+                // A single damaged line (truncated write, manual edit) must not cost the
+                // rest of the conversation: skip it and keep going.
+                SessionEntry? entry;
+                try
+                {
+                    entry = JsonSerializer.Deserialize<SessionEntry>(line, JsonOptions);
+                }
+                catch (JsonException)
+                {
+                    unreadable++;
+                    continue;
+                }
+
                 if (entry is null)
                     continue;
 
@@ -196,9 +242,19 @@ public sealed class SessionStore
                 }
                 else
                 {
-                    messages.Add(Rebuild(entry));
+                    // Skip entries that carry nothing (for example an assistant turn whose
+                    // only content was reasoning, which is not persisted): sending an empty
+                    // message back to the provider can be rejected.
+                    var hasContent = entry.Contents is { Count: > 0 };
+                    if (hasContent || !string.IsNullOrEmpty(entry.Text))
+                        messages.Add(Rebuild(entry));
                 }
             }
+
+            // Nothing survived and the file was not merely empty: treat it as unreadable so
+            // resuming fails loudly instead of opening a silently empty conversation.
+            if (messages.Count == 0 && events.Count == 0 && summary is null && unreadable > 0)
+                return null;
 
             var session = new SessionManager(compressionThreshold, maxContextTokens);
             session.Restore(messages, summary, compactionThrough, compressionCount);
@@ -302,7 +358,18 @@ public sealed class SessionStore
                 if (line.Trim().Length == 0)
                     continue;
 
-                var entry = JsonSerializer.Deserialize<SessionEntry>(line, JsonOptions);
+                // A single damaged line (truncated write, manual edit) must not cost the
+                // rest of the conversation: skip it and keep going.
+                SessionEntry? entry;
+                try
+                {
+                    entry = JsonSerializer.Deserialize<SessionEntry>(line, JsonOptions);
+                }
+                catch (JsonException)
+                {
+                    continue;
+                }
+
                 if (entry is null)
                     continue;
 
@@ -337,7 +404,12 @@ public sealed class SessionStore
         }
     }
 
-    private void PruneOldSessions()
+    /// <summary>
+    /// Deletes the oldest sessions beyond the retention limit. The session that was just
+    /// written is never pruned, even when it is old (for example an old session the user
+    /// resumed and then saved again).
+    /// </summary>
+    private void PruneOldSessions(string? keepId = null)
     {
         try
         {
@@ -345,8 +417,20 @@ public sealed class SessionStore
             if (sessions.Count <= MaxSessions)
                 return;
 
-            foreach (var session in sessions.Skip(MaxSessions))
-                Delete(session.Id);
+            var others = sessions.Where(s => !string.Equals(s.Id, keepId, StringComparison.Ordinal));
+            var keep = others
+                .Take(MaxSessions - (keepId is null ? 0 : 1))
+                .Select(s => s.Id)
+                .ToHashSet(StringComparer.Ordinal);
+
+            if (keepId is not null)
+                keep.Add(keepId);
+
+            foreach (var session in sessions)
+            {
+                if (!keep.Contains(session.Id))
+                    Delete(session.Id);
+            }
         }
         catch (IOException)
         {

@@ -76,9 +76,14 @@ public sealed class ThinkingRevealChatClient : DelegatingChatClient
     {
         if (_onThinking is null) return;
 
+        // The same text can be reachable through several routes (a mapped
+        // TextReasoningContent and the raw field it came from). Report each distinct
+        // text once per response so the UI never shows a thinking block twice.
+        var emitted = new HashSet<string>(StringComparer.Ordinal);
+
         if (response.AdditionalProperties is not null)
         {
-            EmitFromProperties(response.AdditionalProperties);
+            EmitFromProperties(response.AdditionalProperties, emitted);
         }
 
         foreach (var msg in response.Messages)
@@ -87,13 +92,13 @@ public sealed class ThinkingRevealChatClient : DelegatingChatClient
             {
                 if (content is TextReasoningContent reasoning && !string.IsNullOrEmpty(reasoning.Text))
                 {
-                    _onThinking?.Invoke(reasoning.Text);
+                    Emit(reasoning.Text, emitted);
                 }
             }
 
             if (msg.AdditionalProperties is not null)
             {
-                EmitFromProperties(msg.AdditionalProperties);
+                EmitFromProperties(msg.AdditionalProperties, emitted);
             }
 
             // Non-standard thinking fields (e.g. SenseNova's "reasoning") survive
@@ -102,7 +107,7 @@ public sealed class ThinkingRevealChatClient : DelegatingChatClient
             // them from the patch the adapter kept on RawRepresentation.
             if (msg.RawRepresentation is not null)
             {
-                EmitFromRawPatch(msg.RawRepresentation, "message");
+                EmitFromRawPatch(msg.RawRepresentation, "message", emitted);
             }
         }
     }
@@ -111,62 +116,73 @@ public sealed class ThinkingRevealChatClient : DelegatingChatClient
     {
         if (_onThinking is null) return;
 
+        var emitted = new HashSet<string>(StringComparer.Ordinal);
+
         if (update.Contents is not null)
         {
             foreach (var content in update.Contents)
             {
                 if (content is TextReasoningContent reasoning && !string.IsNullOrEmpty(reasoning.Text))
                 {
-                    _onThinking?.Invoke(reasoning.Text);
+                    Emit(reasoning.Text, emitted);
                 }
             }
         }
 
         if (update.AdditionalProperties is not null)
         {
-            EmitFromProperties(update.AdditionalProperties);
+            EmitFromProperties(update.AdditionalProperties, emitted);
         }
 
         if (update.RawRepresentation is not null)
         {
-            EmitFromRawPatch(update.RawRepresentation, "delta");
+            EmitFromRawPatch(update.RawRepresentation, "delta", emitted);
         }
     }
 
-    private void EmitFromProperties(System.Collections.Generic.IDictionary<string, object?> properties)
+    /// <summary>Reports a thinking chunk unless the same chunk was already reported.</summary>
+    private void Emit(string text, HashSet<string> emitted)
+    {
+        if (emitted.Add(text))
+            _onThinking?.Invoke(text);
+    }
+
+    private void EmitFromProperties(
+        System.Collections.Generic.IDictionary<string, object?> properties,
+        HashSet<string> emitted)
     {
         foreach (var prop in properties)
         {
             if (prop.Key.Contains("reasoning", StringComparison.OrdinalIgnoreCase) &&
                 prop.Value is string s && !string.IsNullOrEmpty(s))
             {
-                _onThinking?.Invoke(s);
+                Emit(s, emitted);
             }
         }
     }
 
 #pragma warning disable SCME0001 // System.ClientModel's JsonPatch is experimental.
-    private void EmitFromRawPatch(object? rawRepresentation, string container)
+    private void EmitFromRawPatch(object? rawRepresentation, string container, HashSet<string> emitted)
     {
         switch (rawRepresentation)
         {
             case OpenAI.Chat.ChatCompletion completion:
-                EmitFromPatch(completion.Patch, container);
+                EmitFromPatch(completion.Patch, container, emitted);
                 break;
             case OpenAI.Chat.StreamingChatCompletionUpdate update:
-                EmitFromPatch(update.Patch, container);
+                EmitFromPatch(update.Patch, container, emitted);
                 break;
         }
     }
 
-    private void EmitFromPatch(JsonPatch patch, string container)
+    private void EmitFromPatch(JsonPatch patch, string container, HashSet<string> emitted)
     {
         foreach (var field in _reasoningFields)
         {
             var path = System.Text.Encoding.UTF8.GetBytes($"$.choices[0].{container}.{field}");
             if (patch.TryGetValue(path, out string? text) && !string.IsNullOrEmpty(text))
             {
-                _onThinking?.Invoke(text);
+                Emit(text, emitted);
             }
         }
     }

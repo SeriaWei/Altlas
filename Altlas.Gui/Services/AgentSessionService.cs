@@ -71,8 +71,8 @@ public sealed class AgentSessionService : IToolObserver, IDisposable
 
     /// <summary>
     /// Runs one agent turn. Safe to await; raises TurnStarted/TurnEnded and streams.
-    /// When <paramref name="isNotification"/> is true the input is injected as a system
-    /// message instead of a user message.
+    /// When <paramref name="isNotification"/> is true the input is injected as a marked
+    /// background notification instead of a plain user message.
     /// </summary>
     public async Task RunTurnAsync(
         string input,

@@ -48,6 +48,93 @@ public class AgentStreamingTests
     }
 
     [Fact]
+    public async Task RunTurnAsync_StoresToolTrafficInChronologicalOrder()
+    {
+        var client = new ToolCallingChatClient();
+        var session = new SessionManager();
+        var engine = new AgentEngine(client, session, ToolRegistry.CreateTools(Path.GetTempPath()));
+
+        await engine.RunTurnAsync("use the tool");
+
+        // The order the model produced: prompt, call, result, answer. Hand-building the
+        // history after the run used to put every text message before every call.
+        var history = session.OriginalHistory.ToList();
+        var callIndex = history.FindIndex(m =>
+            m.Role == ChatRole.Assistant && m.Contents.Any(c => c is FunctionCallContent));
+        var resultIndex = history.FindIndex(m => m.Role == ChatRole.Tool);
+        var answerIndex = history.FindIndex(m =>
+            m.Role == ChatRole.Assistant && m.Text == "finished");
+
+        Assert.True(callIndex >= 0, "expected an assistant message with the tool call");
+        Assert.True(resultIndex > callIndex, "tool result must follow its call");
+        Assert.True(answerIndex > resultIndex, "final answer must follow the tool result");
+
+        var call = history[callIndex].Contents.OfType<FunctionCallContent>().Single();
+        var result = history[resultIndex].Contents.OfType<FunctionResultContent>().Single();
+        Assert.Equal(call.CallId, result.CallId);
+    }
+
+    [Fact]
+    public async Task CancelledDuringTool_LeavesNoOrphanedToolCall()
+    {
+        // Tool calls are streamed to the engine before the tool runs. Cancelling the tool
+        // means the assistant call has no result, and every later request would fail with
+        // an orphaned tool call unless the engine adds a placeholder result.
+        var session = new SessionManager();
+
+        using var started = new ManualResetEventSlim();
+        var blocking = AIFunctionFactory.Create(
+            async (CancellationToken ct) =>
+            {
+                started.Set();
+                await Task.Delay(Timeout.Infinite, ct);
+                return "never";
+            },
+            "Glob");
+
+        var engine = new AgentEngine(
+            new ToolCallingChatClient(),
+            session,
+            new List<ToolRegistration> { new(blocking, null) });
+
+        using var cts = new CancellationTokenSource();
+        var turn = engine.RunTurnAsync("use the tool", cts.Token);
+        Assert.True(started.Wait(TimeSpan.FromSeconds(10)), "the tool never started");
+        cts.Cancel();
+
+        var result = await turn;
+        Assert.True(result.Cancelled);
+
+        var call = Assert.Single(session.OriginalHistory, m =>
+            m.Role == ChatRole.Assistant && m.Contents.Any(c => c is FunctionCallContent));
+        var callId = call.Contents.OfType<FunctionCallContent>().Single().CallId;
+
+        var tool = Assert.Single(session.OriginalHistory, m => m.Role == ChatRole.Tool);
+        Assert.Contains(tool.Contents, c => c is FunctionResultContent r && r.CallId == callId);
+
+        // The prompt is not lost when the turn is interrupted.
+        Assert.Contains(session.OriginalHistory, m =>
+            m.Role == ChatRole.User && m.Text == "use the tool");
+    }
+
+    [Fact]
+    public async Task CancelledBeforeResponse_KeepsThePromptWithoutOrphans()
+    {
+        var client = new HangingChatClient();
+        var session = new SessionManager();
+        var engine = new AgentEngine(client, session, ToolRegistry.CreateTools(Path.GetTempPath()));
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(120));
+        var result = await engine.RunTurnAsync("slow", cts.Token);
+
+        Assert.True(result.Cancelled);
+        Assert.Contains(session.OriginalHistory, m =>
+            m.Role == ChatRole.User && m.Text == "slow");
+        Assert.DoesNotContain(session.OriginalHistory, m =>
+            m.Role == ChatRole.Assistant && m.Contents.Any(c => c is FunctionCallContent));
+    }
+
+    [Fact]
     public async Task RunTurnAsync_RecordsToolCallsAndResultsInHistory()
     {
         var client = new ToolCallingChatClient();
@@ -104,7 +191,7 @@ public class AgentStreamingTests
     }
 
     [Fact]
-    public async Task RunNotification_UsesSystemRole()
+    public async Task RunNotification_TravelsAsUserMessage_AndIsShownAsSystem()
     {
         var client = new StreamingChatClient(["ack"]);
         var session = new SessionManager();
@@ -113,10 +200,18 @@ public class AgentStreamingTests
         var result = await engine.RunNotificationAsync("[System notification] done");
 
         Assert.Equal("ack", result.Text);
-        Assert.Contains(session.OriginalHistory, m =>
-            m.Role == ChatRole.System && m.Text == "[System notification] done");
-        Assert.DoesNotContain(session.OriginalHistory, m =>
-            m.Role == ChatRole.User && m.Text == "[System notification] done");
+
+        // Mid-conversation system messages are rejected by several providers, so the
+        // notification travels as a marked user message.
+        var sent = Assert.Single(session.OriginalHistory, m => m.Role == ChatRole.User);
+        Assert.Contains("<background-notification>", sent.Text);
+        Assert.Contains("[System notification] done", sent.Text);
+
+        Assert.DoesNotContain(session.OriginalHistory, m => m.Role == ChatRole.System);
+
+        // The transcript still shows it as a system block.
+        Assert.Contains(session.Transcript, e =>
+            e.Kind == TranscriptEventKind.System && e.Text == "[System notification] done");
     }
 
     [Fact]

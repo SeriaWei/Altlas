@@ -38,14 +38,20 @@ public sealed class CompressionException : Exception
 /// - Original history: full messages, used for display and persistence
 /// - Compressed history: what is actually sent to the LLM
 ///
-/// Tool calls and results are stored as proper <see cref="FunctionCallContent"/> /
-/// <see cref="FunctionResultContent"/> so the model sees real tool output in later turns
-/// instead of a placeholder.
+/// Messages reach the original history through <see cref="SessionChatHistoryProvider"/>,
+/// which stores what the agent actually produced in order: assistant text, assistant
+/// tool calls with their real call ids, then the matching tool results. Tool traffic is
+/// kept as proper <see cref="FunctionCallContent"/> / <see cref="FunctionResultContent"/>
+/// so the model sees real tool output in later turns instead of a placeholder.
 /// </summary>
 public sealed class SessionManager
 {
-    /// <summary>Per-result cap when storing tool output (keeps context growth bounded).</summary>
-    private const int MaxStoredResultChars = 8_000;
+    /// <summary>
+    /// Per-result cap for the flattened text kept alongside rich content (display
+    /// fallback and titles). The model history keeps the full content, and request-size
+    /// control is handled by <see cref="ToolResultElisionChatClient"/> at send time.
+    /// </summary>
+    private const int MaxDisplayResultChars = 8_000;
 
     /// <summary>Fraction of the context window kept verbatim after a compaction.</summary>
     private const double RecentContextRatio = 0.15;
@@ -79,7 +85,6 @@ public sealed class SessionManager
     private readonly List<TranscriptEvent> _transcript = new();
     private readonly StringBuilder _pendingThinking = new();
     private readonly StringBuilder _pendingAssistant = new();
-    private bool _assistantRecordedThisTurn;
     private string? _compressionSummary;
     private int _compactionThrough;
     private readonly double _compressionThreshold;
@@ -128,60 +133,133 @@ public sealed class SessionManager
     }
 
     /// <summary>
-    /// Adds a user message to both original and compressed history.
+    /// Starts a turn: closes any open display block and records the prompt in the
+    /// transcript. The prompt enters the model history only when the turn completes
+    /// (or through <see cref="AppendPartialTurn"/> when it does not), so the transcript
+    /// is the only place that has to be written up front.
     /// </summary>
-    public void AddUserMessage(string content)
+    /// <param name="content">Prompt text as the user saw it.</param>
+    /// <param name="kind">User or system; notifications are shown as system blocks.</param>
+    public void BeginTurn(string content, TranscriptEventKind kind = TranscriptEventKind.User)
     {
         FlushThinking();
         FlushAssistant();
-        _assistantRecordedThisTurn = false;
-
-        var msg = new ChatMessage(ChatRole.User, content);
-        _originalHistory.Add(msg);
-        _compressedHistory.Add(msg);
-        _transcript.Add(new TranscriptEvent(TranscriptEventKind.User, content));
-    }
-
-    /// <summary>
-    /// Adds a system message to both original and compressed history. Used for
-    /// background notifications that the model should react to without treating
-    /// them as a user utterance.
-    /// </summary>
-    public void AddSystemMessage(string content)
-    {
-        if (string.IsNullOrEmpty(content))
-            return;
-
-        FlushThinking();
-        FlushAssistant();
-
-        var msg = new ChatMessage(ChatRole.System, content);
-        _originalHistory.Add(msg);
-        _compressedHistory.Add(msg);
-        _transcript.Add(new TranscriptEvent(TranscriptEventKind.System, content));
-    }
-
-    /// <summary>
-    /// Adds an assistant response to both histories. Empty responses are ignored.
-    /// Streamed text is already recorded by <see cref="AppendAssistantText"/>; this only
-    /// adds a display event when no stream was captured (for example non-interactive use).
-    /// </summary>
-    public void AddAssistantMessage(string content)
-    {
-        FlushThinking();
-        FlushAssistant();
-
-        if (!_assistantRecordedThisTurn && !string.IsNullOrEmpty(content))
-            _transcript.Add(new TranscriptEvent(TranscriptEventKind.Assistant, content));
-
-        _assistantRecordedThisTurn = false;
 
         if (string.IsNullOrEmpty(content))
             return;
 
-        var msg = new ChatMessage(ChatRole.Assistant, content);
-        _originalHistory.Add(msg);
-        _compressedHistory.Add(msg);
+        _transcript.Add(new TranscriptEvent(
+            kind == TranscriptEventKind.System ? TranscriptEventKind.System : TranscriptEventKind.User,
+            content));
+    }
+
+    /// <summary>
+    /// Appends messages produced by the agent (or supplied by the caller) to both
+    /// histories. Empty messages are skipped: providers reject them, and they carry no
+    /// information anyway.
+    /// </summary>
+    public void AppendHistory(IEnumerable<ChatMessage> messages)
+    {
+        foreach (var message in messages)
+        {
+            if (IsEmpty(message))
+                continue;
+
+            _originalHistory.Add(message);
+            _compressedHistory.Add(message);
+        }
+    }
+
+    /// <summary>
+    /// True when a message carries nothing worth sending: no contents at all, or only
+    /// blank text/reasoning parts. Providers reject those, and they add no information.
+    /// </summary>
+    private static bool IsEmpty(ChatMessage message)
+    {
+        if (message.Contents.Count == 0)
+            return string.IsNullOrEmpty(message.Text);
+
+        return message.Contents.All(content => content switch
+        {
+            TextContent text => string.IsNullOrEmpty(text.Text),
+            TextReasoningContent reasoning => string.IsNullOrEmpty(reasoning.Text),
+            _ => false,
+        });
+    }
+
+    /// <summary>
+    /// Records a turn that ended without a successful model result (cancelled, stopped at
+    /// the turn limit, or failed): the prompt plus whatever the agent produced before it
+    /// stopped. Tool calls without a matching result get one, because an unanswered tool
+    /// call makes every later request fail.
+    /// </summary>
+    /// <param name="input">The prompt message that was sent to the agent.</param>
+    /// <param name="turnMessages">Assistant/tool messages collected from the stream.</param>
+    /// <param name="unansweredResult">Text stored for tool calls that never returned.</param>
+    public void AppendPartialTurn(
+        ChatMessage input,
+        IReadOnlyList<ChatMessage> turnMessages,
+        string unansweredResult)
+    {
+        AppendHistory([input]);
+        AppendHistory(turnMessages);
+        AnswerUnfinishedToolCalls(unansweredResult);
+    }
+
+    /// <summary>
+    /// Adds results for tool calls that were requested but never answered. Only the last
+    /// assistant message can be unfinished (earlier rounds always got their results), and
+    /// the results are inserted directly after it so the call/result pairing the provider
+    /// requires still holds. Earlier, complete turns are left alone.
+    /// </summary>
+    private void AnswerUnfinishedToolCalls(string unansweredResult)
+    {
+        var assistantIndex = -1;
+        for (var i = _originalHistory.Count - 1; i >= 0; i--)
+        {
+            var message = _originalHistory[i];
+            if (message.Role == ChatRole.User)
+                break;
+
+            if (message.Role == ChatRole.Assistant &&
+                message.Contents.Any(content => content is FunctionCallContent))
+            {
+                assistantIndex = i;
+                break;
+            }
+        }
+
+        if (assistantIndex < 0)
+            return;
+
+        var answered = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = assistantIndex + 1; i < _originalHistory.Count; i++)
+        {
+            foreach (var content in _originalHistory[i].Contents)
+            {
+                if (content is FunctionResultContent result && !string.IsNullOrEmpty(result.CallId))
+                    answered.Add(result.CallId);
+            }
+        }
+
+        var missing = _originalHistory[assistantIndex].Contents
+            .OfType<FunctionCallContent>()
+            .Where(call => !answered.Contains(call.CallId))
+            .Select(call => (AIContent)new FunctionResultContent(call.CallId, unansweredResult))
+            .ToList();
+
+        if (missing.Count == 0)
+            return;
+
+        _originalHistory.Insert(assistantIndex + 1, new ChatMessage(ChatRole.Tool, missing));
+
+        // Keep the compaction checkpoint pointing at the same message when the inserted
+        // result lands inside the compacted prefix (cannot happen in practice, since a
+        // partial turn is always the newest one, but a corrupt checkpoint is worse).
+        if (assistantIndex < _compactionThrough)
+            _compactionThrough++;
+
+        RebuildCompressedHistory();
     }
 
     // ------------------------------------------------------------- transcript
@@ -196,7 +274,6 @@ public sealed class SessionManager
             return;
 
         FlushThinking();
-        _assistantRecordedThisTurn = true;
         _pendingAssistant.Append(chunk);
     }
 
@@ -217,7 +294,6 @@ public sealed class SessionManager
     {
         FlushThinking();
         FlushAssistant();
-        _assistantRecordedThisTurn = false;
     }
 
     /// <summary>Records a tool call. Called from the runtime's tool observer.</summary>
@@ -272,63 +348,6 @@ public sealed class SessionManager
             TranscriptEventKind.Assistant,
             _pendingAssistant.ToString()));
         _pendingAssistant.Clear();
-    }
-
-    /// <summary>
-    /// Records an assistant turn that only contains tool calls.
-    /// </summary>
-    /// <param name="calls">Function calls emitted by the model.</param>
-    /// <param name="callIds">Generated identifiers, paired positionally with <paramref name="calls"/>.</param>
-    public void AddToolCalls(IReadOnlyList<FunctionCallContent> calls, IReadOnlyList<string> callIds)
-    {
-        if (calls.Count == 0)
-            return;
-
-        var contents = new List<AIContent>(calls.Count);
-        for (var i = 0; i < calls.Count; i++)
-        {
-            var id = i < callIds.Count ? callIds[i] : $"call_{i}";
-            contents.Add(new FunctionCallContent(id, calls[i].Name, calls[i].Arguments));
-        }
-
-        var msg = new ChatMessage(ChatRole.Assistant, contents);
-        _originalHistory.Add(msg);
-        _compressedHistory.Add(msg);
-    }
-
-    /// <summary>
-    /// Records tool results as a single <see cref="ChatRole.Tool"/> message.
-    /// </summary>
-    /// <param name="rawResults">Results in the same order as the calls they answer.</param>
-    /// <param name="callIds">Identifiers matching <see cref="AddToolCalls"/>.</param>
-    public void AddToolResults(IReadOnlyList<string> rawResults, IReadOnlyList<string> callIds)
-    {
-        if (rawResults.Count == 0)
-            return;
-
-        var contents = new List<AIContent>(rawResults.Count);
-        for (var i = 0; i < rawResults.Count; i++)
-        {
-            var id = i < callIds.Count ? callIds[i] : $"call_{i}";
-            var text = Truncate(rawResults[i]);
-
-            contents.Add(new FunctionResultContent(id, text));
-        }
-
-        var msg = new ChatMessage(ChatRole.Tool, contents);
-        _originalHistory.Add(msg);
-        _compressedHistory.Add(msg);
-    }
-
-    /// <summary>
-    /// Adds a tool result message (kept for compatibility with callers that only have a
-    /// tool name and a result string).
-    /// </summary>
-    public void AddToolMessage(string toolName, string result)
-    {
-        var msg = new ChatMessage(ChatRole.Tool, $"[Tool: {toolName}]\n{result}");
-        _originalHistory.Add(msg);
-        _compressedHistory.Add(msg);
     }
 
     /// <summary>
@@ -424,14 +443,6 @@ public sealed class SessionManager
         new(messages, messages, tokens, tokens) { Performed = false };
 
     /// <summary>
-    /// Replaces the whole history (used when resuming a persisted session).
-    /// The display transcript is kept separate and replaced with <see cref="ReplaceTranscript"/>.
-    /// Any previous compaction checkpoint is cleared.
-    /// </summary>
-    public void ReplaceHistory(IEnumerable<ChatMessage> messages)
-        => Restore(messages, summary: null, compactionThrough: 0, compressionCount: 0);
-
-    /// <summary>
     /// Restores a history together with its compaction checkpoint. Used when loading a
     /// persisted session or rebuilding the manager for a different context window.
     /// </summary>
@@ -483,7 +494,6 @@ public sealed class SessionManager
         _transcript.Clear();
         _pendingThinking.Clear();
         _pendingAssistant.Clear();
-        _assistantRecordedThisTurn = false;
         _compressionSummary = null;
         _compactionThrough = 0;
         CompressionCount = 0;
@@ -491,7 +501,7 @@ public sealed class SessionManager
 
     /// <summary>Renders a message as plain text for summaries and history display.</summary>
     public static string Describe(ChatMessage message)
-        => Describe(message, MaxStoredResultChars, int.MaxValue);
+        => Describe(message, MaxDisplayResultChars, int.MaxValue);
 
     private static string Describe(ChatMessage message, int maxResultChars, int maxTextChars)
     {
@@ -548,7 +558,7 @@ public sealed class SessionManager
             ? value
             : value[..max] + $"\n... [truncated {value.Length - max} chars]";
 
-    private static string Truncate(string value) => Truncate(value, MaxStoredResultChars);
+    private static string Truncate(string value) => Truncate(value, MaxDisplayResultChars);
 
     /// <summary>
     /// Approximate token estimate across a message list. ASCII/code is counted at

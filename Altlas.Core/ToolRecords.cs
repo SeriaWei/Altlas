@@ -32,8 +32,9 @@ public sealed record ToolResultInfo(
     ToolOutcome Outcome);
 
 /// <summary>
-/// Receives structured tool traffic. The session records calls and results into the
-/// conversation history; the UI turns them into console output.
+/// Receives structured tool traffic. The session uses it for display events; the UI turns
+/// them into console output. Conversation history is written by the agent framework, not
+/// from this stream.
 /// </summary>
 public interface IToolObserver
 {
@@ -42,8 +43,9 @@ public interface IToolObserver
 }
 
 /// <summary>
-/// Collects the tool calls and results of a single turn so the engine can write them
-/// into the session in the order the API expects (assistant tool calls, then results).
+/// Collects the tool calls and results of a single turn. Kept for diagnostics and tests
+/// (for example, asserting that an engine rebuild does not register the same observer
+/// twice); the conversation history no longer has to be reconstructed from it.
 /// </summary>
 public sealed class ToolRecorder : IToolObserver
 {

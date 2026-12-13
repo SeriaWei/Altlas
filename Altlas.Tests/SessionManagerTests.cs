@@ -270,6 +270,78 @@ public class SessionManagerTests
     }
 
     [Fact]
+    public void AppendHistory_SkipsEmptyMessages()
+    {
+        var session = new SessionManager();
+        session.AppendHistory([
+            new ChatMessage(ChatRole.User, "hello"),
+            new ChatMessage(ChatRole.Assistant, string.Empty),
+        ]);
+
+        Assert.Single(session.OriginalHistory);
+        Assert.Single(session.CompressedHistory);
+    }
+
+    [Fact]
+    public void AppendPartialTurn_AnswersUnfinishedToolCalls()
+    {
+        var session = new SessionManager();
+        var call = new FunctionCallContent(
+            "call_1", "Glob", new Dictionary<string, object?> { ["pattern"] = "*" });
+
+        session.AppendPartialTurn(
+            new ChatMessage(ChatRole.User, "list the files"),
+            [new ChatMessage(ChatRole.Assistant, [call])],
+            "[cancelled]");
+
+        Assert.Equal(3, session.OriginalHistory.Count);
+        Assert.Equal(ChatRole.User, session.OriginalHistory[0].Role);
+        Assert.Equal(ChatRole.Assistant, session.OriginalHistory[1].Role);
+        Assert.Equal(ChatRole.Tool, session.OriginalHistory[2].Role);
+
+        var result = Assert.Single(
+            session.OriginalHistory[2].Contents.OfType<FunctionResultContent>());
+        Assert.Equal("call_1", result.CallId);
+        Assert.Equal("[cancelled]", result.Result);
+        Assert.Equal(session.OriginalHistory.Count, session.CompressedHistory.Count);
+    }
+
+    [Fact]
+    public void AppendPartialTurn_LeavesAnsweredCallsAlone()
+    {
+        var session = new SessionManager();
+        var call = new FunctionCallContent("call_1", "Glob", null);
+
+        session.AppendPartialTurn(
+            new ChatMessage(ChatRole.User, "list the files"),
+            [
+                new ChatMessage(ChatRole.Assistant, [call]),
+                new ChatMessage(ChatRole.Tool, [new FunctionResultContent("call_1", "done")]),
+            ],
+            "[cancelled]");
+
+        // No placeholder is added when the call already has a result.
+        Assert.Equal(3, session.OriginalHistory.Count);
+        var result = Assert.Single(
+            session.OriginalHistory[2].Contents.OfType<FunctionResultContent>());
+        Assert.Equal("done", result.Result);
+    }
+
+    [Fact]
+    public void AppendPartialTurn_WithNoToolCalls_OnlyRecordsThePrompt()
+    {
+        var session = new SessionManager();
+
+        session.AppendPartialTurn(
+            new ChatMessage(ChatRole.User, "hello"),
+            [],
+            "[cancelled]");
+
+        var message = Assert.Single(session.OriginalHistory);
+        Assert.Equal(ChatRole.User, message.Role);
+    }
+
+    [Fact]
     public void EstimateTextTokens_CountsChineseCharacters()
     {
         Assert.InRange(SessionManager.EstimateTextTokens(new string('你', 400)), 395, 405);

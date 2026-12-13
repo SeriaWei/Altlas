@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Text;
-using Microsoft.Extensions.AI;
 using Microsoft.Agents.AI;
+using Microsoft.Extensions.AI;
 using Altlas.Core.Configuration;
 
 namespace Altlas.Core;
@@ -32,6 +32,14 @@ public sealed record TurnResult(
 /// Core agent engine that orchestrates the LLM conversation loop,
 /// tool invocation, and session compression.
 /// <para>
+/// Conversation history is owned by the agent framework: every turn passes the new
+/// message and a long-lived <see cref="AgentSession"/> to <see cref="ChatClientAgent"/>,
+/// whose <see cref="SessionChatHistoryProvider"/> loads the compacted request view and
+/// stores the messages the function-invoking loop produced, in order and with the
+/// provider's real tool-call ids. The engine only writes history itself for turns that
+/// did not complete, because the provider deliberately skips failed runs.
+/// </para>
+/// <para>
 /// The engine owns no disposable resources of its own: the chat client pipeline
 /// belongs to whoever built it (disposed there, e.g. <c>ModelManager</c>), and the
 /// session, tool guard, and recorder are injected by the host. <c>ChatClientAgent</c>
@@ -42,6 +50,9 @@ public sealed record TurnResult(
 /// </summary>
 public class AgentEngine
 {
+    /// <summary>Stored in place of a tool result when a cancelled turn never produced one.</summary>
+    private const string CancelledToolResult = "[the turn was cancelled before this tool returned a result]";
+
     private readonly IChatClient _rawChatClient;
     private readonly IChatClient _chatClient;
     private readonly TurnTrackingChatClient _turnTracker;
@@ -51,7 +62,7 @@ public class AgentEngine
     private readonly ToolGuard? _guard;
     private readonly Action<string>? _onText;
     private readonly Action<CompressionReport>? _onCompression;
-    private int _turnIndex;
+    private AgentSession? _agentSession;
 
     public SessionManager Session => _session;
 
@@ -77,6 +88,13 @@ public class AgentEngine
     public int? MaxTokens { get; set; }
 
     /// <summary>
+    /// True when the endpoint honours <see cref="ReasoningOutput.Summary"/>. Only the
+    /// Responses API does; Chat Completions maps the effort and ignores the output hint,
+    /// so sending it there is at best noise.
+    /// </summary>
+    public bool SupportsReasoningSummary { get; set; }
+
+    /// <summary>
     /// Maximum model requests (agent turns) allowed per run. Null = provider/SDK default.
     /// Used by subagents to enforce their configured turn budget.
     /// </summary>
@@ -85,6 +103,12 @@ public class AgentEngine
         get => _turnTracker.MaxCalls;
         set => _turnTracker.MaxCalls = value;
     }
+
+    /// <summary>
+    /// The agent-framework conversation session. Created on the first turn and reused for
+    /// every later turn, so the framework sees one continuous conversation.
+    /// </summary>
+    public AgentSession? AgentSession => _agentSession;
 
     public AgentEngine(
         IChatClient chatClient,
@@ -99,7 +123,9 @@ public class AgentEngine
         Action<CompressionReport>? onCompression = null,
         ToolRecorder? recorder = null,
         IChatClient? compactionChatClient = null,
-        IEnumerable<string>? extraReasoningFields = null)
+        IEnumerable<string>? extraReasoningFields = null,
+        AgentSession? agentSession = null,
+        bool supportsReasoningSummary = false)
     {
         // Compaction may be configured to use a cheaper model; fall back to the active one.
         _rawChatClient = compactionChatClient ?? chatClient;
@@ -142,12 +168,23 @@ public class AgentEngine
                 wrappedTools.Add(r.Tool);
         }
 
-        _agent = new ChatClientAgent(
-            chatClient: _chatClient,
-            instructions: instructions,
-            name: "Altlas",
-            description: "A general-purpose AI agent with file, command, and search tools.",
-            tools: wrappedTools);
+        var options = new ChatClientAgentOptions
+        {
+            Name = "Altlas",
+            Description = "A general-purpose AI agent with file, command, and search tools.",
+            ChatOptions = new ChatOptions
+            {
+                Instructions = instructions,
+                Tools = wrappedTools,
+            },
+            // MAF owns the conversation history: it asks this provider for the request
+            // view and reports the produced messages back in order.
+            ChatHistoryProvider = new SessionChatHistoryProvider(session),
+        };
+
+        _agent = new ChatClientAgent(_chatClient, options);
+        _agentSession = agentSession;
+        SupportsReasoningSummary = supportsReasoningSummary;
     }
 
     /// <summary>
@@ -162,30 +199,46 @@ public class AgentEngine
 
     /// <summary>
     /// Sends a user message, streams the answer through <c>onText</c>, and returns a
-    /// structured result. Tool calls and results are recorded into the session so later
-    /// turns see what actually happened.
+    /// structured result. The agent framework stores the completed turn (prompt, tool
+    /// traffic, answer) in the session.
     /// </summary>
     public Task<TurnResult> RunTurnAsync(string userMessage, CancellationToken ct = default)
-        => RunTurnAsync(userMessage, ChatRole.User, ct);
+        => RunTurnAsync(
+            new ChatMessage(ChatRole.User, userMessage),
+            userMessage,
+            TranscriptEventKind.User,
+            ct);
 
     /// <summary>
-    /// Injects a system notification and runs a turn so the model can react to it.
-    /// Used for background subagent completions, which are not user messages.
+    /// Injects a background notification and runs a turn so the model can react to it.
+    /// Used for subagent completions, which are not user messages.
+    /// <para>
+    /// The notification travels as a user turn with an XML-style marker instead of a
+    /// mid-conversation system message: several providers only accept system content at
+    /// the start of a conversation, and a system message in the middle would also be
+    /// treated as a higher-priority instruction than it is.
+    /// </para>
     /// </summary>
     public Task<TurnResult> RunNotificationAsync(string message, CancellationToken ct = default)
-        => RunTurnAsync(message, ChatRole.System, ct);
+        => RunTurnAsync(
+            new ChatMessage(ChatRole.User, $"<background-notification>\n{message}\n</background-notification>"),
+            message,
+            TranscriptEventKind.System,
+            ct);
 
-    private async Task<TurnResult> RunTurnAsync(string message, ChatRole role, CancellationToken ct)
+    private async Task<TurnResult> RunTurnAsync(
+        ChatMessage input,
+        string transcriptText,
+        TranscriptEventKind transcriptKind,
+        CancellationToken ct)
     {
         var sw = Stopwatch.StartNew();
         _recorder.BeginTurn();
-        _turnIndex++;
         _turnTracker.Reset();
 
-        if (role == ChatRole.User)
-            _session.AddUserMessage(message);
-        else
-            _session.AddSystemMessage(message);
+        // The transcript records the prompt immediately; the model history is written by
+        // the history provider once the run completes.
+        _session.BeginTurn(transcriptText, transcriptKind);
 
         // Check if compression is needed before sending. Use the raw client so the
         // compression request is not counted as an agent turn. A failed summary must
@@ -204,45 +257,22 @@ public class AgentEngine
             }
         }
 
-        // Get messages for LLM
-        var messages = _session.GetMessagesForLLM().ToList();
-
-        // Build run options with reasoning effort if configured
-        var runOptions = new ChatClientAgentRunOptions();
-        if (ThinkingEffort is { } effort)
-        {
-            runOptions.ChatOptions ??= new ChatOptions();
-            runOptions.ChatOptions.Reasoning = new ReasoningOptions
-            {
-                Effort = ResolveEffort(effort),
-                // The Responses API returns reasoning as a separate summary output;
-                // effort alone does not ask the provider to include that summary.
-                Output = ReasoningOutput.Summary,
-            };
-        }
-
-        if (MaxTokens.HasValue)
-        {
-            runOptions.ChatOptions ??= new ChatOptions();
-            runOptions.ChatOptions.MaxOutputTokens = MaxTokens.Value;
-        }
-
-        // Run the agent (streaming for real-time thinking and answer output)
-        var agentSession = await _agent.CreateSessionAsync(string.Empty, ct);
-        var responseUpdates = _agent.RunStreamingAsync(
-            messages,
-            agentSession,
-            runOptions,
-            ct);
+        var runOptions = BuildRunOptions();
+        var agentSession = await GetSessionAsync(ct).ConfigureAwait(false);
 
         var responseText = new StringBuilder();
-        var toolCalls = new List<FunctionCallContent>();
+        var turnMessages = new List<ChatMessage>();
+        var assistantParts = new List<AIContent>();
+        var toolCalls = 0;
         var cancelled = false;
         var limitReached = false;
+        var completed = false;
 
         try
         {
-            await foreach (var update in responseUpdates)
+            await foreach (var update in _agent
+                .RunStreamingAsync(input, agentSession, runOptions, ct)
+                .ConfigureAwait(false))
             {
                 // Stream text as it arrives so the user sees progress immediately.
                 if (!string.IsNullOrEmpty(update.Text))
@@ -252,16 +282,10 @@ public class AgentEngine
                     _onText?.Invoke(update.Text);
                 }
 
-                // Collect tool calls
-                if (update.Contents is not null)
-                {
-                    foreach (var content in update.Contents)
-                    {
-                        if (content is FunctionCallContent fnCall)
-                            toolCalls.Add(fnCall);
-                    }
-                }
+                toolCalls += CollectTurnMessages(update, assistantParts, turnMessages);
             }
+
+            completed = true;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -273,27 +297,20 @@ public class AgentEngine
             // and tool traffic collected so far.
             limitReached = true;
         }
-
-        var finalText = responseText.ToString();
-
-        // Record the turn: assistant text, then tool calls, then their results.
-        _session.AddAssistantMessage(finalText);
-
-        if (toolCalls.Count > 0)
+        finally
         {
-            var callIds = toolCalls
-                .Select((_, i) => $"altlas_t{_turnIndex}_c{i}")
-                .ToList();
+            // A failed run is never stored by the history provider, so the engine records
+            // the prompt and whatever the model produced. Unanswered tool calls get a
+            // placeholder result: leaving one unmatched makes every later request fail.
+            if (!completed)
+            {
+                FlushAssistant(assistantParts, turnMessages);
+                _session.AppendPartialTurn(input, turnMessages, CancelledToolResult);
+            }
 
-            _session.AddToolCalls(toolCalls, callIds);
-
-            var results = _recorder.Results;
-            var raw = results.Select(r => r.RawResult).ToList();
-
-            _session.AddToolResults(raw, callIds.Take(raw.Count).ToList());
+            _session.FinishTurn();
         }
 
-        _session.FinishTurn();
         sw.Stop();
 
         var turns = limitReached
@@ -301,8 +318,8 @@ public class AgentEngine
             : _turnTracker.Calls;
 
         return new TurnResult(
-            finalText,
-            toolCalls.Count,
+            responseText.ToString(),
+            toolCalls,
             sw.Elapsed,
             _session.EstimatedTokens,
             cancelled)
@@ -311,6 +328,102 @@ public class AgentEngine
             LimitReached = limitReached,
         };
     }
+
+    /// <summary>
+    /// Rebuilds the assistant/tool messages of the running turn from the stream. These
+    /// are only used when the run does not complete; a completed run is stored by the
+    /// history provider. Returns the number of tool calls seen.
+    /// </summary>
+    private static int CollectTurnMessages(
+        AgentResponseUpdate update,
+        List<AIContent> assistantParts,
+        List<ChatMessage> turnMessages)
+    {
+        if (update.Contents is null)
+            return 0;
+
+        var isToolMessage = update.Role == ChatRole.Tool
+            || update.Contents.Any(content => content is FunctionResultContent);
+
+        if (isToolMessage)
+        {
+            FlushAssistant(assistantParts, turnMessages);
+            turnMessages.Add(new ChatMessage(ChatRole.Tool, update.Contents.ToList()));
+            return 0;
+        }
+
+        var calls = 0;
+        foreach (var content in update.Contents)
+        {
+            switch (content)
+            {
+                case TextContent text when !string.IsNullOrEmpty(text.Text):
+                    assistantParts.Add(new TextContent(text.Text));
+                    break;
+
+                case FunctionCallContent call:
+                    assistantParts.Add(call);
+                    calls++;
+                    break;
+            }
+        }
+
+        return calls;
+    }
+
+    /// <summary>
+    /// Closes the assistant message being accumulated: its text coalesced into one part,
+    /// followed by the tool calls that were requested in the same round.
+    /// </summary>
+    private static void FlushAssistant(List<AIContent> parts, List<ChatMessage> turnMessages)
+    {
+        if (parts.Count == 0)
+            return;
+
+        var text = string.Concat(parts.OfType<TextContent>().Select(t => t.Text));
+        var calls = parts.OfType<FunctionCallContent>().ToList();
+
+        var contents = new List<AIContent>(calls.Count + 1);
+        if (!string.IsNullOrEmpty(text))
+            contents.Add(new TextContent(text));
+        contents.AddRange(calls);
+
+        if (contents.Count > 0)
+            turnMessages.Add(new ChatMessage(ChatRole.Assistant, contents));
+
+        parts.Clear();
+    }
+
+    private ChatClientAgentRunOptions BuildRunOptions()
+    {
+        var runOptions = new ChatClientAgentRunOptions();
+
+        if (ThinkingEffort is { } effort)
+        {
+            runOptions.ChatOptions ??= new ChatOptions();
+            var reasoning = new ReasoningOptions { Effort = ResolveEffort(effort) };
+
+            // The Responses API returns reasoning as a separate summary output; effort
+            // alone does not ask the provider to include it. Chat Completions ignores
+            // this hint, so only set it where it is honoured.
+            if (SupportsReasoningSummary)
+                reasoning.Output = ReasoningOutput.Summary;
+
+            runOptions.ChatOptions.Reasoning = reasoning;
+        }
+
+        if (MaxTokens.HasValue)
+        {
+            runOptions.ChatOptions ??= new ChatOptions();
+            runOptions.ChatOptions.MaxOutputTokens = MaxTokens.Value;
+        }
+
+        return runOptions;
+    }
+
+    /// <summary>Returns the conversation session, creating it on first use.</summary>
+    private async ValueTask<AgentSession> GetSessionAsync(CancellationToken ct)
+        => _agentSession ??= await _agent.CreateSessionAsync(ct).ConfigureAwait(false);
 
     /// <summary>
     /// Maps a thinking level to Microsoft.Extensions.AI ReasoningEffort.
@@ -352,5 +465,4 @@ public class AgentEngine
         ThinkingEffort = level;
         return true;
     }
-
 }
