@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using Altlas.Core;
+using Altlas.Core.Logging;
 
 namespace Altlas.Tools;
 
@@ -38,9 +39,11 @@ public sealed class WriteFileTool : IToolFormatter
             // File-system failures must come back as tool errors: an unhandled
             // exception would crash the whole agent run instead of letting the
             // model see the problem and retry.
+            Log.Error("file", $"Failed to write {fullPath} ({content.Length} chars)", ex);
             return Task.FromResult($"[ERROR] Failed to write {fullPath}: {ex.Message}");
         }
 
+        Log.Info("file", $"Wrote {content.Length} chars to {fullPath}");
         return Task.FromResult($"[OK] Written {content.Length} chars to {fullPath}");
     }
 

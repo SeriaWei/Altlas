@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using Altlas.Core.Logging;
 
 namespace Altlas.Core.Subagents;
 
@@ -112,6 +113,8 @@ public sealed class SubagentManager : IDisposable, IAsyncDisposable
         var acquired = _slots.Wait(0);
         if (acquired)
             task.MarkRunning();
+        else
+            Log.Info("subagent", $"{id} ({definition.Name}) queued: all {_slots.CurrentCount + 1} slot(s) are busy");
 
         _ = RunTaskWithTrackingAsync(task, acquired);
 
@@ -135,12 +138,20 @@ public sealed class SubagentManager : IDisposable, IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(instructions);
 
         if (!_tasks.TryGetValue(sourceId, out var source))
-            throw new InvalidOperationException(
-                $"Task '{sourceId}' is no longer tracked (it may have been pruned or the process restarted).");
+        {
+            var message = $"Task '{sourceId}' is no longer tracked (it may have been pruned or the process restarted).";
+            Log.Warning("subagent", message);
+            throw new InvalidOperationException(message);
+        }
 
         if (!source.IsTerminal)
-            throw new InvalidOperationException(
-                $"Task '{sourceId}' is still {source.State}; wait for it to finish before resuming.");
+        {
+            var message = $"Task '{sourceId}' is still {source.State}; wait for it to finish before resuming.";
+            Log.Warning("subagent", message);
+            throw new InvalidOperationException(message);
+        }
+
+        Log.Info("subagent", $"Resuming task '{sourceId}'");
 
         return Start(
             source.Definition,
@@ -175,7 +186,14 @@ public sealed class SubagentManager : IDisposable, IAsyncDisposable
     /// <returns>True if the task was found and cancellation was requested.</returns>
     public bool Cancel(string id)
     {
-        return _tasks.TryGetValue(id, out var task) && task.Cancel();
+        if (_tasks.TryGetValue(id, out var task) && task.Cancel())
+        {
+            Log.Info("subagent", $"{id} ({task.Definition.Name}) cancellation requested in state {task.State}");
+            return true;
+        }
+
+        Log.Debug("subagent", "Cancel {0} was a no-op (unknown or already finished)", id);
+        return false;
     }
 
     /// <summary>
@@ -190,6 +208,10 @@ public sealed class SubagentManager : IDisposable, IAsyncDisposable
             if (task.Cancel())
                 cancelled++;
         }
+
+        if (cancelled > 0)
+            Log.Info("subagent", $"Cancelled {cancelled} subagent task(s)");
+
         return cancelled;
     }
 
@@ -263,24 +285,41 @@ public sealed class SubagentManager : IDisposable, IAsyncDisposable
             var timedOut = timeoutCts?.IsCancellationRequested == true;
 
             if (task.Token.IsCancellationRequested)
+            {
+                Log.Info("subagent", $"{task.Id} was cancelled");
                 task.MarkCancelled(result);
+            }
             else if (result.Cancelled && timedOut)
+            {
+                Log.Warning("subagent",
+                    $"{task.Id} ({task.Definition.Name}) timed out after {task.Definition.TimeoutSeconds}s");
                 task.MarkFailed($"Timed out after {task.Definition.TimeoutSeconds}s.");
+            }
             else if (result.Cancelled)
+            {
+                Log.Info("subagent", $"{task.Id} was cancelled during the run");
                 task.MarkCancelled(result);
+            }
             else
+            {
                 task.MarkCompleted(result);
+            }
         }
         catch (OperationCanceledException) when (task.Token.IsCancellationRequested)
         {
+            Log.Info("subagent", $"{task.Id} cancellation took effect before it started");
             task.MarkCancelled();
         }
         catch (OperationCanceledException) when (timeoutCts?.IsCancellationRequested == true)
         {
+            Log.Warning("subagent",
+                $"{task.Id} ({task.Definition.Name}) timed out after {task.Definition.TimeoutSeconds}s");
             task.MarkFailed($"Timed out after {task.Definition.TimeoutSeconds}s.");
         }
         catch (Exception ex)
         {
+            // The run faulted rather than reporting a failure: the stack matters here.
+            Log.Error("subagent", $"{task.Id} ({task.Definition.Name}) failed to run", ex);
             task.MarkFailed(ex.Message);
         }
         finally
@@ -386,6 +425,8 @@ public sealed class SubagentManager : IDisposable, IAsyncDisposable
         if (_disposed) return;
         _disposed = true;
 
+        LogShutdown("Subagent manager disposed");
+
         var tasks = _tasks.Values.ToArray();
         foreach (var task in tasks)
             task.Cancel();
@@ -414,6 +455,8 @@ public sealed class SubagentManager : IDisposable, IAsyncDisposable
         if (_disposed) return;
         _disposed = true;
 
+        LogShutdown("Subagent manager disposed");
+
         var tasks = _tasks.Values.ToArray();
         foreach (var task in tasks)
             task.Cancel();
@@ -437,5 +480,17 @@ public sealed class SubagentManager : IDisposable, IAsyncDisposable
 
         if (allFinished)
             _slots.Dispose();
+    }
+
+    /// <summary>Logs how many tracked tasks had not finished when shutdown started.</summary>
+    private void LogShutdown(string kind)
+    {
+        var tasks = _tasks.Values.ToArray();
+        if (tasks.Length == 0)
+            return;
+
+        var unfinished = tasks.Count(t => !t.IsTerminal);
+        if (unfinished > 0)
+            Log.Info("subagent", $"{kind}: {unfinished} of {tasks.Length} task(s) had not finished");
     }
 }

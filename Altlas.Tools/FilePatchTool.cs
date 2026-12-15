@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using Altlas.Core;
+using Altlas.Core.Logging;
 
 namespace Altlas.Tools;
 
@@ -34,10 +35,16 @@ public sealed class FilePatchTool : IToolFormatter
             : Path.Combine(_workingDirectory, path);
 
         if (!File.Exists(fullPath))
+        {
+            Log.Warning("file", $"FilePatch: file not found: {fullPath}");
             return Task.FromResult($"[ERROR] File not found: {fullPath}");
+        }
 
         if (startLine < 1 || endLine < startLine)
+        {
+            Log.Warning("file", $"FilePatch: invalid line range start={startLine}, end={endLine} in {fullPath}");
             return Task.FromResult($"[ERROR] Invalid line range: start={startLine}, end={endLine}");
+        }
 
         string original;
         string[] lines;
@@ -50,13 +57,18 @@ public sealed class FilePatchTool : IToolFormatter
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
+            Log.Error("file", $"FilePatch: failed to read {fullPath}", ex);
             return Task.FromResult($"[ERROR] Failed to read {fullPath}: {ex.Message}");
         }
 
         var totalLines = lines.Length;
 
         if (endLine > totalLines)
+        {
+            Log.Warning("file",
+                $"FilePatch: end line {endLine} exceeds {fullPath} ({totalLines} lines)");
             return Task.FromResult($"[ERROR] End line {endLine} exceeds file length ({totalLines} lines)");
+        }
 
         var before = lines.Take(startLine - 1).ToList();
         var after = lines.Skip(endLine).ToList();
@@ -90,8 +102,13 @@ public sealed class FilePatchTool : IToolFormatter
             // File-system failures must come back as tool errors: an unhandled
             // exception would crash the whole agent run instead of letting the
             // model see the problem and retry.
+            Log.Error("file", $"FilePatch: failed to write {fullPath}", ex);
             return Task.FromResult($"[ERROR] Failed to write {fullPath}: {ex.Message}");
         }
+
+        Log.Info("file",
+            $"Patched {fullPath}: lines {startLine}-{endLine} ({endLine - startLine + 1} lines) " +
+            $"replaced by {newLines.Length}; {totalLines} -> {allLines.Count} lines");
 
         return Task.FromResult(
             $"[OK] Replaced lines {startLine}-{endLine} ({endLine - startLine + 1} lines) " +

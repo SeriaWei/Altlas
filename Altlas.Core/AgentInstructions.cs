@@ -7,7 +7,7 @@ namespace Altlas.Core;
 /// </summary>
 public static class AgentInstructions
 {
-    private const string DefaultRoleInstructions = "You are a coding agent. You run inside a minimal framework(Altlas): one loop that sends this conversation to you, executes the tools you call, and appends their results. We do not restrict how you complete the task; your goal is to complete it as efficiently and accurately as possible, giving it your best effort.";
+    private const string DefaultRoleInstructions = "You are a coding agent. You run inside a minimal framework(Altlas): one loop that sends this conversation to you, executes the tools you call, and appends their results. We do not restrict how you complete the task; your goal is to complete it as efficiently and accurately as possible, giving it your best effort. When using tools, you must strictly follow the tool's prescribed protocol.";
     /// <summary>
     /// Builds the instruction text for a working directory. Never throws; missing
     /// AGENTS.md files simply contribute nothing.

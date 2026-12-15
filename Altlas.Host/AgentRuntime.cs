@@ -1,6 +1,7 @@
 using Microsoft.Extensions.AI;
 using Altlas.Core;
 using Altlas.Core.Configuration;
+using Altlas.Core.Logging;
 using Altlas.Core.Subagents;
 using Altlas.Tools;
 
@@ -66,7 +67,16 @@ public sealed class AgentRuntime : IDisposable
         {
             OnRateLimitRetry = onRateLimitRetry,
         };
-        _models.Initialize();
+
+        try
+        {
+            _models.Initialize();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("runtime", $"Model initialization failed (default '{config.DefaultModel}')", ex);
+            throw;
+        }
 
         Session = new SessionManager(
             config.CompressionThreshold,
@@ -75,6 +85,10 @@ public sealed class AgentRuntime : IDisposable
         _transcriptObserver.Session = Session;
         Instructions = ComposeInstructions();
         BuildEngine();
+
+        Log.Info("runtime",
+            $"Runtime ready | working directory '{workingDirectory}', model {ModelRef}, " +
+            $"instructions {Instructions.Length} chars, {Tools.Count} tool(s) registered");
     }
 
     public AppConfig Config { get; }
@@ -248,12 +262,21 @@ public sealed class AgentRuntime : IDisposable
     {
         Instructions = ComposeInstructions();
         BuildEngine();
-        return AgentsMdLoader.LoadReport(WorkingDirectory);
+
+        var report = AgentsMdLoader.LoadReport(WorkingDirectory);
+        Log.Info("runtime",
+            report.Found
+                ? $"Instructions reloaded: {report.FileCount} AGENTS.md file(s), {report.Characters:N0} chars"
+                : "Instructions reloaded: no AGENTS.md found");
+
+        return report;
     }
 
     /// <summary>Starts a fresh session, keeping the current model.</summary>
     public void NewSession()
     {
+        Log.Info("runtime", "Starting a new session");
+
         Session = new SessionManager(
             Config.CompressionThreshold,
             Model.EffectiveMaxContextTokens,
@@ -276,7 +299,10 @@ public sealed class AgentRuntime : IDisposable
             Model.EffectiveMaxContextTokens,
             Model.Id);
         if (loaded is null)
+        {
+            Log.Warning("runtime", $"Session '{id}' could not be loaded (missing or unreadable)");
             return false;
+        }
 
         Session = loaded;
         _transcriptObserver.Session = Session;
@@ -284,6 +310,12 @@ public sealed class AgentRuntime : IDisposable
         _snapshots.Clear();
         _resetAgentSession = true;
         BuildEngine();
+
+        Log.Info("runtime",
+            $"Resumed session '{id}': {Session.OriginalHistory.Count} message(s), " +
+            $"~{Session.EstimatedTokens:N0} tokens, {Session.Transcript.Count} transcript event(s)" +
+            (Session.IsCompressed ? ", compressed" : string.Empty));
+
         return true;
     }
 
@@ -291,6 +323,8 @@ public sealed class AgentRuntime : IDisposable
     public string SaveSession(string? id = null)
     {
         SessionId = _store.Save(Session, id ?? SessionId);
+        Log.Info("runtime",
+            $"Session saved as '{SessionId}': {Session.OriginalHistory.Count} message(s)");
         return SessionId;
     }
 
@@ -313,18 +347,23 @@ public sealed class AgentRuntime : IDisposable
         {
             write(ConfigLocation.Path);
             LastConfigWriteError = null;
+            Log.Debug("config", $"Config updated at '{ConfigLocation.Path}'");
         }
         catch (Exception ex) when (ex is System.IO.IOException
             or System.UnauthorizedAccessException
             or System.Text.Json.JsonException
             or InvalidOperationException)
         {
+            // The change is applied in memory; the file just will not remember it.
             LastConfigWriteError = $"Could not update '{ConfigLocation.Path}': {ex.Message}";
+            Log.Warning("config", $"Could not write '{ConfigLocation.Path}'; the change applies only to this run", ex);
         }
     }
 
     public void Dispose()
     {
+        Log.Info("runtime", "Runtime shutting down");
+
         // The engine owns no disposable resources (its chat client is disposed by
         // ModelManager below; the session and guard live here), so there is nothing
         // to release on the engine itself.

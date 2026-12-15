@@ -20,6 +20,7 @@
     <Using Include="Altlas.Host" />
     <Using Include="Altlas.Core" />
     <Using Include="Altlas.Core.Configuration" />
+    <Using Include="Altlas.Core.Logging" />
     <Using Include="Altlas.Core.Subagents" />
     <Using Include="Altlas.Tools" />
     <Using Include="CommunityToolkit.Mvvm.ComponentModel" />

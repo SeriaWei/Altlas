@@ -4,6 +4,7 @@ using System.Net;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Microsoft.Extensions.AI;
+using Altlas.Core.Logging;
 
 namespace Altlas.Core;
 
@@ -110,6 +111,15 @@ public sealed class RetryingChatClient : DelegatingChatClient
             {
                 await DelayBeforeRetryAsync(attempt, ex, ct).ConfigureAwait(false);
             }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // The provider rejected the request outright. Without this the only trace
+                // would be wherever the caller happens to catch it.
+                Log.Error("model",
+                    $"Request failed ({messageList.Count} message(s)): {ex.GetType().Name}",
+                    ex);
+                throw;
+            }
         }
     }
 
@@ -160,6 +170,18 @@ public sealed class RetryingChatClient : DelegatingChatClient
                             failure = ex;
                             break;
                         }
+                        catch (Exception ex) when (ex is not OperationCanceledException)
+                        {
+                            // A streaming failure can arrive after part of the answer was
+                            // emitted, so record how far it got: that is what tells a provider
+                            // rejecting the request apart from one that killed a long answer.
+                            Log.Error("model",
+                                $"Streaming request failed ({messageList.Count} message(s), " +
+                                $"{(emitted ? "part of the answer already streamed" : "nothing streamed yet")}): " +
+                                $"{ex.GetType().Name}",
+                                ex);
+                            throw;
+                        }
 
                         emitted = true;
                         yield return update;
@@ -184,11 +206,18 @@ public sealed class RetryingChatClient : DelegatingChatClient
     private async Task DelayBeforeRetryAsync(int attempt, Exception ex, CancellationToken ct)
     {
         var delay = GetDelay(attempt, ex);
-        OnRetry?.Invoke(new RateLimitRetryInfo(
-            attempt + 1,
-            _maxRetries,
-            delay,
-            Summarize(ex)));
+        var info = new RateLimitRetryInfo(attempt + 1, _maxRetries, delay, Summarize(ex));
+
+        // A 429 storm is the single most common reason a run stalls, so the provider's own
+        // message and the backoff being applied are always recorded.
+        Log.Warning("model",
+            "Rate limited (HTTP 429): retry {0}/{1} in {2:0.#}s | {3}",
+            info.Attempt.ToString(),
+            info.MaxRetries.ToString(),
+            delay.TotalSeconds,
+            info.Detail ?? ex.Message);
+
+        OnRetry?.Invoke(info);
 
         await _delay(delay, ct).ConfigureAwait(false);
     }

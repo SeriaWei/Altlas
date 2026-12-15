@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
 using Altlas.Core;
+using Altlas.Core.Logging;
 
 namespace Altlas.Tools;
 
@@ -35,9 +36,12 @@ public sealed class ExecuteCommandTool : IToolFormatter
         if (string.IsNullOrWhiteSpace(command))
             return "[ERROR] Empty command.";
 
+        var directory = ResolveDirectory();
+        Log.Debug("shell", "Executing in {0}: {1}", directory, LogFormatter.OneLine(TruncateForLog(command, 1000)));
+
         var psi = new ProcessStartInfo
         {
-            WorkingDirectory = ResolveDirectory(),
+            WorkingDirectory = directory,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
@@ -47,6 +51,7 @@ public sealed class ExecuteCommandTool : IToolFormatter
         ConfigureShell(psi, command);
 
         using var process = new Process { StartInfo = psi };
+        var stopwatch = Stopwatch.StartNew();
 
         try
         {
@@ -54,6 +59,7 @@ public sealed class ExecuteCommandTool : IToolFormatter
         }
         catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
         {
+            Log.Error("shell", $"Failed to start the shell '{psi.FileName}': {command}", ex);
             return $"[ERROR] Failed to start shell ({psi.FileName}): {ex.Message}";
         }
 
@@ -80,11 +86,20 @@ public sealed class ExecuteCommandTool : IToolFormatter
             // only the timeout is converted into a tool error result.
             if (ct.IsCancellationRequested)
             {
+                Log.Info("shell",
+                    "Cancelled after {0}s: {1}",
+                    stopwatch.Elapsed.TotalSeconds.ToString("0.#"),
+                    LogFormatter.OneLine(TruncateForLog(command, 300)));
+
                 Kill(process);
                 throw;
             }
 
             timedOut = true;
+            Log.Warning("shell",
+                $"Timed out after {timeoutSeconds}s and was terminated: " +
+                LogFormatter.OneLine(TruncateForLog(command, 300)));
+
             Kill(process);
             await Task.WhenAll(
                 outTask.WaitAsync(TimeSpan.FromMilliseconds(250)),
@@ -94,8 +109,35 @@ public sealed class ExecuteCommandTool : IToolFormatter
         var exitCode = SafeExitCode(process);
         var result = BuildResult(exitCode, stdout.ToString(), stderr.ToString(), timedOut, timeoutSeconds);
 
+        // A non-zero exit is a normal outcome for the model but the first thing to check when
+        // a run misbehaves, so it is logged as a warning with both streams.
+        if (timedOut || exitCode != 0)
+        {
+            Log.Warning("shell",
+                $"Exit code {exitCode} after {stopwatch.Elapsed.TotalSeconds:0.#}s: " +
+                $"{LogFormatter.OneLine(TruncateForLog(command, 300))} | " +
+                $"stdout: {LogFormatter.OneLine(TruncateForLog(stdout.ToString(), 500))} | " +
+                $"stderr: {LogFormatter.OneLine(TruncateForLog(stderr.ToString(), 500))}");
+        }
+        else
+        {
+            Log.Debug("shell",
+                "Exit code 0 after {0}s: {1}",
+                stopwatch.Elapsed.TotalSeconds.ToString("0.#"),
+                LogFormatter.OneLine(TruncateForLog(command, 300)));
+        }
+
         process.Dispose();
         return result;
+    }
+
+    /// <summary>Truncates text for a log line, marking that it was cut.</summary>
+    private static string TruncateForLog(string? text, int maxChars)
+    {
+        if (string.IsNullOrEmpty(text) || text!.Length <= maxChars)
+            return text ?? string.Empty;
+
+        return string.Concat(text.AsSpan(0, maxChars), $"… (+{text.Length - maxChars} chars)");
     }
 
     /// <inheritdoc/>

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text;
 using Microsoft.Extensions.AI;
+using Altlas.Core.Logging;
 
 namespace Altlas.Core;
 
@@ -59,12 +60,22 @@ public sealed class ToolCallLogger : DelegatingAIFunction
             // corrected arguments.
             sw.Stop();
             var error = BuildInvocationError(ex);
+
+            // The most common tool malfunction there is: log the arguments the model
+            // actually sent, since the schema alone does not say what went wrong.
+            Log.Warning("tool",
+                "{0} invocation failed (bad arguments): {1} | sent: {2}",
+                Name,
+                ex.Message,
+                LogFormatter.OneLine(Summarize(arguments)));
+
             Report(Name, error, error, sw.Elapsed, ToolOutcome.Error);
             return error;
         }
         catch (OperationCanceledException)
         {
             sw.Stop();
+            Log.Info("tool", "{0} was cancelled after {1}", Name, FormatElapsed(sw.Elapsed));
             Report(Name, "cancelled", "cancelled", sw.Elapsed, ToolOutcome.Error);
             throw;
         }
@@ -72,6 +83,10 @@ public sealed class ToolCallLogger : DelegatingAIFunction
         {
             sw.Stop();
             var error = $"{ex.GetType().Name}: {ex.Message}";
+
+            // An escaping tool exception ends the turn, so this is the record of what ran.
+            Log.Error("tool", $"{Name} threw after {FormatElapsed(sw.Elapsed)}", ex);
+
             Report(Name, error, error, sw.Elapsed, ToolOutcome.Error);
             throw;
         }

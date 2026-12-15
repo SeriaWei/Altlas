@@ -3,6 +3,7 @@ using System.Text;
 using Microsoft.Extensions.AI;
 using Altlas.Core;
 using Altlas.Core.Configuration;
+using Altlas.Core.Logging;
 using Altlas.Core.Subagents;
 using Altlas.Tools;
 
@@ -122,6 +123,15 @@ public sealed class SubagentFactory
         {
             var (subagentModel, subagentProvider) = ResolveSubagentModel(task.Definition, task.ModelOverride);
 
+            // A subagent runs on a worker thread with its own session and engine, so without
+            // this line a bad delegation looks like a silently missing result.
+            Log.Info("subagent",
+                $"{task.Id} ({task.Definition.Name}) started | model {subagentModel.Id}, " +
+                $"tools allowed: {(task.Definition.AllowedTools is { Count: > 0 } ? string.Join(",", task.Definition.AllowedTools) : "all")}, " +
+                $"max turns {task.Definition.MaxTurns}, timeout {task.Definition.TimeoutSeconds}s" +
+                (task.ResumeSourceId is { } resumed ? $", resuming from '{resumed}'" : string.Empty) +
+                $"\n  task: {LogFormatter.OneLine(Truncate(task.TaskDescription, 500))}");
+
             IChatClient? chatClient = null;
             AgentEngine? engine = null;
             SessionManager? session = null;
@@ -207,7 +217,18 @@ public sealed class SubagentFactory
                         RunEngineTurnAsync(engine!, message, remainingTurns, turnCt),
                     ct);
 
+                Log.Info("subagent",
+                    $"{task.Id} finished: {outcome.Turns} turn(s), {outcome.ToolCalls} tool call(s), " +
+                    $"{outcome.Elapsed.TotalSeconds:0.#}s, {outcome.Text?.Length ?? 0} result character(s)" +
+                    (outcome.Cancelled ? " [cancelled]" : string.Empty) +
+                    (outcome.LimitReached ? " [turn limit reached]" : string.Empty));
+
                 return outcome;
+            }
+            catch (Exception ex)
+            {
+                Log.Error("subagent", $"{task.Id} ({task.Definition.Name}) failed", ex);
+                throw;
             }
             finally
             {
@@ -223,6 +244,15 @@ public sealed class SubagentFactory
                 background.Dispose();
             }
         });
+    }
+
+    /// <summary>Truncates text for a log line.</summary>
+    private static string Truncate(string? text, int maxChars)
+    {
+        if (string.IsNullOrEmpty(text) || text!.Length <= maxChars)
+            return text ?? string.Empty;
+
+        return string.Concat(text.AsSpan(0, maxChars), $"… (+{text.Length - maxChars} chars)");
     }
 
     /// <summary>Runs one agent turn on the persistent engine and maps it to an outcome.</summary>
@@ -296,11 +326,15 @@ public sealed class SubagentFactory
         try
         {
             if (session.OriginalHistory.Count > 0)
+            {
                 GetSubagentStore().Save(session, task.Id);
+                Log.Debug("subagent", $"{task.Id} session persisted");
+            }
         }
-        catch (Exception)
+        catch (Exception ex)
         {
             // Persistence is best effort; a failed save must not fail the run.
+            Log.Warning("subagent", $"{task.Id}: session could not be persisted", ex);
         }
     }
 

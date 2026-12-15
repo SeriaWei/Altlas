@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text;
 using Altlas.Core;
 using Altlas.Core.Configuration;
+using Altlas.Core.Logging;
 using Altlas.Core.Subagents;
 using Altlas.Tools;
 using Altlas.Ui;
@@ -75,6 +76,9 @@ public sealed class Repl : IDisposable
         // still running. The editor repaints the row several times a second, so the
         // suffix (and the elapsed time it carries) updates on its own.
         _editor.StatusProvider = BuildRunningSuffix;
+
+        Log.Info("repl",
+            $"REPL ready | model {_runtime.ModelRef}, working directory '{_runtime.WorkingDirectory}'");
     }
 
     /// <summary>Prints the welcome banner.</summary>
@@ -200,10 +204,12 @@ public sealed class Repl : IDisposable
 
             if (result.Cancelled)
             {
+                Log.Warning("repl", "The turn was cancelled by the user");
                 _renderer.Warn("Turn cancelled.");
             }
             else if (result.Text.Length == 0 && result.ToolCalls == 0)
             {
+                Log.Warning("repl", "The model returned an empty response with no tool calls");
                 _renderer.Info("The model returned an empty response.");
             }
         }
@@ -212,6 +218,7 @@ public sealed class Repl : IDisposable
             _renderer.ThinkingEnded();
             _renderer.AnswerEnded();
             _renderer.TurnEnded();
+            Log.Info("repl", "The turn was cancelled (ESC)");
             _renderer.Warn("Turn cancelled.");
         }
         catch (Exception ex)
@@ -219,6 +226,13 @@ public sealed class Repl : IDisposable
             _renderer.ThinkingEnded();
             _renderer.AnswerEnded();
             _renderer.TurnEnded();
+
+            // The turn ended in an exception: this is the record of which prompt failed and
+            // why, which is otherwise only visible as a red line that scrolls away.
+            Log.Error("repl",
+                $"The turn failed after \"{LogFormatter.OneLine(Truncate(input, 200))}\"",
+                ex);
+
             _renderer.Error($"{ex.GetType().Name}: {ex.Message}");
             _renderer.Info("Run /config to inspect the active configuration, or /help for commands.");
         }
@@ -229,6 +243,15 @@ public sealed class Repl : IDisposable
             _turnCts = null;
             PersistSession();
         }
+    }
+
+    /// <summary>Truncates text for a log line.</summary>
+    private static string Truncate(string? text, int maxChars)
+    {
+        if (string.IsNullOrEmpty(text) || text!.Length <= maxChars)
+            return text ?? string.Empty;
+
+        return string.Concat(text.AsSpan(0, maxChars), $"… (+{text.Length - maxChars} chars)");
     }
 
     /// <summary>
@@ -246,6 +269,7 @@ public sealed class Repl : IDisposable
         }
         catch (Exception ex) when (ex is System.IO.IOException or System.UnauthorizedAccessException)
         {
+            Log.Error("repl", "The session could not be saved after the turn", ex);
             _renderer.Warn($"Could not save the session: {ex.Message}");
         }
     }
@@ -308,6 +332,7 @@ public sealed class Repl : IDisposable
                         {
                             if (_turnCts is { } turnCts && !turnCts.IsCancellationRequested)
                             {
+                                Log.Info("repl", "ESC received; interrupting the running turn");
                                 _cancelRequested = true;
                                 turnCts.Cancel();
                                 CancelAllSubagents();
@@ -326,6 +351,7 @@ public sealed class Repl : IDisposable
             {
                 // Console.KeyAvailable throws when stdin is redirected (piped input,
                 // CI). That is not fatal: the turn simply cannot be interrupted by ESC.
+                Log.Debug("repl", $"The ESC monitor stopped: {ex.GetType().Name}: {ex.Message}");
                 System.Diagnostics.Debug.WriteLine($"ESC monitor stopped: {ex.GetType().Name}: {ex.Message}");
             }
         }, cts.Token);
@@ -372,6 +398,7 @@ public sealed class Repl : IDisposable
         if (command is null)
         {
             var suggestion = _commands.Suggest(name);
+            Log.Debug("repl", $"Unknown command '/{name}'");
             _renderer.Error(suggestion is null
                 ? $"Unknown command '/{name}'. Type /help for the list."
                 : $"Unknown command '/{name}'. Did you mean /{suggestion.Name}?");
@@ -386,15 +413,19 @@ public sealed class Repl : IDisposable
 
         try
         {
+            Log.Debug("repl", "/{0} {1}", command.Name, string.Join(' ', context.Arguments));
             return await command.Handler(context);
         }
         catch (OperationCanceledException)
         {
+            Log.Info("repl", $"/{command.Name} was cancelled");
             _renderer.Warn("Cancelled.");
             return CommandOutcome.Continue;
         }
         catch (Exception ex)
         {
+            // A command that throws is a bug in Altlas, not user error: log the stack.
+            Log.Error("repl", $"/{command.Name} failed", ex);
             _renderer.Error($"/{command.Name} failed: {ex.GetType().Name}: {ex.Message}");
             return CommandOutcome.Continue;
         }
@@ -669,6 +700,7 @@ public sealed class Repl : IDisposable
             return;
 
         _disposed = true;
+        Log.Info("repl", "REPL disposed");
         _runtime.Subagents.TaskCompleted -= OnSubagentCompleted;
         _runtime.Subagents.TaskNotified -= OnSubagentNotified;
         StopEscapeMonitor();

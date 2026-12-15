@@ -1,4 +1,5 @@
 using Microsoft.Extensions.AI;
+using Altlas.Core.Logging;
 
 namespace Altlas.Core;
 
@@ -50,13 +51,21 @@ public sealed class ToolGuard
         var dictionary = ToDictionary(arguments);
         var summary = SummarizeArguments(dictionary);
 
+        // Tool traffic is the thing that most often goes wrong, so the request is logged at
+        // Debug level with full arguments — the summary above is truncated for display.
+        Log.Debug("tool", "{0} <- {1}", toolName, DescribeArguments(dictionary));
+
         foreach (var observer in _observers)
             observer.OnCall(new ToolCallInfo(toolName, summary, dictionary));
 
         if (_snapshots is not null)
         {
             foreach (var path in ToolPolicy.ExtractPaths(arguments))
-                _snapshots.Capture(Resolve(path));
+            {
+                var resolved = Resolve(path);
+                _snapshots.Capture(resolved);
+                Log.Debug("tool", "{0} snapshot captured for /undo: {1}", toolName, resolved);
+            }
         }
 
         return Task.CompletedTask;
@@ -70,9 +79,65 @@ public sealed class ToolGuard
         TimeSpan elapsed,
         ToolOutcome outcome)
     {
+        if (outcome == ToolOutcome.Error)
+        {
+            Log.Warning("tool",
+                "{0} failed after {1}: {2}",
+                toolName,
+                FormatElapsed(elapsed),
+                LogFormatter.OneLine(Truncate(rawResult, 1000)));
+        }
+        else
+        {
+            // Successful tools may deliberately blank the display (ReadFile/WriteFile do), so
+            // the log falls back to the raw result — an empty "-> " tells a reader nothing.
+            var shown = string.IsNullOrWhiteSpace(summary) ? rawResult : summary;
+
+            Log.Debug("tool",
+                "{0} -> {1} after {2} ({3} chars)",
+                toolName,
+                LogFormatter.OneLine(Truncate(shown, 400)),
+                FormatElapsed(elapsed),
+                rawResult.Length.ToString("N0"));
+        }
+
         foreach (var observer in _observers)
             observer.OnResult(new ToolResultInfo(toolName, summary, rawResult, elapsed, outcome));
     }
+
+    /// <summary>
+    /// Full argument rendering for the log: every key and its value, newline-collapsed and
+    /// capped so one entry stays one line without hiding a large payload entirely.
+    /// </summary>
+    private static string DescribeArguments(IReadOnlyDictionary<string, object?>? arguments)
+    {
+        if (arguments is null || arguments.Count == 0)
+            return "(no arguments)";
+
+        const int maxValueChars = 2_000;
+        var parts = new List<string>(arguments.Count);
+
+        foreach (var (key, value) in arguments)
+        {
+            var text = ToolArguments.AsString(value) ?? "null";
+            parts.Add($"{key}={LogFormatter.OneLine(Truncate(text, maxValueChars))}");
+        }
+
+        return string.Join(", ", parts);
+    }
+
+    private static string Truncate(string? text, int maxChars)
+    {
+        if (string.IsNullOrEmpty(text) || text!.Length <= maxChars)
+            return text ?? string.Empty;
+
+        return string.Concat(text.AsSpan(0, maxChars), $"… (+{text.Length - maxChars} chars)");
+    }
+
+    private static string FormatElapsed(TimeSpan elapsed) =>
+        elapsed.TotalMilliseconds < 1000
+            ? $"{elapsed.TotalMilliseconds:0}ms"
+            : $"{elapsed.TotalSeconds:0.#}s";
 
     private string Resolve(string path)
     {

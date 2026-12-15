@@ -14,6 +14,8 @@ namespace Altlas.Cli;
 /// <param name="NoColor">True when <c>--no-color</c> was given.</param>
 /// <param name="ShowHelp">True when <c>-h</c>/<c>--help</c> was given.</param>
 /// <param name="ShowVersion">True when <c>-v</c>/<c>--version</c> was given.</param>
+/// <param name="LogLevel">Level requested with <c>--log-level</c>; null keeps the default.</param>
+/// <param name="NoLog">True when <c>--no-log</c> was given (logging disabled).</param>
 public sealed record CliOptions(
     string? Model = null,
     string? WorkingDirectory = null,
@@ -25,7 +27,9 @@ public sealed record CliOptions(
     bool NoThinking = false,
     bool NoColor = false,
     bool ShowHelp = false,
-    bool ShowVersion = false)
+    bool ShowVersion = false,
+    string? LogLevel = null,
+    bool NoLog = false)
 {
     /// <summary>Process exit code used when options could not be interpreted.</summary>
     public const int UsageExitCode = 2;
@@ -49,6 +53,8 @@ public sealed record CliOptions(
         var noColor = false;
         var help = false;
         var version = false;
+        var logLevel = (string?)null;
+        var noLog = false;
         var positional = new List<string>();
 
         for (var i = 0; i < args.Length; i++)
@@ -108,6 +114,15 @@ public sealed record CliOptions(
                     noColor = true;
                     break;
 
+                case "--log-level":
+                    if (!TryReadValue(args, ref i, arg, out logLevel, out error))
+                        return false;
+                    break;
+
+                case "--no-log":
+                    noLog = true;
+                    break;
+
                 case "--":
                     // Everything after -- is prompt text.
                     for (var j = i + 1; j < args.Length; j++)
@@ -131,6 +146,15 @@ public sealed record CliOptions(
         if (positional.Count > 0 && prompt is null)
             prompt = string.Join(' ', positional);
 
+        // An unknown level name is reported instead of silently keeping the default, so a
+        // typo does not leave the user wondering why the log is still sparse.
+        if (logLevel is { } level && !Altlas.Core.Logging.LogOptions.TryParseLevel(level, out _))
+        {
+            error = $"Unknown log level '{level}'. Use debug, info, warn, error or none.";
+            options = default!;
+            return false;
+        }
+
         options = new CliOptions(
             Model: model,
             WorkingDirectory: cwd,
@@ -142,7 +166,9 @@ public sealed record CliOptions(
             NoThinking: noThinking,
             NoColor: noColor,
             ShowHelp: help,
-            ShowVersion: version);
+            ShowVersion: version,
+            LogLevel: logLevel,
+            NoLog: noLog);
 
         error = null;
         return true;

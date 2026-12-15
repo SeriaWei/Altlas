@@ -1,3 +1,5 @@
+using Altlas.Core.Logging;
+
 namespace Altlas.Core;
 
 /// <summary>
@@ -47,21 +49,30 @@ public sealed class FileSnapshotStore
 
             var info = new FileInfo(path);
             if (_currentTurnBytes + info.Length > MaxBytesPerTurn)
+            {
+                // Skipping the snapshot means /undo cannot restore this file, so it is worth
+                // saying rather than silently losing reversibility.
+                Log.Warning("undo",
+                    $"Snapshot of '{path}' skipped: the turn budget ({MaxBytesPerTurn / 1024 / 1024} MB) is exhausted");
                 return;
+            }
 
             var content = File.ReadAllText(path);
             _currentTurnBytes += info.Length;
             turn.Files.Add(new FileSnapshot(path, Existed: true, content));
         }
-        catch (IOException)
+        catch (IOException ex)
         {
             // Never let snapshotting break a tool call.
+            Log.Warning("undo", $"Could not snapshot '{path}'", ex);
         }
-        catch (UnauthorizedAccessException)
+        catch (UnauthorizedAccessException ex)
         {
+            Log.Warning("undo", $"No permission to snapshot '{path}'", ex);
         }
-        catch (ArgumentException)
+        catch (ArgumentException ex)
         {
+            Log.Warning("undo", $"'{path}' is not a usable path for a snapshot", ex);
         }
     }
 
@@ -88,6 +99,7 @@ public sealed class FileSnapshotStore
         _turns.RemoveAt(_turns.Count - 1);
 
         var restored = new List<string>();
+        var failed = new List<string>();
 
         foreach (var snapshot in turn.Files)
         {
@@ -100,14 +112,22 @@ public sealed class FileSnapshotStore
 
                 restored.Add(snapshot.Path);
             }
-            catch (IOException)
+            catch (IOException ex)
             {
                 // Best effort: report what could not be restored.
+                failed.Add(snapshot.Path);
+                Log.Error("undo", $"Could not restore '{snapshot.Path}'", ex);
             }
-            catch (UnauthorizedAccessException)
+            catch (UnauthorizedAccessException ex)
             {
+                failed.Add(snapshot.Path);
+                Log.Error("undo", $"No permission to restore '{snapshot.Path}'", ex);
             }
         }
+
+        Log.Info("undo",
+            $"Undid the last turn: {restored.Count} file(s) restored" +
+            (failed.Count > 0 ? $", {failed.Count} failed" : string.Empty));
 
         return restored;
     }

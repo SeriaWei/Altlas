@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
+using Altlas.Core.Logging;
 
 namespace Altlas.Tools;
 
@@ -306,9 +307,12 @@ public sealed class BackgroundCommandManager : IDisposable
         if (_commands.TryGetValue(id, out var command) && command.IsRunning)
         {
             command.MarkKilled();
+            Log.Info("bgcmd", "Killed {0} (pid {1}) after {2:0.#}s", id, SafePid(command.Process), command.ElapsedSeconds);
             KillTree(command.Process);
             return true;
         }
+
+        Log.Debug("bgcmd", "Kill {0} was a no-op (already finished or unknown)", id);
         return false;
     }
 
@@ -344,6 +348,10 @@ public sealed class BackgroundCommandManager : IDisposable
     /// <summary>Kills and disposes every tracked command. Used on shutdown.</summary>
     public void Dispose()
     {
+        var running = _commands.Values.Count(c => c.IsRunning);
+        if (running > 0)
+            Log.Info("bgcmd", $"Shutting down: killing {running} still-running background command(s)");
+
         foreach (var pair in _commands.Values)
         {
             pair.MarkKilled();
@@ -359,14 +367,49 @@ public sealed class BackgroundCommandManager : IDisposable
         try
         {
             await process.WaitForExitAsync();
-            handle.MarkExited(SafeExitCode(process));
+            var code = SafeExitCode(process);
+            handle.MarkExited(code);
+
+            if (code == 0)
+            {
+                Log.Info("bgcmd",
+                    "{0} exited 0 after {1:0.#}s: {2}",
+                    handle.Id,
+                    handle.ElapsedSeconds,
+                    LogFormatter.OneLine(handle.Command));
+            }
+            else
+            {
+                // A non-zero exit is what a failed build or test run looks like from here.
+                Log.Warning("bgcmd",
+                    $"{handle.Id} exited {code} after {handle.ElapsedSeconds:0.#}s: " +
+                    $"{LogFormatter.OneLine(handle.Command)} | " +
+                    $"stderr: {LogFormatter.OneLine(Truncate(handle.Stderr, 500))}");
+            }
         }
         catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
         {
             // The process may have been killed or disposed mid-turn; the state machine
             // still resolves to a finished state.
+            Log.Debug("bgcmd", "{0} exit could not be observed: {1}", handle.Id, ex.Message);
             handle.MarkExited(-1);
         }
+    }
+
+    /// <summary>Truncates text for a log line.</summary>
+    private static string Truncate(string? text, int maxChars)
+    {
+        if (string.IsNullOrEmpty(text) || text!.Length <= maxChars)
+            return text ?? string.Empty;
+
+        return string.Concat(text.AsSpan(0, maxChars), $"… (+{text.Length - maxChars} chars)");
+    }
+
+    /// <summary>Pid for the log, or -1 when the handle cannot report one.</summary>
+    private static int SafePid(Process process)
+    {
+        try { return process.HasExited ? -1 : process.Id; }
+        catch (Exception) { return -1; }
     }
 
     private static async Task PumpAsync(StreamReader reader, Action<string> sink)

@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Configuration;
 using Altlas.Core.Configuration;
+using Altlas.Core.Logging;
 
 namespace Altlas.Host;
 
@@ -68,6 +69,12 @@ public static class ConfigLocator
                 return new ConfigLocation(candidate, "installed defaults");
         }
 
+        // Nothing matched: log where it looked, since "no configuration file found" is
+        // otherwise a dead end with no clue about what was checked.
+        Log.Warning("config",
+            $"No configuration file found (looked in '{System.IO.Path.Combine(Absolute(workingDirectory), "appsettings.json")}', " +
+            $"'{System.IO.Path.Combine(Absolute(workingDirectory), "altlas.json")}', '{UserConfigPath}', and the executable directory)");
+
         return null;
     }
 
@@ -79,13 +86,45 @@ public static class ConfigLocator
         var directory = System.IO.Path.GetDirectoryName(location.Path) ?? AppContext.BaseDirectory;
         var fileName = System.IO.Path.GetFileName(location.Path);
 
-        var config = new ConfigurationBuilder()
-            .SetBasePath(directory)
-            .AddJsonFile(fileName, optional: false, reloadOnChange: false)
-            .Build()
-            .Get<AppConfig>();
+        try
+        {
+            var config = new ConfigurationBuilder()
+                .SetBasePath(directory)
+                .AddJsonFile(fileName, optional: false, reloadOnChange: false)
+                .Build()
+                .Get<AppConfig>();
 
-        return config ?? throw new InvalidOperationException($"Failed to load configuration from {location.Path}.");
+            if (config is null)
+                throw new InvalidOperationException($"Failed to load configuration from {location.Path}.");
+
+            // Providers and models are what every later failure points back at, so they are
+            // recorded here — the file that was loaded, not the one that was looked for.
+            var models = config.Providers.Sum(p => p.Value.Models.Count);
+            Log.Info("config",
+                $"Loaded '{location.Path}' ({location.Source}): " +
+                $"{config.Providers.Count} provider(s), {models} model(s), " +
+                $"default '{config.DefaultModel}', compression threshold {config.CompressionThreshold:P0}, " +
+                $"working directory '{config.WorkingDirectory}', " +
+                $"{config.Subagents.Count} subagent definition(s)");
+
+            foreach (var (id, provider) in config.Providers)
+            {
+                Log.Debug("config",
+                    "Provider '{0}': api={1} baseUrl={2} models=[{3}]",
+                    id,
+                    provider.Api,
+                    provider.BaseUrl,
+                    string.Join(", ", provider.Models.Select(m => m.Id)));
+            }
+
+            return config;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
+            or System.Text.Json.JsonException or InvalidOperationException)
+        {
+            Log.Error("config", $"Could not load '{location.Path}' ({location.Source})", ex);
+            throw;
+        }
     }
 
     /// <summary>

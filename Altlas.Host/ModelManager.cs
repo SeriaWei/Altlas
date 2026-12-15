@@ -1,6 +1,7 @@
 using Microsoft.Extensions.AI;
 using Altlas.Core;
 using Altlas.Core.Configuration;
+using Altlas.Core.Logging;
 
 namespace Altlas.Host;
 
@@ -32,6 +33,17 @@ public sealed class ModelManager
             _config.EffectiveRateLimitMaxRetries,
             _config.EffectiveRateLimitBaseDelay,
             OnRateLimitRetry);
+
+    /// <summary>
+    /// Logs the endpoint a client is about to be built for. The API key is never logged —
+    /// only whether one is configured and where the request is going.
+    /// </summary>
+    private void LogClientTarget(string purpose, ProviderConfig provider, ModelEntry model) =>
+        Log.Info("model",
+            $"{purpose}: {model.Id} via {provider.Api} at {provider.BaseUrl} " +
+            $"(key {(string.IsNullOrWhiteSpace(provider.ApiKey) ? "not configured" : "configured")}, " +
+            $"context ~{model.EffectiveMaxContextTokens:N0} tokens, " +
+            $"thinking {(string.IsNullOrWhiteSpace(model.ThinkingEffort) ? "off" : model.ThinkingEffort)})");
 
     /// <summary>The currently selected model.</summary>
     public ModelEntry Model { get; private set; } = null!;
@@ -76,6 +88,11 @@ public sealed class ModelManager
         Provider = resolved.Provider;
         ChatClient = BuildClient(Provider, Model);
         _compactionClient = CreateCompactionClient();
+
+        LogClientTarget("Model initialized", Provider, Model);
+
+        if (_compactionClient is not null)
+            Log.Info("model", "Compaction uses a dedicated client (separate from the active model)");
     }
 
     /// <summary>
@@ -90,7 +107,12 @@ public sealed class ModelManager
 
         var resolved = _config.ResolveModelWithProvider(_config.CompactionModel);
         if (resolved is null)
+        {
+            // Silently using the active model would hide a typo in CompactionModel.
+            Log.Warning("model",
+                $"CompactionModel '{_config.CompactionModel}' was not found; the active model is used for summaries");
             return null;
+        }
 
         // Reusing the active client avoids a second connection for the same endpoint.
         if (ReferenceEquals(resolved.Value.Model, Model) &&
@@ -99,6 +121,7 @@ public sealed class ModelManager
             return null;
         }
 
+        LogClientTarget("Compaction client", resolved.Value.Provider, resolved.Value.Model);
         return BuildClient(resolved.Value.Provider, resolved.Value.Model);
     }
 
@@ -112,11 +135,14 @@ public sealed class ModelManager
         if (resolved is null)
         {
             error = $"Model '{modelRef}' not found. Run /model to list available models.";
+            Log.Warning("model", $"Model switch to '{modelRef}' failed: not configured");
             return false;
         }
 
         var previousClient = ChatClient;
         var previousCompactionClient = _compactionClient;
+
+        Log.Info("model", $"Switching model: {ModelRef} -> {resolved.Value.Model.Id}");
 
         Model = resolved.Value.Model;
         Provider = resolved.Value.Provider;
@@ -126,6 +152,8 @@ public sealed class ModelManager
         // The previous clients hold an HttpClient; release them now that we switched.
         (previousCompactionClient as IDisposable)?.Dispose();
         (previousClient as IDisposable)?.Dispose();
+
+        LogClientTarget("Model switched to", Provider, Model);
 
         error = null;
         return true;

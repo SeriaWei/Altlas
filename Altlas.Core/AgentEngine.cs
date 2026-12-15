@@ -3,6 +3,7 @@ using System.Text;
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
 using Altlas.Core.Configuration;
+using Altlas.Core.Logging;
 using Altlas.Core.TokenCounting;
 
 namespace Altlas.Core;
@@ -103,7 +104,13 @@ public class AgentEngine
     public int? MaxTurns
     {
         get => _turnTracker.MaxCalls;
-        set => _turnTracker.MaxCalls = value;
+        set
+        {
+            if (_turnTracker.MaxCalls != value)
+                Log.Debug("engine", "Turn budget set to {0}", value?.ToString() ?? "unlimited");
+
+            _turnTracker.MaxCalls = value;
+        }
     }
 
     /// <summary>
@@ -205,6 +212,11 @@ public class AgentEngine
         // the system instructions and every tool's JSON schema. Without this the budget
         // check under-reports by a fixed amount on every single turn.
         session.FixedOverheadTokens = EstimateStaticOverhead(session.TokenCounter, instructions, wrappedTools);
+
+        Log.Info("engine",
+            $"Engine built | {wrappedTools.Count} tool(s): {string.Join(", ", wrappedTools.Select(t => t.Name))} " +
+            $"| instructions {instructions.Length} chars, fixed overhead ~{session.FixedOverheadTokens:N0} tokens, " +
+            $"window {_session.MaxContextTokens:N0} tokens (threshold {session.CompressionThreshold:P0})");
     }
 
     /// <summary>
@@ -289,21 +301,50 @@ public class AgentEngine
         // the history provider once the run completes.
         _session.BeginTurn(transcriptText, transcriptKind);
 
+        // One turn spans the whole prompt: what was asked, on which model, and how much of the
+        // window is already used. Without this a failure midway leaves no way to tell what was
+        // being sent.
+        Log.Info("engine",
+            $"Turn started ({transcriptKind}): \"{LogFormatter.OneLine(Truncate(transcriptText, 200))}\" " +
+            $"| history {_session.OriginalHistory.Count} message(s), ~{_session.EstimatedTokens:N0} tokens " +
+            $"({_session.UsageRatio:P0} of {_session.MaxContextTokens:N0})");
+
+        Log.Debug("engine", "Prompt message: {0}", LogFormatter.OneLine(Truncate(input.Text, 4000)));
+
         // Check if compression is needed before sending. Use the raw client so the
         // compression request is not counted as an agent turn. A failed summary must
         // not kill the turn; the eliding chat client still guards the request size.
         // The outgoing prompt is passed in because it is not in the history yet.
         if (_session.ShouldCompress(input))
         {
+            Log.Info("engine",
+                $"Context at {_session.UsageRatio:P0}; compacting " +
+                $"({_session.CompressedHistory.Count} message(s) retained)");
+
             try
             {
                 var report = await _session.CompressAsync(_rawChatClient, ct);
                 if (report.Performed)
+                {
+                    Log.Info("engine",
+                        $"Compaction done: {report.MessagesBefore} -> {report.MessagesAfter} message(s), " +
+                        $"~{report.TokensBefore:N0} -> ~{report.TokensAfter:N0} tokens " +
+                        $"(saved ~{report.TokensSaved:N0})");
                     _onCompression?.Invoke(report);
+                }
+                else
+                {
+                    Log.Debug("engine", "Compaction skipped: nothing old enough to summarize");
+                }
             }
-            catch (CompressionException)
+            catch (CompressionException ex)
             {
                 // Keep going with the uncompressed history.
+                Log.Warning("engine", $"Compaction failed; the uncompressed history is used: {ex.Message}");
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Log.Error("engine", "Compaction failed unexpectedly; the uncompressed history is used", ex);
             }
         }
 
@@ -340,12 +381,28 @@ public class AgentEngine
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             cancelled = true;
+            Log.Info("engine",
+                $"Turn cancelled after {sw.Elapsed.TotalSeconds:0.#}s " +
+                $"({responseText.Length} answer character(s), {toolCalls} tool call(s) so far)");
         }
         catch (Exception ex) when (_turnTracker.LimitReached && TurnTrackingChatClient.IsLimitException(ex))
         {
             // The turn budget is a normal stop condition, not a failure. Keep the text
             // and tool traffic collected so far.
             limitReached = true;
+            Log.Warning("engine",
+                $"Turn stopped at the turn limit ({MaxTurns} request(s)) after " +
+                $"{sw.Elapsed.TotalSeconds:0.#}s");
+        }
+        catch (Exception ex)
+        {
+            // The turn failed: record the request and the partial answer before rethrowing, so
+            // the log says what was sent and how far the model got.
+            Log.Error("engine",
+                $"Turn failed after {sw.Elapsed.TotalSeconds:0.#}s " +
+                $"({responseText.Length} answer character(s), {toolCalls} tool call(s) completed)",
+                ex);
+            throw;
         }
         finally
         {
@@ -356,6 +413,9 @@ public class AgentEngine
             {
                 FlushAssistant(assistantParts, turnMessages);
                 _session.AppendPartialTurn(input, turnMessages, CancelledToolResult);
+                Log.Debug("engine",
+                    "Partial turn stored: {0} message(s), tool calls answered with a placeholder",
+                    turnMessages.Count + 1);
             }
 
             _session.FinishTurn();
@@ -367,7 +427,7 @@ public class AgentEngine
             ? Math.Max(0, _turnTracker.Calls - 1)
             : _turnTracker.Calls;
 
-        return new TurnResult(
+        var result = new TurnResult(
             responseText.ToString(),
             toolCalls,
             sw.Elapsed,
@@ -377,6 +437,26 @@ public class AgentEngine
             Turns = turns,
             LimitReached = limitReached,
         };
+
+        Log.Info("engine",
+            $"Turn finished in {sw.Elapsed.TotalSeconds:0.#}s | {turns} model request(s), " +
+            $"{toolCalls} tool call(s), {responseText.Length} answer character(s)" +
+            (result.EstimatedTokens > 0
+                ? $", context ~{result.EstimatedTokens:N0} tokens ({_session.UsageRatio:P0})"
+                : string.Empty) +
+            (cancelled ? " [cancelled]" : string.Empty) +
+            (limitReached ? " [turn limit]" : string.Empty));
+
+        return result;
+    }
+
+    /// <summary>Truncates text for a log line, marking that it was cut.</summary>
+    private static string Truncate(string? text, int maxChars)
+    {
+        if (string.IsNullOrEmpty(text) || text!.Length <= maxChars)
+            return text ?? string.Empty;
+
+        return string.Concat(text.AsSpan(0, maxChars), $"… (+{text.Length - maxChars} chars)");
     }
 
     /// <summary>
@@ -498,6 +578,7 @@ public class AgentEngine
     {
         if (effort is null)
         {
+            Log.Info("engine", "Reasoning disabled");
             ThinkingEffort = null;
             return true;
         }
@@ -505,13 +586,20 @@ public class AgentEngine
         var level = effort.ToLowerInvariant();
         if (level is "off" or "none")
         {
+            Log.Info("engine", "Reasoning disabled");
             ThinkingEffort = null;
             return true;
         }
 
         if (!SupportedEfforts.Contains(level))
+        {
+            Log.Warning("engine",
+                $"Thinking level '{effort}' was rejected; the model accepts: " +
+                $"{string.Join(", ", SupportedEfforts)}");
             return false;
+        }
 
+        Log.Info("engine", $"Reasoning effort set to '{level}'");
         ThinkingEffort = level;
         return true;
     }

@@ -5,3 +5,10 @@ obj/
 .vs/
 .idea/
 *.DotSettings.user
+
+# Runtime logs (one file per day, written next to the executable)
+logs/
+altlas-diagnostics.log
+
+# Scratch projects used for one-off probes
+.probe*/

@@ -1,4 +1,5 @@
 using Altlas.Cli;
+using Altlas.Core.Logging;
 using Altlas.Core.Configuration;
 using Altlas.Ui;
 
@@ -16,6 +17,32 @@ public static class Application
     /// </summary>
     public static async Task<int> RunAsync(ConsoleCapabilities capabilities, CliOptions options)
     {
+        // Logging comes first so every later step — including a failure to find the config —
+        // is recorded. Configure generates the run id and disables logging rather than throwing.
+        var logOptions = Altlas.Core.Logging.LogOptions.FromEnvironment();
+
+        if (options.NoLog)
+            logOptions = logOptions with { MinimumLevel = Altlas.Core.Logging.LogLevel.None };
+        else if (options.LogLevel is { } level &&
+                 Altlas.Core.Logging.LogOptions.TryParseLevel(level, out var parsed))
+            logOptions = logOptions with { MinimumLevel = parsed };
+
+        Log.Configure(logOptions);
+        Log.AttachShutdownFlush();
+
+        Log.Info("app",
+            $"Altlas starting | options: model={options.Model ?? "(config default)"} " +
+            $"cwd={options.WorkingDirectory ?? "(current directory)"} " +
+            $"prompt={(options.Prompt is null ? "(interactive)" : "one-shot")} " +
+            $"config={options.ConfigPath ?? "(auto)"} " +
+            $"resume={options.ResumeSession ?? (options.ContinueLatest ? "latest" : "(none)")}");
+
+        Log.Debug("app",
+            "Console: ansi={0} unicode={1} interactive={2}",
+            capabilities.Ansi.ToString(),
+            capabilities.Unicode.ToString(),
+            capabilities.Interactive.ToString());
+
         using var renderer = new SpectreRenderer(capabilities);
 
         if (options.ShowHelp)
@@ -32,11 +59,13 @@ public static class Application
 
         // --- Working directory -------------------------------------------------
         var workingDirectory = ResolveWorkingDirectory(options.WorkingDirectory);
+        Log.Info("app", $"Working directory: {workingDirectory}");
 
         // --- Configuration -----------------------------------------------------
         var location = ConfigLocator.Locate(options.ConfigPath, workingDirectory);
         if (location is null)
         {
+            Log.Error("app", "No configuration file was found; exiting");
             renderer.Error("No configuration file found.");
             renderer.WriteLine($"Looked in:");
             renderer.WriteLine($"  {workingDirectory}\\appsettings.json");
@@ -54,12 +83,14 @@ public static class Application
         }
         catch (Exception ex) when (ex is System.IO.IOException or System.Text.Json.JsonException or InvalidOperationException)
         {
+            Log.Error("app", $"Could not read '{location.Path}'", ex);
             renderer.Error($"Could not read '{location.Path}': {ex.Message}");
             return 1;
         }
 
         if (config.Providers.Count == 0)
         {
+            Log.Error("app", $"'{location.Path}' defines no providers");
             renderer.Error($"'{location.Path}' defines no providers.");
             renderer.Info("Add a Providers section, or run 'altlas init' for a template.");
             return 1;
@@ -67,6 +98,22 @@ public static class Application
 
         // --- Credentials -------------------------------------------------------
         var credentials = CredentialResolver.Resolve(config);
+
+        foreach (var report in credentials.Reports)
+        {
+            // Where a key came from is the first thing to check on an auth failure. The key
+            // value itself is never logged.
+            Log.Info("auth",
+                $"Provider '{report.ProviderId}': key source {report.Source}" +
+                (report.Source == ApiKeySource.Environment ? $" (environment variable {report.VariableName})" : string.Empty));
+        }
+
+        foreach (var missing in credentials.MissingProviders)
+            Log.Warning("auth", $"Provider '{missing}' has no API key configured");
+
+        foreach (var warning in credentials.AuthStore.Warnings)
+            Log.Warning("auth", warning);
+
         if (!options.Quiet)
         {
             foreach (var warning in credentials.Warnings)
@@ -78,11 +125,13 @@ public static class Application
         {
             if (config.ResolveModelWithProvider(options.Model) is null)
             {
+                Log.Error("app", $"Model '{options.Model}' was requested but is not configured");
                 renderer.Error($"Model '{options.Model}' not found.");
                 renderer.Info("Available: " + string.Join(", ", config.GetAllModelRefs()));
                 return 1;
             }
 
+            Log.Info("app", $"Model overridden on the command line: {options.Model}");
             config.DefaultModel = options.Model;
         }
 
@@ -104,8 +153,9 @@ public static class Application
                 // frozen until the provider finally answers (or gives up).
                 onRateLimitRetry: info => renderer.RateLimitRetry(info));
         }
-        catch (InvalidOperationException ex)
+        catch (Exception ex) when (ex is InvalidOperationException or System.Net.Http.HttpRequestException)
         {
+            Log.Error("app", "Runtime could not be initialized", ex);
             renderer.Error(ex.Message);
             renderer.Info("Run /model inside Altlas to see what is configured.");
             return 1;
@@ -128,6 +178,7 @@ public static class Application
         {
             if (!runtime.ResumeSession(sessionId))
             {
+                Log.Error("app", $"Session '{sessionId}' was not found");
                 renderer.Error($"Session '{sessionId}' not found.");
                 return 1;
             }
@@ -142,9 +193,15 @@ public static class Application
         {
             var latest = runtime.Store.Latest();
             if (latest is null)
+            {
+                Log.Warning("app", "--continue was given but no saved session exists; starting fresh");
                 renderer.Warn("No saved sessions found; starting fresh.");
+            }
             else if (!runtime.ResumeSession(latest.Id))
+            {
+                Log.Warning("app", $"Could not load the most recent session '{latest.Id}'; starting fresh");
                 renderer.Warn($"Could not load session '{latest.Id}'; starting fresh.");
+            }
             else if (!options.Quiet)
             {
                 renderer.Success($"Continuing session {latest.Id}: {runtime.Session.OriginalHistory.Count} message(s)");
@@ -160,11 +217,13 @@ public static class Application
         {
             var outcome = await RunOneShotAsync(renderer, runtime, options.Prompt);
             await SaveSessionAsync(renderer, runtime, quiet: true);
+            Log.Info("app", $"One-shot run finished with exit code {outcome}");
             return outcome;
         }
 
         if (!renderer.Interactive)
         {
+            Log.Info("app", "Standard input is not a terminal; reading commands from stdin");
             renderer.Warn("Standard input is not a terminal; reading commands from stdin.");
             renderer.Info("Tools run without confirmation; /undo reverts file changes.");
         }
@@ -175,6 +234,7 @@ public static class Application
         if (!options.Quiet)
             renderer.WriteLine("Goodbye!");
 
+        Log.Info("app", $"Altlas exiting with code {code}");
         return code;
     }
 
@@ -192,14 +252,23 @@ public static class Application
 
             if (result.Cancelled)
             {
+                Log.Warning("app", "The one-shot turn was cancelled");
                 renderer.Warn("Turn cancelled.");
                 return 130;
             }
 
-            return string.IsNullOrEmpty(result.Text) && result.ToolCalls == 0 ? 1 : 0;
+            // An empty answer with no tool calls means the model said nothing usable.
+            if (string.IsNullOrEmpty(result.Text) && result.ToolCalls == 0)
+            {
+                Log.Warning("app", "The model returned an empty response with no tool calls");
+                return 1;
+            }
+
+            return 0;
         }
         catch (Exception ex)
         {
+            Log.Error("app", "The one-shot turn failed", ex);
             renderer.Error($"{ex.GetType().Name}: {ex.Message}");
             return 1;
         }
@@ -218,6 +287,7 @@ public static class Application
         }
         catch (Exception ex) when (ex is System.IO.IOException or System.UnauthorizedAccessException)
         {
+            Log.Error("app", "The session could not be saved", ex);
             renderer.Warn($"Could not save the session: {ex.Message}");
         }
     }
@@ -233,6 +303,8 @@ public static class Application
         }
         catch (Exception ex) when (ex is ArgumentException or PathTooLongException or NotSupportedException)
         {
+            // A bad -c value must not abort the run; the current directory is used instead.
+            Log.Warning("app", $"The requested working directory '{requested}' is not usable; using the current directory", ex);
             return Environment.CurrentDirectory;
         }
     }
@@ -250,14 +322,20 @@ public static class Application
               -m, --model <ref>      Model to use (provider:model)
               -c, --cwd <dir>        Working directory for file tools
               -p, --prompt <text>    Run a single turn and exit
-                  --resume <id>      Resume a saved session
-                  --continue         Resume the most recent session
-                  --quiet            Suppress the banner and credential warnings
-                  --no-thinking      Disable reasoning output
-                  --no-color         Disable ANSI colors
-                  --config <path>    Use a specific configuration file
-              -h, --help             Show this help
-              -v, --version          Show the version
+              --resume <id>          Resume a saved session
+              --continue             Resume the most recent session
+              --quiet                Suppress the banner and credential warnings
+              --no-thinking          Disable reasoning output
+              --no-color             Disable ANSI colors
+              --config <path>        Use a specific configuration file
+              --log-level <lvl>      Log verbosity: debug, info, warn, error, none
+              --no-log               Disable file logging
+            -h, --help               Show this help
+            -v, --version            Show the version
+
+            Logs are written to logs\altlas-<date>.log beside the executable, one file per
+            day. Set ALTLAS_LOG_DIR to relocate them, or use --log-level debug to record
+            every tool call with its arguments and results.
 
             Examples:
               altlas                                  interactive session

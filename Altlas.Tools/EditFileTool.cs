@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using Altlas.Core;
+using Altlas.Core.Logging;
 
 namespace Altlas.Tools;
 
@@ -36,7 +37,10 @@ public sealed class EditFileTool : IToolFormatter
             : Path.Combine(_workingDirectory, path);
 
         if (!File.Exists(fullPath))
+        {
+            Log.Warning("file", $"EditFile: file not found: {fullPath}");
             return Task.FromResult($"[ERROR] File not found: {fullPath}");
+        }
 
         if (oldString.Length == 0)
             return Task.FromResult("[ERROR] oldString must not be empty.");
@@ -48,6 +52,7 @@ public sealed class EditFileTool : IToolFormatter
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
+            Log.Error("file", $"EditFile: failed to read {fullPath}", ex);
             return Task.FromResult($"[ERROR] Failed to read {fullPath}: {ex.Message}");
         }
 
@@ -60,7 +65,10 @@ public sealed class EditFileTool : IToolFormatter
         if (exactMatches.Count > 0)
         {
             if (!replaceAll && exactMatches.Count > 1)
+            {
+                Log.Warning("file", $"EditFile: {exactMatches.Count} matches in {fullPath}; refused without replaceAll");
                 return Task.FromResult(MultipleMatchesError(fullPath, exactMatches.Count));
+            }
 
             result = replaceAll
                 ? content.Replace(oldString, newString, StringComparison.Ordinal)
@@ -76,10 +84,20 @@ public sealed class EditFileTool : IToolFormatter
             var normalizedMatches = FindAll(LineEndings.Normalize(content), normalizedOld);
 
             if (normalizedMatches.Count == 0)
+            {
+                // The most common edit failure: the needle simply is not in the file.
+                Log.Warning("file",
+                    $"EditFile: oldString ({oldString.Length} chars) not found in {fullPath} " +
+                    $"({content.Length} chars)");
                 return Task.FromResult(StringNotFoundError(fullPath));
+            }
 
             if (!replaceAll && normalizedMatches.Count > 1)
+            {
+                Log.Warning("file",
+                    $"EditFile: {normalizedMatches.Count} matches in {fullPath}; refused without replaceAll");
                 return Task.FromResult(MultipleMatchesError(fullPath, normalizedMatches.Count));
+            }
 
             // Inserted text uses the file's dominant line ending to avoid mixing styles.
             var newLine = LineEndings.Detect(content);
@@ -97,8 +115,12 @@ public sealed class EditFileTool : IToolFormatter
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
+            Log.Error("file", $"EditFile: failed to write {fullPath}", ex);
             return Task.FromResult($"[ERROR] Failed to write {fullPath}: {ex.Message}");
         }
+
+        Log.Info("file",
+            $"Edited {fullPath}: {replacements} replacement(s), {content.Length} -> {result.Length} chars");
 
         return Task.FromResult($"[OK] Replaced {replacements} occurrence(s) in {fullPath}");
     }

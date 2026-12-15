@@ -17,6 +17,7 @@ A general-purpose AI Agent CLI built on .NET 10, C#, and Microsoft Agent Framewo
 - **No Confirmation Prompts** — Tools run straight away; `/undo` makes a turn reversible
 - **Undo** — `/undo` restores the files a turn touched
 - **Session Persistence** — Sessions are saved per workspace under `~/.altlas/sessions/<workspace>`; resume with `/resume` or `--continue`
+- **File Logging** — One log file per day under `logs/` beside the executable; startup, turns, tool calls, shell commands, model retries, subagents and session I/O are all recorded, so a problem can be diagnosed after the fact (`--log-level debug` adds full tool traffic)
 - **Rich REPL** — Command history, Tab completion, ESC to interrupt a turn, status line, `/help`
 - **Session Compression** — Checkpoint-based: the full original history is kept, an LLM summary covers older turns, and a safe turn-aligned tail is sent verbatim; the checkpoint survives save/load and model switches; `CompactionModel` in the config can route summaries to a cheaper model; `/context` shows usage
 - **Rate-Limit Retries** — HTTP 429 (quota/rate limit) is waited out with exponential backoff instead of failing the turn, and every retry is announced with a live countdown on one line ("retry 2/5 in 10s" ticking down) so a slow provider never looks frozen
@@ -173,6 +174,8 @@ altlas init [--force] [path]
       --no-thinking      Disable reasoning output
       --no-color         Disable ANSI colors
       --config <path>    Use a specific configuration file
+      --log-level <lvl>  Log verbosity: debug, info, warn, error, none
+      --no-log           Disable file logging
   -h, --help             Show help
   -v, --version          Show the version
 ```
@@ -191,6 +194,59 @@ produce clean plain text. `FORCE_COLOR` re-enables colour when piping.
 | `ALTLAS_NO_UNICODE` | Use ASCII glyphs (`>` instead of `❯`, `*` instead of `•`) — use this if your font renders the arrows badly |
 | `ALTLAS_HOME` | Relocate `~/.altlas` (auth, config, history, sessions) |
 | `TERM=dumb` | Treat the console as non-decorating |
+| `ALTLAS_LOG_DIR` | Relocate the log directory (default: `logs` beside the executable) |
+| `ALTLAS_LOG_LEVEL` | Minimum level written: `debug`, `info`, `warn`, `error`, `none` |
+| `ALTLAS_LOG_RETAIN_DAYS` | Days of log files kept before old ones are deleted (default `14`) |
+| `ALTLAS_NO_LOG` | Disable file logging entirely (any value except `0`) |
+
+## Logging
+
+Altlas writes a log file per day to `logs\altlas-yyyyMMdd.log` beside the executable
+(override with `ALTLAS_LOG_DIR`), so a problem can be diagnosed after the fact instead of
+from a red line that scrolled away. Files older than `ALTLAS_LOG_RETAIN_DAYS` (default 14)
+are deleted at startup.
+
+```
+2026-12-15 21:30:29.468 INF engine  Turn started (User): "read the file README.md" | history 0 message(s), ~2,333 tokens (0% of 1,024,000)
+2026-12-15 21:30:30.611 DBG tool    Glob <- pattern=**/README.md
+2026-12-15 21:30:32.829 DBG tool    ReadFile <- path=D:\Projects\Altlas\README.md
+2026-12-15 21:30:38.450 INF engine  Turn finished in 9s | 4 model request(s), 3 tool call(s), 2187 answer character(s), context ~8,379 tokens (1%)
+2026-12-15 21:30:38.482 INF session Saved '20261215-213038-f055' ...: 8 message(s), 12 transcript event(s)
+```
+
+| Level | Records |
+|---|---|
+| `debug` | Every tool call with its full arguments and result, every model request, token counts, compression decisions |
+| `info` (default) | Startup, config, credential sources, model selection, turn start/end, session saves, subagent lifecycle |
+| `warn` | Recoverable problems: HTTP 429 retries, non-zero command exits, failed compaction, unreadable session lines |
+| `error` | Failures, with the exception, its inner exceptions and stack trace |
+
+```bash
+altlas --log-level debug          # full tool traffic for this run
+altlas --no-log                   # no file logging
+ALTLAS_LOG_LEVEL=debug altlas     # same, via the environment
+```
+
+What is always captured:
+
+- **Startup** — the config file actually loaded, every provider's API key *source* (never
+  the key), the model and endpoint, the tool list, the system-prompt size.
+- **Turns** — the prompt, history size and context usage before and after, model request
+  and tool-call counts, wall-clock time, cancellation and turn-limit stops.
+- **Tool calls** — arguments and results (`debug`), every failure at `warn`/`error`, and
+  which files were snapshotted for `/undo`.
+- **Shell commands** — the command, working directory, exit code, and stdout/stderr of
+  anything that exits non-zero or times out.
+- **Model layer** — HTTP 429 retries with the provider's own message and the backoff,
+  failed requests, and streaming failures (including how far the answer had got).
+- **Subagents** — start (model, allowed tools, budget), steering, timeout, cancellation,
+  and final turn/tool counts.
+- **Sessions** — save/load, damaged lines skipped, and why a session could not be loaded.
+
+Logging never interferes with a run: entries are queued to a background thread, the
+queue is bounded, and any I/O failure disables the sink instead of throwing. If the
+program directory is not writable (an installed build under `Program Files`), the logger
+falls back to `%LOCALAPPDATA%\Altlas\logs` and records why in `altlas-diagnostics.log`.
 
 ## No Confirmation Prompts
 

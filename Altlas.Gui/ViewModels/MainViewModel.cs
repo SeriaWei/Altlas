@@ -166,6 +166,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }
         catch (Exception ex)
         {
+            // The startup banner already surfaces this; the log keeps the stack.
+            Log.Error("gui", "Startup failed", ex);
             return ErrorVm($"Startup failed: {ex.GetType().Name}: {ex.Message}");
         }
     }

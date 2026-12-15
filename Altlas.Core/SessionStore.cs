@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.AI;
+using Altlas.Core.Logging;
 
 namespace Altlas.Core;
 
@@ -166,6 +167,11 @@ public sealed class SessionStore
 
         PruneOldSessions(sessionId);
 
+        Log.Info("session",
+            $"Saved '{sessionId}' to '{path}': {entries.Count} message(s)" +
+            (checkpoint is null ? string.Empty : ", compaction checkpoint") +
+            $", {events.Count} transcript event(s)");
+
         return sessionId;
     }
 
@@ -225,9 +231,13 @@ public sealed class SessionStore
                 {
                     entry = JsonSerializer.Deserialize<SessionEntry>(line, JsonOptions);
                 }
-                catch (JsonException)
+                catch (JsonException ex)
                 {
+                    // A single damaged line (truncated write, manual edit) must not cost the
+                    // rest of the conversation: skip it and keep going.
                     unreadable++;
+                    Log.Warning("session",
+                        $"Skipped an unreadable line in '{path}' (line {unreadable}): {ex.Message}");
                     continue;
                 }
 
@@ -258,23 +268,35 @@ public sealed class SessionStore
             // Nothing survived and the file was not merely empty: treat it as unreadable so
             // resuming fails loudly instead of opening a silently empty conversation.
             if (messages.Count == 0 && events.Count == 0 && summary is null && unreadable > 0)
+            {
+                Log.Warning("session",
+                    $"Session '{id}' at '{path}' yielded nothing usable ({unreadable} unreadable line(s))");
                 return null;
+            }
 
             var session = new SessionManager(compressionThreshold, maxContextTokens, modelId: modelId);
             session.Restore(messages, summary, compactionThrough, compressionCount);
             session.ReplaceTranscript(events);
+
+            Log.Debug("session",
+                $"Loaded '{id}' from '{path}': {messages.Count} message(s), {events.Count} event(s)" +
+                (summary is null ? string.Empty : ", compaction checkpoint"));
+
             return session;
         }
-        catch (IOException)
+        catch (IOException ex)
         {
+            Log.Error("session", $"Could not read the session file '{path}'", ex);
             return null;
         }
-        catch (UnauthorizedAccessException)
+        catch (UnauthorizedAccessException ex)
         {
+            Log.Error("session", $"No permission to read the session file '{path}'", ex);
             return null;
         }
-        catch (JsonException)
+        catch (JsonException ex)
         {
+            Log.Error("session", $"Could not parse the session file '{path}'", ex);
             return null;
         }
     }
