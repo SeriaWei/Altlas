@@ -3,6 +3,7 @@ using System.Text;
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
 using Altlas.Core.Configuration;
+using Altlas.Core.TokenCounting;
 
 namespace Altlas.Core;
 
@@ -56,6 +57,7 @@ public class AgentEngine
     private readonly IChatClient _rawChatClient;
     private readonly IChatClient _chatClient;
     private readonly TurnTrackingChatClient _turnTracker;
+    private readonly CalibrationChatClient _calibration;
     private readonly SessionManager _session;
     private readonly ChatClientAgent _agent;
     private readonly ToolRecorder _recorder;
@@ -142,7 +144,12 @@ public class AgentEngine
         // Guard each individual request against tool output that grew past the window
         // inside one turn. The session-level summary still runs between turns.
         var sizeGuard = new ToolResultElisionChatClient(textToolCalls, session);
-        _turnTracker = new TurnTrackingChatClient(sizeGuard);
+
+        // Calibration measures the request this client sees, before the elision layer
+        // below truncates it, and pairs it with the usage the provider reports back.
+        _calibration = new CalibrationChatClient(sizeGuard, session);
+
+        _turnTracker = new TurnTrackingChatClient(_calibration);
         _chatClient = onThinking is null
             ? _turnTracker
             : new ThinkingRevealChatClient(_turnTracker, onThinking, extraReasoningFields);
@@ -193,6 +200,39 @@ public class AgentEngine
         _agent = new ChatClientAgent(_chatClient, options);
         _agentSession = agentSession;
         SupportsReasoningSummary = supportsReasoningSummary;
+
+        // Charge the parts of every request that never appear in the session history:
+        // the system instructions and every tool's JSON schema. Without this the budget
+        // check under-reports by a fixed amount on every single turn.
+        session.FixedOverheadTokens = EstimateStaticOverhead(session.TokenCounter, instructions, wrappedTools);
+    }
+
+    /// <summary>
+    /// Token cost of the request envelope that is identical on every turn: the system
+    /// instructions plus the name, description and JSON schema of each tool. Counted
+    /// with the session's own counter so the overhead is in the same units as the
+    /// history estimate it is added to.
+    /// </summary>
+    private static int EstimateStaticOverhead(
+        ITokenCounter counter,
+        string? instructions,
+        IReadOnlyList<AITool> tools)
+    {
+        var tokens = counter.CountText(instructions);
+
+        foreach (var tool in tools)
+        {
+            tokens += counter.CountText(tool.Name);
+            tokens += counter.CountText(tool.Description);
+
+            if (tool is AIFunctionDeclaration declaration)
+            {
+                tokens += counter.CountText(declaration.JsonSchema.ToString());
+                tokens += counter.CountText(declaration.ReturnJsonSchema?.ToString());
+            }
+        }
+
+        return tokens;
     }
 
     /// <summary>
@@ -243,6 +283,7 @@ public class AgentEngine
         var sw = Stopwatch.StartNew();
         _recorder.BeginTurn();
         _turnTracker.Reset();
+        _calibration.Reset();
 
         // The transcript records the prompt immediately; the model history is written by
         // the history provider once the run completes.
@@ -251,7 +292,8 @@ public class AgentEngine
         // Check if compression is needed before sending. Use the raw client so the
         // compression request is not counted as an agent turn. A failed summary must
         // not kill the turn; the eliding chat client still guards the request size.
-        if (_session.ShouldCompress())
+        // The outgoing prompt is passed in because it is not in the history yet.
+        if (_session.ShouldCompress(input))
         {
             try
             {

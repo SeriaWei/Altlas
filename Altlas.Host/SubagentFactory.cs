@@ -137,11 +137,12 @@ public sealed class SubagentFactory
                     OnRateLimitRetry);
                 session = new SessionManager(
                     _config.CompressionThreshold,
-                    subagentModel.EffectiveMaxContextTokens);
+                    subagentModel.EffectiveMaxContextTokens,
+                    modelId: subagentModel.Id);
 
                 // A resumed run continues from the source task's persisted history.
                 if (task.ResumeSourceId is { } sourceId)
-                    SeedFromPreviousRun(session, task, sourceId);
+                    SeedFromPreviousRun(session, task, sourceId, subagentModel.Id);
 
                 // Build tools for the subagent (filtered by AllowedTools if specified).
                 var allTools = ToolRegistry.CreateTools(_workingDirectory, background);
@@ -252,9 +253,20 @@ public sealed class SubagentFactory
     /// unreadable the run starts fresh and says so in the transcript, rather than
     /// silently pretending it has the original history.
     /// </summary>
-    private void SeedFromPreviousRun(SessionManager session, SubagentTask task, string sourceId)
+    private void SeedFromPreviousRun(
+        SessionManager session,
+        SubagentTask task,
+        string sourceId,
+        string? modelId)
     {
-        var loaded = GetSubagentStore().Load(sourceId, _config.CompressionThreshold, session.MaxContextTokens);
+        // The loaded session is only used as a data source; the counter is never read
+        // from it. Pass the model that actually drives this run (which may differ from
+        // the definition's when a ModelOverride was supplied).
+        var loaded = GetSubagentStore().Load(
+            sourceId,
+            _config.CompressionThreshold,
+            session.MaxContextTokens,
+            modelId);
         if (loaded is null)
         {
             // Do not pretend the run has history it does not have.

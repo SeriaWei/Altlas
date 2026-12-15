@@ -68,7 +68,10 @@ public sealed class AgentRuntime : IDisposable
         };
         _models.Initialize();
 
-        Session = new SessionManager(config.CompressionThreshold, _models.Model.EffectiveMaxContextTokens);
+        Session = new SessionManager(
+            config.CompressionThreshold,
+            _models.Model.EffectiveMaxContextTokens,
+            modelId: _models.Model.Id);
         _transcriptObserver.Session = Session;
         Instructions = ComposeInstructions();
         BuildEngine();
@@ -202,7 +205,10 @@ public sealed class AgentRuntime : IDisposable
         // A new context window means a new compression budget for the same history.
         // Carry the compaction checkpoint over so switching models does not throw away
         // the summary or re-expand the context.
-        var session = new SessionManager(Config.CompressionThreshold, Model.EffectiveMaxContextTokens);
+        var session = new SessionManager(
+            Config.CompressionThreshold,
+            Model.EffectiveMaxContextTokens,
+            modelId: Model.Id);
         session.Restore(
             Session.OriginalHistory,
             Session.CompressionSummary,
@@ -248,7 +254,10 @@ public sealed class AgentRuntime : IDisposable
     /// <summary>Starts a fresh session, keeping the current model.</summary>
     public void NewSession()
     {
-        Session = new SessionManager(Config.CompressionThreshold, Model.EffectiveMaxContextTokens);
+        Session = new SessionManager(
+            Config.CompressionThreshold,
+            Model.EffectiveMaxContextTokens,
+            modelId: Model.Id);
         _transcriptObserver.Session = Session;
         _snapshots.Clear();
         SessionId = null;
@@ -261,7 +270,11 @@ public sealed class AgentRuntime : IDisposable
     /// </summary>
     public bool ResumeSession(string id)
     {
-        var loaded = _store.Load(id, Config.CompressionThreshold, Model.EffectiveMaxContextTokens);
+        var loaded = _store.Load(
+            id,
+            Config.CompressionThreshold,
+            Model.EffectiveMaxContextTokens,
+            Model.Id);
         if (loaded is null)
             return false;
 

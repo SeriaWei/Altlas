@@ -194,7 +194,11 @@ public sealed class SessionStore
     }
 
     /// <summary>Loads a session's messages, or null when the id is unknown or unreadable.</summary>
-    public SessionManager? Load(string id, double compressionThreshold = 0.7, int maxContextTokens = 128_000)
+    public SessionManager? Load(
+        string id,
+        double compressionThreshold = 0.7,
+        int maxContextTokens = 128_000,
+        string? modelId = null)
     {
         var path = Path.Combine(_directory, id + ".jsonl");
         if (!File.Exists(path))
@@ -256,7 +260,7 @@ public sealed class SessionStore
             if (messages.Count == 0 && events.Count == 0 && summary is null && unreadable > 0)
                 return null;
 
-            var session = new SessionManager(compressionThreshold, maxContextTokens);
+            var session = new SessionManager(compressionThreshold, maxContextTokens, modelId: modelId);
             session.Restore(messages, summary, compactionThrough, compressionCount);
             session.ReplaceTranscript(events);
             return session;

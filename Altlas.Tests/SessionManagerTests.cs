@@ -88,12 +88,17 @@ public class SessionManagerTests
     [Fact]
     public void ShouldCompress_ReturnsTrue_WhenHistoryExceedsThreshold()
     {
-        // 128000 * 0.7 = 89600 tokens -> ~358400 chars
-        // Each message is ~4 chars per token, so we need ~358400 chars total
-        var bigMessage = new string('a', 200_000);
+        // 128_000 * 0.7 = 89_600 tokens triggers compaction. Use realistic prose rather
+        // than a repeated character: BPE compresses a run of identical characters far
+        // harder (~8 chars/token for 'a'), so a repeated-char payload would need ~716k
+        // chars to reach the threshold and the test would assert nothing meaningful.
+        var prose = string.Concat(Enumerable.Repeat(
+            "The quick brown fox jumps over the lazy dog. ", 8_000));
         var session = new SessionManager(maxContextTokens: 128_000);
-        session.AddUserMessage(bigMessage);
-        session.AddAssistantMessage(bigMessage);
+        session.AddUserMessage(prose);
+        session.AddAssistantMessage(prose);
+
+        // ~160k tokens of prose against an 89.6k budget.
         Assert.True(session.ShouldCompress());
     }
 
@@ -106,6 +111,33 @@ public class SessionManagerTests
         var session = new SessionManager(compressionThreshold: 0.1, maxContextTokens: 10_000);
         session.AddUserMessage(bigMessage);
         Assert.True(session.ShouldCompress());
+    }
+
+    [Fact]
+    public void ShouldCompress_CountsThePendingMessageThatIsAboutToBeSent()
+    {
+        // The outgoing prompt is not in the history yet — the history provider appends
+        // it only after the run completes — so the check has to be told about it.
+        var session = new SessionManager(compressionThreshold: 0.7, maxContextTokens: 10_000);
+        var history = string.Concat(Enumerable.Repeat(
+            "The quick brown fox jumps over the lazy dog. ", 200));
+        session.AppendHistory([new ChatMessage(ChatRole.User, history)]);
+
+        var pending = new ChatMessage(ChatRole.User, new string('z', 20_000));
+
+        // History alone is ~2k tokens against a 7k threshold; the ~10k-token prompt
+        // pushes the request over it.
+        Assert.False(session.ShouldCompress());
+        Assert.True(session.ShouldCompress(pending));
+    }
+
+    [Fact]
+    public void ShouldCompress_IgnoresPendingMessageThatDoesNotChangeTheOutcome()
+    {
+        var session = new SessionManager(compressionThreshold: 0.7, maxContextTokens: 10_000);
+        session.AppendHistory([new ChatMessage(ChatRole.User, "hello")]);
+
+        Assert.False(session.ShouldCompress(new ChatMessage(ChatRole.User, "hi")));
     }
 
     [Fact]

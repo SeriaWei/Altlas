@@ -39,6 +39,43 @@ public class ToolResultElisionTests
     }
 
     [Fact]
+    public void IncrementalRawCount_MatchesFullRecount()
+    {
+        // Elide updates its running total from raw per-message deltas instead of
+        // recounting the whole list (a full BPE pass per elided result is quadratic).
+        // That optimisation is only safe if the deltas add up exactly.
+        var session = new SessionManager(maxContextTokens: 400);
+        var counter = session.TokenCounter;
+
+        var messages = new List<ChatMessage>();
+        for (var i = 0; i < 8; i++)
+        {
+            messages.Add(new ChatMessage(
+                ChatRole.Tool,
+                new AIContent[] { new FunctionResultContent($"c{i}", new string('x', 1_000)) }));
+        }
+
+        var incremental = counter.CountRawMessages(messages);
+        foreach (var message in messages.ToList())
+        {
+            var index = messages.IndexOf(message);
+            var before = counter.CountRawMessage(messages[index]);
+            messages[index] = new ChatMessage(
+                message.Role,
+                new AIContent[]
+                {
+                    new FunctionResultContent(
+                        ((FunctionResultContent)message.Contents[0]).CallId,
+                        "[earlier tool result elided during context compaction; original 1,000 chars]"),
+                });
+
+            incremental += counter.CountRawMessage(messages[index]) - before;
+        }
+
+        Assert.Equal(counter.CountRawMessages(messages), incremental);
+    }
+
+    [Fact]
     public async Task DoesNotTouchMessages_WhenUnderBudget()
     {
         var session = new SessionManager(maxContextTokens: 100_000);

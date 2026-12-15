@@ -56,7 +56,17 @@ public sealed class ToolResultElisionChatClient : DelegatingChatClient
         var list = messages as List<ChatMessage> ?? messages.ToList();
 
         var budget = (int)(_session.MaxContextTokens * BudgetRatio);
-        if (budget <= 0 || SessionManager.EstimateTokens(list) <= budget)
+        if (budget <= 0)
+            return list;
+
+        // One raw pass serves both the entry check and the running total below. Working
+        // in raw units keeps per-message rounding from accumulating as results are
+        // elided one at a time; the calibration factor is folded into the budget instead.
+        var calibration = _session.TokenCounter.Calibration;
+        var rawBudget = calibration > 0 ? (int)(budget / calibration) : budget;
+        var raw = _session.TokenCounter.CountRawMessages(list);
+
+        if (raw <= rawBudget)
             return list;
 
         var slots = new List<(int Message, int Content)>();
@@ -74,17 +84,16 @@ public sealed class ToolResultElisionChatClient : DelegatingChatClient
             return list;
 
         var copy = list.ToList();
-        var tokens = SessionManager.EstimateTokens(copy);
         var keep = KeepRecentResults;
 
-        while (tokens > budget && slots.Count > 1)
+        while (raw > rawBudget && slots.Count > 1)
         {
             var candidates = slots.Take(Math.Max(0, slots.Count - keep)).ToList();
             var elidedAny = false;
 
             foreach (var (m, c) in candidates)
             {
-                if (tokens <= budget)
+                if (raw <= rawBudget)
                     break;
 
                 var content = (FunctionResultContent)copy[m].Contents[c];
@@ -101,8 +110,13 @@ public sealed class ToolResultElisionChatClient : DelegatingChatClient
                     content.CallId,
                     $"[earlier tool result elided during context compaction; original {text.Length:N0} chars]");
 
+                // Update the running total by the difference rather than recounting the
+                // whole list: this loop can elide many results and a full BPE pass over
+                // the conversation for each one is quadratic. Work in raw (uncalibrated)
+                // tokens so per-message rounding cannot accumulate into drift.
+                var before = _session.TokenCounter.CountRawMessage(copy[m]);
                 copy[m] = new ChatMessage(copy[m].Role, contents);
-                tokens = SessionManager.EstimateTokens(copy);
+                raw += _session.TokenCounter.CountRawMessage(copy[m]) - before;
                 elidedAny = true;
             }
 

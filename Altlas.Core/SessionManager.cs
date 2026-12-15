@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.AI;
 using Altlas.Core.Configuration;
+using Altlas.Core.TokenCounting;
 
 namespace Altlas.Core;
 
@@ -89,6 +90,18 @@ public sealed class SessionManager
     private int _compactionThrough;
     private readonly double _compressionThreshold;
     private readonly int _maxContextTokens;
+    private readonly ITokenCounter _tokens;
+    private int _fixedOverheadTokens;
+
+    /// <summary>
+    /// Cached history token count. Recomputing it runs the tokenizer over the whole
+    /// conversation, which costs ~176 ms on a 600-message session; the status bar asks
+    /// for it on every REPL iteration, so it must not be recomputed each time.
+    /// </summary>
+    private int? _cachedHistoryTokens;
+
+    /// <summary>Calibration value the cache was computed with; a change invalidates it.</summary>
+    private double _cachedCalibration = 1.0;
 
     public IReadOnlyList<ChatMessage> OriginalHistory => _originalHistory;
     public IReadOnlyList<ChatMessage> CompressedHistory => _compressedHistory;
@@ -112,9 +125,75 @@ public sealed class SessionManager
     /// <summary>True once a compression summary exists.</summary>
     public bool IsCompressed => _compressionSummary is not null;
 
-    /// <summary>Estimated tokens currently sent to the model.</summary>
-    public int EstimatedTokens => EstimateTokens(_compressedHistory) + EstimateTextTokens(_compressionSummary);
+    /// <summary>
+    /// Estimated tokens currently sent to the model: the per-request fixed overhead
+    /// (system instructions and tool schemas), the summary, and the retained history.
+    /// <para>
+    /// Everything in this sum is resent on <em>every</em> turn — the history is not
+    /// incremental — so the number grows with the conversation rather than per message.
+    /// </para>
+    /// </summary>
+    public int EstimatedTokens =>
+        _fixedOverheadTokens + HistoryTokens;
 
+    /// <summary>
+    /// Token count of the request view (summary + retained history), cached until the
+    /// history or the calibration factor changes.
+    /// </summary>
+    private int HistoryTokens
+    {
+        get
+        {
+            var calibration = _tokens.Calibration;
+            if (_cachedHistoryTokens is { } cached && calibration == _cachedCalibration)
+                return cached;
+
+            var computed = _tokens.CountMessages(BuildRequestView(_compressedHistory));
+            _cachedHistoryTokens = computed;
+            _cachedCalibration = calibration;
+            return computed;
+        }
+    }
+
+    /// <summary>Drops the cached history count; call after anything that changes it.</summary>
+    private void InvalidateTokenCache() => _cachedHistoryTokens = null;
+
+    /// <summary>
+    /// The exact message list that will be sent on the next request: the compaction
+    /// summary (if any) followed by the retained history. Shared by
+    /// <see cref="GetMessagesForLLM"/> and <see cref="EstimatedTokens"/> so the number
+    /// shown always describes the payload that is actually billed.
+    /// </summary>
+    private List<ChatMessage> BuildRequestView(IReadOnlyList<ChatMessage> history)
+    {
+        var messages = new List<ChatMessage>(history.Count + 1);
+
+        if (_compressionSummary is not null)
+            messages.Add(new ChatMessage(ChatRole.System, $"[Conversation Summary]\n{_compressionSummary}"));
+
+        messages.AddRange(history);
+        return messages;
+    }
+
+    /// <summary>
+    /// Token cost of the parts of every request that live outside the session history:
+    /// the system instructions and the JSON schemas of every exposed tool. Set by
+    /// <see cref="AgentEngine"/> once it knows the tool list.
+    /// </summary>
+    public int FixedOverheadTokens
+    {
+        get => _fixedOverheadTokens;
+        set => _fixedOverheadTokens = Math.Max(0, value);
+    }
+
+    /// <summary>The counter used for every estimate in this session.</summary>
+    public ITokenCounter TokenCounter => _tokens;
+
+    /// <summary>
+    /// True when estimates come from the model's real vocabulary rather than the
+    /// character heuristic. Surfaced in diagnostics so a loose estimate is visible.
+    /// </summary>
+    public bool UsesExactTokenizer => _tokens is TiktokenTokenCounter;
     /// <summary>Token budget the session was created with.</summary>
     public int MaxContextTokens => _maxContextTokens;
 
@@ -126,10 +205,24 @@ public sealed class SessionManager
         ? 0
         : (double)EstimatedTokens / _maxContextTokens;
 
-    public SessionManager(double compressionThreshold = 0.7, int maxContextTokens = 128_000)
+    /// <param name="compressionThreshold">Fraction of the window at which compaction triggers.</param>
+    /// <param name="maxContextTokens">Context window of the active model.</param>
+    /// <param name="tokenCounter">
+    /// Counter used for every estimate. When null, a tokenizer matching the model is
+    /// built, falling back to the character heuristic if its vocabulary is unavailable.
+    /// </param>
+    /// <param name="modelId">Model id, used to pick the right tokenizer vocabulary.</param>
+    public SessionManager(
+        double compressionThreshold = 0.7,
+        int maxContextTokens = 128_000,
+        ITokenCounter? tokenCounter = null,
+        string? modelId = null)
     {
         _compressionThreshold = compressionThreshold;
         _maxContextTokens = maxContextTokens;
+        _tokens = tokenCounter
+            ?? (ITokenCounter?)TiktokenTokenCounter.TryCreateForModel(modelId)
+            ?? HeuristicTokenCounter.Instance;
     }
 
     /// <summary>
@@ -167,6 +260,7 @@ public sealed class SessionManager
 
             _originalHistory.Add(message);
             _compressedHistory.Add(message);
+            InvalidateTokenCache();
         }
     }
 
@@ -353,28 +447,27 @@ public sealed class SessionManager
     /// <summary>
     /// Gets the messages to send to the LLM (compressed history + summary if available).
     /// </summary>
-    public IReadOnlyList<ChatMessage> GetMessagesForLLM()
-    {
-        var messages = new List<ChatMessage>();
-
-        if (_compressionSummary != null)
-        {
-            messages.Add(new ChatMessage(ChatRole.System, $"[Conversation Summary]\n{_compressionSummary}"));
-        }
-
-        messages.AddRange(_compressedHistory);
-        return messages;
-    }
+    public IReadOnlyList<ChatMessage> GetMessagesForLLM() => BuildRequestView(_compressedHistory);
 
     /// <summary>
-    /// Checks if compression should be triggered based on estimated token count.
+    /// True when compression should be triggered based on estimated token count.
     /// </summary>
-    public bool ShouldCompress()
+    /// <param name="pendingMessage">
+    /// The message about to be sent on this turn. It is not in the history yet — the
+    /// history provider appends it only once the run completes — so without it the check
+    /// always describes the previous turn's payload and systematically under-reports by
+    /// one message. Pass the outgoing prompt to make the decision reflect what is
+    /// actually about to be billed.
+    /// </param>
+    public bool ShouldCompress(ChatMessage? pendingMessage = null)
     {
         var estimatedTokens = EstimatedTokens;
+
+        if (pendingMessage is not null)
+            estimatedTokens += _tokens.CountMessage(pendingMessage);
+
         return estimatedTokens >= _maxContextTokens * _compressionThreshold;
     }
-
     /// <summary>
     /// Compresses the conversation history using the LLM to generate a summary.
     /// Original history is fully preserved; the checkpoint advances over the older
@@ -403,7 +496,7 @@ public sealed class SessionManager
         // Choose how much of the tail to keep verbatim, then move the cut back to a
         // real turn boundary so the model never receives an orphaned tool result.
         var keepBudget = CalculateKeepBudget();
-        var cut = FindSafeCut(_originalHistory, _compactionThrough, keepBudget);
+        var cut = FindSafeCut(_originalHistory, _compactionThrough, keepBudget, _tokens);
 
         if (cut <= _compactionThrough)
             return NoOp(messagesBefore, tokensBefore);
@@ -482,6 +575,8 @@ public sealed class SessionManager
         _compressedHistory.Clear();
         for (var i = _compactionThrough; i < _originalHistory.Count; i++)
             _compressedHistory.Add(_originalHistory[i]);
+
+        InvalidateTokenCache();
     }
 
     /// <summary>
@@ -497,6 +592,7 @@ public sealed class SessionManager
         _compressionSummary = null;
         _compactionThrough = 0;
         CompressionCount = 0;
+        InvalidateTokenCache();
     }
 
     /// <summary>Renders a message as plain text for summaries and history display.</summary>
@@ -561,76 +657,25 @@ public sealed class SessionManager
     private static string Truncate(string value) => Truncate(value, MaxDisplayResultChars);
 
     /// <summary>
-    /// Approximate token estimate across a message list. ASCII/code is counted at
-    /// ~3.6 characters per token and non-ASCII text (CJK, emoji) at one token per rune,
-    /// which keeps Chinese conversations from silently overflowing the window.
+    /// Token estimate across a message list, including the per-message framing overhead
+    /// that providers bill but never expose in <see cref="ChatMessage.Text"/>.
+    /// <para>
+    /// This overload uses the character heuristic so it stays callable without a session.
+    /// Prefer <see cref="ITokenCounter.CountMessages"/> on <see cref="TokenCounter"/>,
+    /// which uses the model's real vocabulary.
+    /// </para>
     /// </summary>
     public static int EstimateTokens(IReadOnlyList<ChatMessage> messages)
-    {
-        var tokens = 0;
+        => HeuristicTokenCounter.Instance.CountMessages(messages);
 
-        foreach (var message in messages)
-            tokens += EstimateTokens(message);
-
-        return Math.Max(1, tokens);
-    }
-
-    /// <summary>Approximate token count for a single message.</summary>
+    /// <summary>Token estimate for a single message via the character heuristic.</summary>
     public static int EstimateTokens(ChatMessage message)
-    {
-        if (message.Contents.Count == 0)
-            return EstimateTextTokens(message.Text);
+        => HeuristicTokenCounter.Instance.CountMessage(message);
 
-        var tokens = 0;
-        foreach (var content in message.Contents)
-        {
-            tokens += content switch
-            {
-                TextContent text => EstimateTextTokens(text.Text),
-                FunctionCallContent call =>
-                    EstimateTextTokens(call.Name) + EstimateArgumentTokens(call.Arguments),
-                FunctionResultContent result => EstimateTextTokens(result.Result?.ToString()),
-                _ => 0,
-            };
-        }
-
-        return tokens;
-    }
-
-    /// <summary>Approximate token count for a plain string.</summary>
+    /// <summary>Token estimate for a plain string via the character heuristic.</summary>
     public static int EstimateTextTokens(string? text)
-    {
-        if (string.IsNullOrEmpty(text))
-            return 0;
+        => HeuristicTokenCounter.Instance.CountText(text);
 
-        var ascii = 0;
-        var wide = 0;
-
-        foreach (var rune in text.EnumerateRunes())
-        {
-            if (rune.Value < 0x80)
-                ascii++;
-            else
-                wide++;
-        }
-
-        return (int)Math.Ceiling(ascii / 3.6 + wide);
-    }
-
-    private static int EstimateArgumentTokens(object? arguments)
-    {
-        if (arguments is null)
-            return 0;
-
-        try
-        {
-            return EstimateTextTokens(JsonSerializer.Serialize(arguments));
-        }
-        catch (JsonException)
-        {
-            return EstimateTextTokens(arguments.ToString());
-        }
-    }
 
     /// <summary>
     /// How many tokens of recent conversation to keep verbatim after a compaction.
@@ -653,17 +698,19 @@ public sealed class SessionManager
     internal static int FindSafeCut(
         IReadOnlyList<ChatMessage> history,
         int from,
-        int keepBudgetTokens)
+        int keepBudgetTokens,
+        ITokenCounter? tokenCounter = null)
     {
         if (from >= history.Count)
             return from;
 
+        var counter = tokenCounter ?? HeuristicTokenCounter.Instance;
         var tokens = 0;
         var cut = history.Count;
 
         while (cut > from)
         {
-            var cost = EstimateTokens(history[cut - 1]);
+            var cost = counter.CountMessage(history[cut - 1]);
 
             // Always keep at least the final message, even when it alone is over budget.
             if (tokens > 0 && tokens + cost > keepBudgetTokens)
@@ -792,7 +839,7 @@ public sealed class SessionManager
     }
 
     /// <summary>Splits blocks into chunks no larger than the budget, breaking oversized blocks.</summary>
-    private static List<string> ChunkBlocks(IEnumerable<string> blocks, int budgetTokens)
+    private List<string> ChunkBlocks(IEnumerable<string> blocks, int budgetTokens)
     {
         var chunks = new List<string>();
         var current = new StringBuilder();
@@ -810,7 +857,7 @@ public sealed class SessionManager
 
         foreach (var block in blocks)
         {
-            var blockTokens = EstimateTextTokens(block);
+            var blockTokens = _tokens.CountText(block);
 
             if (blockTokens > budgetTokens)
             {
