@@ -134,12 +134,12 @@ public sealed partial class ToolCallItem : ChatItem
     /// <summary>True once a result has arrived (drives the spinner vs. status icon).</summary>
     public bool IsDone => State != ToolCallState.Running;
 
-    /// <summary>One-line status shown in the header (e.g. "✓ 7ms" or "✗ error").</summary>
+    /// <summary>Right-aligned status shown in the header, next to the state glyph.</summary>
     public string StatusText => State switch
     {
         ToolCallState.Running => "running…",
-        ToolCallState.Success => $"✓ {ElapsedText}".Trim(),
-        ToolCallState.Error => $"✗ {ElapsedText}".Trim(),
+        ToolCallState.Success => ElapsedText ?? string.Empty,
+        ToolCallState.Error => $"failed · {ElapsedText}".TrimEnd(' ', '·'),
         _ => string.Empty,
     };
 

@@ -45,6 +45,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public ObservableCollection<string> ChangedFiles { get; } = new();
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanSendAsync))]
     private string _inputText = string.Empty;
 
     // Slash-command popup state. Suggestions pair the command text ("/model") with a hint
@@ -126,9 +127,22 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public bool CanSendAsync => !IsBusy && !string.IsNullOrWhiteSpace(InputText);
     public bool IsIdle => !IsBusy;
 
-    /// <summary>Effort levels offered by the active model (falls back to the built-in list).</summary>
-    public IReadOnlyList<string> ThinkingLevels =>
-        _service?.Runtime.Model.ThinkingEffortChoices ?? ModelEntry.SupportedThinkingEfforts;
+    /// <summary>Effort levels offered by the active model, each carrying its selected flag.</summary>
+    public ObservableCollection<ThinkingRow> ThinkingLevels { get; } = new();
+
+    /// <summary>Example prompts shown on the empty welcome screen.</summary>
+    public IReadOnlyList<string> PromptIdeas { get; } =
+    [
+        "Explain this codebase",
+        "Find and fix a bug",
+        "Write tests for a file",
+    ];
+
+    [ObservableProperty]
+    private bool _showHero = true;
+
+    [ObservableProperty]
+    private string _readySummary = "";
 
     private MainViewModel(AgentSessionService? service) => _service = service;
 
@@ -208,10 +222,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         RefreshStatus();
 
         var report = AgentsMdLoader.LoadReport(s.WorkingDirectory);
-        Items.Add(new SystemMessageItem(
-            $"Altlas ready · {s.ModelDisplayName} ({s.ModelRef}) · " +
-            (report.Found ? $"{report.FileCount} AGENTS.md" : "no AGENTS.md"),
-            SystemNoticeKind.Info));
+        ReadySummary = $"{s.ModelDisplayName} · {s.ModelRef} · " +
+            (report.Found ? $"{report.FileCount} AGENTS.md" : "no AGENTS.md");
     }
 
     // --------------------------------------------------------------- streaming
@@ -519,11 +531,18 @@ public partial class MainViewModel : ObservableObject, IDisposable
         {
             InputText = string.Empty;
             ShowCommandSuggestions = false;
-            await RunSlashAsync(text[1..]);
+            var command = text[1..].Trim();
+            await RunSlashAsync(command);
+            // Clearing already restored the welcome screen; every other command replaces it
+            // with its output.
+            if (!command.StartsWith("clear", StringComparison.OrdinalIgnoreCase) &&
+                !command.StartsWith("new", StringComparison.OrdinalIgnoreCase))
+                ShowHero = false;
             return;
         }
 
         InputText = string.Empty;
+        ShowHero = false;
         Items.Add(new UserMessageItem(text));
         ScrollToEndRequested?.Invoke();
 
@@ -552,6 +571,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         ChangedFiles.Clear();
         _currentThinking = null;
         _currentAssistant = null;
+        ShowHero = true;
         Items.Add(new SystemMessageItem("Started a new session.", SystemNoticeKind.Success));
         RefreshSessionList();
     }
@@ -567,6 +587,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }
 
         Items.Clear();
+        ShowHero = false;
         _currentThinking = null;
         _currentAssistant = null;
         LoadSession(_service.Runtime.Session);
@@ -1064,6 +1085,40 @@ public partial class MainViewModel : ObservableObject, IDisposable
             var resolved = _service.Runtime.Config.ResolveModelWithProvider(r);
             Models.Add(new ModelRow(r, resolved?.Model.DisplayName ?? r, r == _service.ModelRef));
         }
+
+        RefreshThinkingLevels();
+    }
+
+    /// <summary>
+    /// Rebuilds the effort chips when the active model exposes a different set of levels,
+    /// then re-marks the one matching the current setting.
+    /// </summary>
+    private void RefreshThinkingLevels()
+    {
+        var choices = _service?.Runtime.Model.ThinkingEffortChoices ?? ModelEntry.SupportedThinkingEfforts;
+        var same = ThinkingLevels.Count == choices.Count;
+        if (same)
+            for (var i = 0; i < choices.Count; i++)
+                if (!string.Equals(ThinkingLevels[i].Text, choices[i], StringComparison.OrdinalIgnoreCase))
+                {
+                    same = false;
+                    break;
+                }
+
+        if (!same)
+        {
+            ThinkingLevels.Clear();
+            foreach (var choice in choices)
+                ThinkingLevels.Add(new ThinkingRow(choice));
+        }
+
+        UpdateThinkingActive();
+    }
+
+    private void UpdateThinkingActive()
+    {
+        foreach (var row in ThinkingLevels)
+            row.IsActive = string.Equals(row.Text, ThinkingLabel, StringComparison.OrdinalIgnoreCase);
     }
 
     private void RefreshSessionList()
@@ -1089,6 +1144,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         var s = _service;
         ModelLabel = s.ModelDisplayName;
         ThinkingLabel = s.ThinkingEffort ?? "off";
+        UpdateThinkingActive();
         var snap = s.ReadSession();
         ContextPercent = (int)Math.Round(snap.UsageRatio * 100);
         ContextLabel = $"ctx {snap.EstimatedTokens:N0}/{snap.MaxContextTokens:N0}";
@@ -1177,6 +1233,16 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void ToggleSidebar() => SidebarOpen = !SidebarOpen;
 
+    /// <summary>Drops an example prompt from the welcome screen into the composer.</summary>
+    [RelayCommand]
+    private void UsePrompt(string? prompt)
+    {
+        if (string.IsNullOrWhiteSpace(prompt))
+            return;
+        InputText = prompt;
+        FocusComposerRequested?.Invoke();
+    }
+
     [RelayCommand]
     private void ToggleTheme() => IsDark = !IsDark;
 
@@ -1191,6 +1257,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     // --------------------------------------------------------------- view hooks
 
     public event Action? ScrollToEndRequested;
+    public event Action? FocusComposerRequested;
     public event Action<bool>? ThemeChanged;
     public event Action? CloseRequested;
 
@@ -1226,6 +1293,17 @@ public sealed record SessionRow(string Id, string Title, int Messages, DateTime 
 public sealed record ModelRow(string Ref, string Display, bool IsActive)
 {
     public override string ToString() => IsActive ? $"● {Display} ({Ref})" : $"   {Display} ({Ref})";
+}
+
+/// <summary>One thinking-effort chip: its label plus whether it is the active level.</summary>
+public sealed partial class ThinkingRow : ObservableObject
+{
+    public ThinkingRow(string text) => Text = text;
+
+    public string Text { get; }
+
+    [ObservableProperty]
+    private bool _isActive;
 }
 
 /// <summary>

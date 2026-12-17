@@ -46,6 +46,35 @@ public sealed class NoticeBrushConverter : IValueConverter
         => throw new NotSupportedException();
 }
 
+/// <summary>
+/// Focus flag -> ring brush: accent while the editor is focused, hairline otherwise.
+/// </summary>
+public sealed class FocusRingBrushConverter : IValueConverter
+{
+    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
+        => value is true
+            ? ThemeBrush.Get("Brush.Accent", "#5B8CFF")
+            : ThemeBrush.Get("Brush.Border", "#28303F");
+
+    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
+        => throw new NotSupportedException();
+}
+
+/// <summary>SystemNoticeKind -> a compact leading glyph.</summary>
+public sealed class NoticeGlyphConverter : IValueConverter
+{
+    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) => value switch
+    {
+        SystemNoticeKind.Success => "✓",
+        SystemNoticeKind.Error => "✕",
+        SystemNoticeKind.Warning => "⚠",
+        _ => "ℹ",
+    };
+
+    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture)
+        => throw new NotSupportedException();
+}
+
 /// <summary>ToolCallState -> a single status glyph for the card header.</summary>
 public sealed class ToolStateGlyphConverter : IValueConverter
 {

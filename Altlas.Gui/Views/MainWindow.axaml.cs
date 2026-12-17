@@ -38,6 +38,7 @@ public partial class MainWindow : Window
 
         vm.ThemeChanged += ApplyTheme;
         vm.ScrollToEndRequested += ScrollToEnd;
+        vm.FocusComposerRequested += FocusComposer;
         vm.CloseRequested += Close;
         ApplyTheme(vm.IsDark);
 
@@ -57,6 +58,7 @@ public partial class MainWindow : Window
 
         _hooked.ThemeChanged -= ApplyTheme;
         _hooked.ScrollToEndRequested -= ScrollToEnd;
+        _hooked.FocusComposerRequested -= FocusComposer;
         _hooked.CloseRequested -= Close;
         _hooked = null;
     }
@@ -111,6 +113,9 @@ public partial class MainWindow : Window
             vm.StopCommand.Execute(null);
         }
     }
+
+    private void FocusComposer() => Dispatcher.UIThread.Post(
+        () => this.FindControl<TextBox>("ComposerBox")?.Focus(), DispatcherPriority.Input);
 
     private void ScrollToEnd()
     {

@@ -40,6 +40,10 @@
       <SolidColorBrush x:Key="Brush.Thinking" Color="#FF141922" />
       <SolidColorBrush x:Key="Brush.ToolCard" Color="#FF161C27" />
       <SolidColorBrush x:Key="Brush.OnAccent" Color="#FF06101F" />
+      <SolidColorBrush x:Key="Brush.AccentSoft" Color="#265B8CFF" />
+      <SolidColorBrush x:Key="Brush.ScrollThumb" Color="#FF39445A" />
+      <SolidColorBrush x:Key="Brush.ScrollThumbHover" Color="#FF4C5A75" />
+      <SolidColorBrush x:Key="Brush.Track" Color="#FF232A38" />
 
       <SolidColorBrush x:Key="SolidBackgroundFillColorBase" Color="#FF0E1015" />
       <SolidColorBrush x:Key="SolidBackgroundFillColorSecondary" Color="#FF151922" />
@@ -95,6 +99,10 @@
       <SolidColorBrush x:Key="Brush.Thinking" Color="#FFF1F4FA" />
       <SolidColorBrush x:Key="Brush.ToolCard" Color="#FFF4F7FC" />
       <SolidColorBrush x:Key="Brush.OnAccent" Color="#FFFFFFFF" />
+      <SolidColorBrush x:Key="Brush.AccentSoft" Color="#1F3B6BF0" />
+      <SolidColorBrush x:Key="Brush.ScrollThumb" Color="#FFC3CBD9" />
+      <SolidColorBrush x:Key="Brush.ScrollThumbHover" Color="#FFAAB4C6" />
+      <SolidColorBrush x:Key="Brush.Track" Color="#FFE1E6EF" />
 
       <SolidColorBrush x:Key="SolidBackgroundFillColorBase" Color="#FFF6F7FB" />
       <SolidColorBrush x:Key="SolidBackgroundFillColorSecondary" Color="#FFFFFFFF" />
