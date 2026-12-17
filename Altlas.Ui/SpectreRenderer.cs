@@ -46,6 +46,12 @@ public sealed class SpectreRenderer : IRenderer
     private DateTime _rateLimitDeadline;
     private bool _rateLimitLineOpen;
 
+    /// <summary>
+    /// Visible width of the rate-limit line, tracked in physical cells. Console cells, not
+    /// string length: the ⚠ glyph is one cell, while an SGR escape sequence is zero.
+    /// </summary>
+    private int _rateLimitColumn;
+
     private bool _thinkingActive;
     private bool _answerActive;
     private bool _disposed;
@@ -313,10 +319,8 @@ public sealed class SpectreRenderer : IRenderer
             _spinnerLabel = null;
 
             _rateLimitLineOpen = true;
-            var icon = Ansi.BoldYellow(Theme.ResultWarn.TrimEnd());
-            _raw.Write($"  {icon} {Ansi.BoldYellow(info.ToNotice())}");
-            _raw.Flush();
-
+            _rateLimitColumn = 0;
+            WriteRateLimitLocked(info, null);
             StartRateLimitCountdown(info);
         }
     }
@@ -423,9 +427,7 @@ public sealed class SpectreRenderer : IRenderer
                         if (_disposed || token.IsCancellationRequested)
                             break;
 
-                        var icon = Ansi.BoldYellow(Theme.ResultWarn.TrimEnd());
-                        _raw.Write($"\r{Ansi.ClearToEndOfLine}  {icon} {Ansi.BoldYellow(info.ToNotice(remaining))}");
-                        _raw.Flush();
+                        WriteRateLimitLocked(info, remaining);
                     }
                 }
             }
@@ -445,6 +447,46 @@ public sealed class SpectreRenderer : IRenderer
         });
     }
 
+    /// <summary>
+    /// Redraws the open rate-limit line with the remaining seconds, without ever emitting a
+    /// newline. Every redraw overwrites the same cells and pads any leftover tail with
+    /// spaces, so the seconds change in place no matter how the console interprets
+    /// <c>\r</c> and <c>ESC[K</c>. A line wrap would move the cursor to the next row, so the
+    /// notice is clipped to the console width - otherwise the redraw would land on a fresh
+    /// line and read like a new message every second.
+    /// </summary>
+    /// <param name="remaining">Seconds still to wait, or null for the initial (full-delay) notice.</param>
+    private void WriteRateLimitLocked(RateLimitRetryInfo info, TimeSpan? remaining)
+    {
+        // The icon stays fully visible; only the notice is clipped, so the wait is still
+        // recognizable even on a very narrow console.
+        const string Indent = "  ";
+
+        var icon = Theme.ResultWarn.TrimEnd();
+        var noticeWidth = Math.Max(1, Capabilities.Width - Indent.Length - icon.Length - 1);
+        var notice = Theme.Truncate(info.ToNotice(remaining), noticeWidth);
+
+        var line = new StringBuilder(notice.Length + 32);
+        line.Append(Indent).Append(Ansi.BoldYellow(icon)).Append(' ').Append(Ansi.BoldYellow(notice));
+
+        // Overwrite in place: return to column 0 and blank the rest of the old line, in case
+        // a previous (longer) notice left cells beyond this one.
+        if (_rateLimitColumn > 0)
+            line.Append('\r').Append(Ansi.ClearToEndOfLine);
+
+        // Pad the tail so a shrinking notice cannot leave the previous digits behind.
+        var cells = Indent.Length + Ansi.Strip(icon).Length + 1 + Ansi.Strip(notice).Length;
+        if (cells < _rateLimitColumn)
+            line.Append(new string(' ', _rateLimitColumn - cells));
+
+        _raw.Write(line.ToString());
+        _raw.Flush();
+
+        // Physical cells, not string length: the SGR wrappers occupy no cell, while the ⚠
+        // glyph (or the ASCII "!!") occupies one.
+        _rateLimitColumn = cells;
+    }
+
     /// <summary>Closes the countdown line, if one is still open. Caller must hold the gate.</summary>
     private void FinalizeRateLimitLocked()
     {
@@ -459,6 +501,7 @@ public sealed class SpectreRenderer : IRenderer
             return;
 
         _rateLimitLineOpen = false;
+        _rateLimitColumn = 0;
         _raw.Write(Environment.NewLine);
         _raw.Flush();
     }

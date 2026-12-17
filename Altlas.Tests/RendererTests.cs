@@ -180,4 +180,61 @@ public class RendererTests
         Assert.Equal("next output", lines[^1]);
         Assert.DoesNotContain("retry 2/5", lines[^1]);
     }
+
+    [Fact]
+    public void RateLimitRetry_CountdownNeverStartsANewLine()
+    {
+        var writer = new StringWriter();
+        var renderer = new SpectreRenderer(
+            new ConsoleCapabilities(Ansi: true, Unicode: false, Interactive: true, Width: 200, Height: 24),
+            writer);
+
+        // A delay long enough for several whole-second ticks.
+        renderer.RateLimitRetry(
+            new RateLimitRetryInfo(1, 5, TimeSpan.FromSeconds(3), "quota_exceeded_error: 8"));
+
+        Thread.Sleep(2600);
+        renderer.Flush();
+
+        // Every tick must go through a carriage return back onto the one open line: a bare
+        // "\n" would mean the countdown printed a fresh message each second instead of
+        // updating the seconds in place.
+        var raw = writer.ToString();
+        var ticks = raw.Split('\n').Count(seg => seg.Contains("retry 1/5 in"));
+        Assert.Equal(1, ticks);
+        Assert.DoesNotContain("\n", raw.TrimEnd('\r', '\n'));
+    }
+
+    [Fact]
+    public void RateLimitRetry_LongNotice_IsClippedToTheConsoleWidth()
+    {
+        // Narrow console, long provider detail: an unclipped line wraps, and everything
+        // written after the wrap lands on a new row - which reads like a new message.
+        var writer = new StringWriter();
+        var renderer = new SpectreRenderer(
+            new ConsoleCapabilities(Ansi: true, Unicode: false, Interactive: true, Width: 60, Height: 24),
+            writer);
+
+        renderer.RateLimitRetry(new RateLimitRetryInfo(
+            1, 5,
+            TimeSpan.FromSeconds(2),
+            new string('x', 200)));
+
+        Thread.Sleep(400);
+        renderer.Flush();
+
+        var raw = writer.ToString();
+
+        // No newline was ever written: the countdown stays on its one line.
+        Assert.DoesNotContain("\n", Ansi.Strip(raw));
+
+        // Simulate the terminal: each '\r' returns the cursor to column 0 of the same row,
+        // so every character written after it overwrites that row. The last write on the
+        // row is what a user sees - it must fit the console width, or it wraps and the next
+        // redraw lands on a fresh line.
+        var segments = raw.Split('\r');
+        var visible = segments[segments.Length - 1];
+        Assert.True(Ansi.Strip(visible).Length <= 60,
+            $"the redraw overflowed the console width: '{Ansi.Strip(visible)}'");
+    }
 }
