@@ -191,6 +191,38 @@ public class AgentStreamingTests
     }
 
     [Fact]
+    public async Task RunTurnAsync_KeepsGoingPastFortyToolRounds()
+    {
+        // The framework's default function-invoking decorator caps a request at 40 model
+        // round-trips and then ends the turn without invoking the pending call, leaving an
+        // orphaned tool call behind. The engine installs its own uncapped loop instead.
+        const int rounds = 60;
+
+        var client = new EndlessToolChatClient(rounds);
+        var session = new SessionManager();
+        var tool = AIFunctionFactory.Create(() => "ok", "Glob");
+        var engine = new AgentEngine(
+            client,
+            session,
+            new List<ToolRegistration> { new(tool, null) });
+
+        var result = await engine.RunTurnAsync("loop");
+
+        Assert.Equal("done", result.Text);
+        Assert.Equal(rounds, result.ToolCalls);
+        Assert.Equal(rounds + 1, result.Turns);
+        Assert.False(result.LimitReached);
+
+        // Every call the model requested must have a matching result.
+        Assert.DoesNotContain(session.OriginalHistory, message =>
+            message.Role == ChatRole.Assistant
+            && message.Contents.OfType<FunctionCallContent>().Any(call =>
+                !session.OriginalHistory
+                    .SelectMany(m => m.Contents.OfType<FunctionResultContent>())
+                    .Any(res => res.CallId == call.CallId)));
+    }
+
+    [Fact]
     public async Task RunNotification_TravelsAsUserMessage_AndIsShownAsSystem()
     {
         var client = new StreamingChatClient(["ack"]);
@@ -328,9 +360,43 @@ public class AgentStreamingTests
         public void Dispose() { }
     }
 
-    /// <summary>Never completes until cancelled.</summary>
-    private sealed class HangingChatClient : IChatClient
+    /// <summary>Requests a tool call for the first <paramref name="rounds"/> requests, then answers.</summary>
+    private sealed class EndlessToolChatClient(int rounds) : IChatClient
     {
+        private int _requests;
+
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken ct = default)
+            => Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, "done")));
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages, ChatOptions? options = null,
+            [EnumeratorCancellation] CancellationToken ct = default)
+        {
+            var request = ++_requests;
+
+            if (request <= rounds)
+            {
+                yield return new ChatResponseUpdate(ChatRole.Assistant,
+                [
+                    new FunctionCallContent($"call_{request}", "Glob",
+                        new Dictionary<string, object?> { ["pattern"] = "*" }),
+                ]);
+            }
+            else
+            {
+                yield return new ChatResponseUpdate(ChatRole.Assistant, "done");
+            }
+
+            await Task.Yield();
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+        public void Dispose() { }
+    }
+
+    /// <summary>Never completes until cancelled.</summary>
+    private sealed class HangingChatClient : IChatClient    {
         public Task<ChatResponse> GetResponseAsync(
             IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken ct = default)
             => Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, "late")));

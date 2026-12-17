@@ -199,12 +199,26 @@ public class AgentEngine
                 Instructions = instructions,
                 Tools = wrappedTools,
             },
+            // The function-calling loop is installed below instead of being left to MAF:
+            // its default decorator caps a single request at 40 model round-trips and then
+            // returns the last response *without invoking the pending tool calls*, silently
+            // ending the turn mid-work. UseProvidedChatClientAsIs stops MAF from wrapping
+            // the pipeline again (an outer default loop would reimpose the same cap).
+            UseProvidedChatClientAsIs = true,
             // MAF owns the conversation history: it asks this provider for the request
             // view and reports the produced messages back in order.
             ChatHistoryProvider = new SessionChatHistoryProvider(session),
         };
 
-        _agent = new ChatClientAgent(_chatClient, options);
+        // The innermost request-count guard against runaway loops is MaxTurns (our own
+        // signal, surfaced as a normal limit stop); this layer only turns function calls
+        // into tool invocations, so it imposes no iteration budget of its own.
+        var functionLoop = new FunctionInvokingChatClient(_chatClient)
+        {
+            MaximumIterationsPerRequest = int.MaxValue,
+        };
+
+        _agent = new ChatClientAgent(functionLoop, options);
         _agentSession = agentSession;
         SupportsReasoningSummary = supportsReasoningSummary;
 
