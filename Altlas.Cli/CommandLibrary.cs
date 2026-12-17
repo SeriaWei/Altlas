@@ -30,11 +30,15 @@ public static class CommandLibrary
         registry.Register(new Command(
             "clear", ["reset", "new"],
             "Clear the conversation",
-            "",
+            "[save]",
             ctx =>
             {
-                ctx.Runtime.NewSession();
-                ctx.Renderer.Success("Session cleared.");
+                // Save first so the conversation is not lost: the previous session
+                // becomes resumable via /resume <id> before the new one starts.
+                var savedId = ctx.Runtime.NewSession(saveCurrent: true);
+                ctx.Renderer.Success(savedId is null
+                    ? "Session cleared."
+                    : $"Session cleared. Previous conversation saved as {savedId} (resume with /resume {savedId}).");
                 return Task.FromResult(CommandOutcome.Continue);
             }));
 

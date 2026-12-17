@@ -272,10 +272,28 @@ public sealed class AgentRuntime : IDisposable
         return report;
     }
 
-    /// <summary>Starts a fresh session, keeping the current model.</summary>
-    public void NewSession()
+    /// <summary>
+    /// Starts a fresh session, keeping the current model. When <paramref name="saveCurrent"/>
+    /// is true and the current session has messages, it is persisted first so the previous
+    /// conversation survives in the session store and can be resumed later.
+    /// </summary>
+    /// <returns>The id of the saved previous session, or null when nothing was saved.</returns>
+    public string? NewSession(bool saveCurrent = false)
     {
         Log.Info("runtime", "Starting a new session");
+
+        string? savedId = null;
+        if (saveCurrent && Session.OriginalHistory.Count > 0)
+        {
+            try
+            {
+                savedId = SaveSession();
+            }
+            catch (Exception ex) when (ex is System.IO.IOException or System.UnauthorizedAccessException)
+            {
+                Log.Warning("runtime", $"Could not save the previous session before starting a new one: {ex.Message}");
+            }
+        }
 
         Session = new SessionManager(
             Config.CompressionThreshold,
@@ -286,6 +304,7 @@ public sealed class AgentRuntime : IDisposable
         SessionId = null;
         _resetAgentSession = true;
         BuildEngine();
+        return savedId;
     }
 
     /// <summary>

@@ -129,7 +129,7 @@ public sealed class AgentSessionService : IToolObserver, IDisposable
 
     public void SetShowReasoning(bool show) => _runtime.ShowReasoning = show;
 
-    public void NewSession() => _runtime.NewSession();
+    public string? NewSession(bool saveCurrent = false) => _runtime.NewSession(saveCurrent);
 
     public bool ResumeSession(string id) => _runtime.ResumeSession(id);
 

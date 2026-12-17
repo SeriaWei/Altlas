@@ -566,13 +566,17 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private void NewSession()
     {
-        _service?.NewSession();
+        // Persist first so the previous conversation stays resumable.
+        var savedId = _service?.NewSession(saveCurrent: true);
         Items.Clear();
         ChangedFiles.Clear();
         _currentThinking = null;
         _currentAssistant = null;
         ShowHero = true;
-        Items.Add(new SystemMessageItem("Started a new session.", SystemNoticeKind.Success));
+        Items.Add(new SystemMessageItem(savedId is null
+            ? "Started a new session."
+            : $"Started a new session. Previous conversation saved as {savedId}.",
+            SystemNoticeKind.Success));
         RefreshSessionList();
     }
 
