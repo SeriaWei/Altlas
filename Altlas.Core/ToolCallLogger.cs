@@ -43,7 +43,7 @@ public sealed class ToolCallLogger : DelegatingAIFunction
         if (_guard is not null)
             await _guard.BeforeInvokeAsync(Name, arguments, ct);
         else
-            _onCall?.Invoke($"→ {Name}({Summarize(arguments)})");
+            _onCall?.Invoke($"→ {Name}({Summarize(Name, arguments)})");
 
         // --- Invoke ---
         var sw = Stopwatch.StartNew();
@@ -62,12 +62,14 @@ public sealed class ToolCallLogger : DelegatingAIFunction
             var error = BuildInvocationError(ex);
 
             // The most common tool malfunction there is: log the arguments the model
-            // actually sent, since the schema alone does not say what went wrong.
+            // actually sent, since the schema alone does not say what went wrong. Full
+            // detail, not the display summary — the summary is exactly what hides the
+            // parameter the model got wrong.
             Log.Warning("tool",
                 "{0} invocation failed (bad arguments): {1} | sent: {2}",
                 Name,
                 ex.Message,
-                LogFormatter.OneLine(Summarize(arguments)));
+                ToolGuard.DescribeArguments(ToolGuard.ToDictionary(arguments)));
 
             Report(Name, error, error, sw.Elapsed, ToolOutcome.Error);
             return error;
@@ -183,17 +185,13 @@ public sealed class ToolCallLogger : DelegatingAIFunction
         return text is not null && text.StartsWith("[ERROR]", StringComparison.Ordinal);
     }
 
-    private static string Summarize(AIFunctionArguments? arguments) =>
-        ToolGuard.SummarizeArguments(ToolGuard.ToDictionary(arguments));
+    private static string Summarize(string toolName, AIFunctionArguments? arguments) =>
+        ToolCallDisplay.Summarize(toolName, ToolGuard.ToDictionary(arguments));
 
     private static string Summarize(object? result) => ToolGuard.SummarizeResult(result);
 
     /// <summary>Generic result summary, exposed for tests.</summary>
     internal static string SummarizeResult(object? result) => ToolGuard.SummarizeResult(result);
-
-    /// <summary>Generic argument summary, exposed for tests.</summary>
-    internal static string SummarizeArguments(AIFunctionArguments? arguments) =>
-        ToolGuard.SummarizeArguments(ToolGuard.ToDictionary(arguments));
 
     internal static string FormatElapsed(TimeSpan elapsed) =>
         elapsed.TotalMilliseconds < 1000

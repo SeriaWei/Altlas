@@ -14,14 +14,17 @@ public sealed class ToolGuard
 {
     private readonly FileSnapshotStore? _snapshots;
     private readonly Func<string, string>? _pathResolver;
+    private readonly string? _workingDirectory;
     private readonly List<IToolObserver> _observers = new();
 
     public ToolGuard(
         FileSnapshotStore? snapshots = null,
-        Func<string, string>? pathResolver = null)
+        Func<string, string>? pathResolver = null,
+        string? workingDirectory = null)
     {
         _snapshots = snapshots;
         _pathResolver = pathResolver;
+        _workingDirectory = workingDirectory;
     }
 
     /// <summary>Registers an observer (the UI shows it, the engine records it).</summary>
@@ -49,7 +52,7 @@ public sealed class ToolGuard
         CancellationToken ct = default)
     {
         var dictionary = ToDictionary(arguments);
-        var summary = SummarizeArguments(dictionary);
+        var summary = ToolCallDisplay.Summarize(toolName, dictionary, _workingDirectory);
 
         // Tool traffic is the thing that most often goes wrong, so the request is logged at
         // Debug level with full arguments — the summary above is truncated for display.
@@ -109,7 +112,7 @@ public sealed class ToolGuard
     /// Full argument rendering for the log: every key and its value, newline-collapsed and
     /// capped so one entry stays one line without hiding a large payload entirely.
     /// </summary>
-    private static string DescribeArguments(IReadOnlyDictionary<string, object?>? arguments)
+    internal static string DescribeArguments(IReadOnlyDictionary<string, object?>? arguments)
     {
         if (arguments is null || arguments.Count == 0)
             return "(no arguments)";
@@ -159,31 +162,6 @@ public sealed class ToolGuard
             result[key] = value;
 
         return result;
-    }
-
-    /// <summary>
-    /// Compresses arguments into a single console-friendly line:
-    /// <c>path=src/a.cs, oldString=...</c> rather than raw JSON, which is far easier to scan.
-    /// </summary>
-    internal static string SummarizeArguments(IReadOnlyDictionary<string, object?>? arguments)
-    {
-        if (arguments is null || arguments.Count == 0)
-            return string.Empty;
-
-        var joined = string.Join(", ", arguments.Select(pair => $"{pair.Key}={FormatValue(pair.Value)}"));
-
-        return joined.Length > 200 ? joined[..199] + "…" : joined;
-    }
-
-    private static string FormatValue(object? value)
-    {
-        var text = ToolArguments.AsString(value);
-
-        if (text is null)
-            return "null";
-
-        var flat = text.Replace("\r", string.Empty).Replace("\n", " \u23ce ");
-        return flat.Length > 120 ? flat[..119] + "…" : flat;
     }
 
     /// <summary>Renders a result for display, collapsing newlines.</summary>

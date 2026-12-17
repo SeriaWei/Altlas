@@ -184,7 +184,7 @@ public sealed class SubagentFactory
 
                 // Tool traffic flows to two places: the session (persisted history and
                 // display transcript) and the task (live events for UI observers).
-                var guard = new ToolGuard();
+                var guard = new ToolGuard(workingDirectory: _workingDirectory);
                 guard.AddObserver(new TaskTrafficObserver(task, session));
 
                 engine = new AgentEngine(

@@ -55,7 +55,7 @@ public sealed class AgentRuntime : IDisposable
         _store = new SessionStore(workspaceDirectory: workingDirectory);
 
         // Tools run without confirmation; snapshots make the turn reversible with /undo.
-        Guard = new ToolGuard(_snapshots, ResolvePath)
+        Guard = new ToolGuard(_snapshots, ResolvePath, workingDirectory)
             .AddObserver(_recorder)
             .AddObserver(_transcriptObserver);
 

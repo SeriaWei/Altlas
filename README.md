@@ -259,18 +259,22 @@ What keeps a run safe instead:
 - `/undo` restores the files from the last turn (up to 10 turns, 4 MB per turn).
 - `ExecuteCommand` kills its whole process tree on timeout or cancellation.
 - Background commands keep running across turns, but Altlas kills them when it exits.
-- Tool lines show exactly what ran and what came back, so you can audit after the fact.
+- Tool lines name what is about to be acted on (a path, a command, a task id) and what came back, so you can audit after the fact without wading through file contents.
 
 ```
-→ ExecuteCommand command=dotnet test
+→ ExecuteCommand dotnet test
 ✓ ExecuteCommand: [ExitCode: 0] 42 passed  (11.3s)
-→ WriteFile content=<1.2 KB>, path=src/a.cs
+→ WriteFile src/a.cs (1.2 KB)
 ✓ WriteFile
-→ StartBackgroundCommand command=dotnet run --project Altlas.Ui
+→ StartBackgroundCommand dotnet run --project Altlas.Ui
 ✓ StartBackgroundCommand: [Started: cmd-001 | pid 8124] dotnet run --project Altlas.Ui
-→ GetBackgroundCommandOutput id=cmd-001, waitSeconds=30
+→ GetBackgroundCommandOutput cmd-001
 ✓ GetBackgroundCommandOutput: [Task: cmd-001 | exit 0 | elapsed: 12.4s] Now listening on localhost:5000
 ```
+
+> The call line is deliberately thin: `EditFile src/a.cs` never echoes `oldString`/`newString`,
+> and `ReadFile src/a.cs` omits a default `offset`. Full arguments are still recorded —
+> `--log-level debug` logs every tool request with complete arguments and results.
 
 > Because nothing asks, a piped run (`altlas -p "..."`) can modify your workspace.
 > Point `-c` at a scratch directory when running unattended.
