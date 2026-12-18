@@ -30,6 +30,21 @@ public class SessionManagerTests
     }
 
     [Fact]
+    public void Describe_SkipsReasoningInsteadOfPrintingItsTypeName()
+    {
+        var message = new ChatMessage(ChatRole.Assistant,
+        [
+            new TextReasoningContent("hidden reasoning"),
+            new TextContent("visible answer"),
+        ]);
+
+        var description = SessionManager.Describe(message);
+
+        Assert.Equal("visible answer", description);
+        Assert.DoesNotContain(nameof(TextReasoningContent), description);
+    }
+
+    [Fact]
     public void AddToolMessage_AddsToBothHistories()
     {
         var session = new SessionManager();

@@ -65,11 +65,41 @@ public sealed class ThinkingRevealChatClient : DelegatingChatClient
         ChatOptions? options = null,
         [EnumeratorCancellation] CancellationToken ct = default)
     {
+        // Reasoning belongs before the answer. Some providers leak the tail of the
+        // reasoning (often just its final punctuation) after the first answer chunk;
+        // forwarding that would reopen a tiny thinking block in the middle of the answer
+        // and split the persisted transcript. Track the phase per model response: a new
+        // call (for example the next step after a tool result) starts thinking fresh.
+        var answerStarted = false;
+
         await foreach (var update in base.GetStreamingResponseAsync(messages, options, ct))
         {
-            EmitReasoning(update);
+            if (!answerStarted)
+                EmitReasoning(update);
+
+            if (StartsAnswer(update))
+                answerStarted = true;
+
             yield return update;
         }
+    }
+
+    private static bool StartsAnswer(ChatResponseUpdate update)
+    {
+        if (update.Contents is null)
+            return false;
+
+        foreach (var content in update.Contents)
+        {
+            switch (content)
+            {
+                case TextContent text when !string.IsNullOrEmpty(text.Text):
+                case FunctionCallContent:
+                    return true;
+            }
+        }
+
+        return false;
     }
 
     private void EmitReasoningFromResponse(ChatResponse response)

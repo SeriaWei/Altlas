@@ -83,6 +83,9 @@ public class ThinkingPipelineTests : IAsyncDisposable
         $"data: {{\"choices\":[{{\"delta\":{{\"role\":\"assistant\",\"{_reasoningField}\":\"Let me think\"}},\"index\":0}}]}}\n\n",
         $"data: {{\"choices\":[{{\"delta\":{{\"{_reasoningField}\":\" step by step\"}},\"index\":0}}]}}\n\n",
         "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"},\"index\":0}]}\n\n",
+        // Providers can leak the last reasoning token after the answer has already
+        // started; it must not reopen a thinking block or reach the transcript.
+        $"data: {{\"choices\":[{{\"delta\":{{\"{_reasoningField}\":\".\"}},\"index\":0}}]}}\n\n",
         "data: {\"choices\":[{\"delta\":{\"content\":\" world\"},\"index\":0}]}\n\n",
         "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\",\"index\":0}]}\n\n",
         "data: [DONE]\n\n");
@@ -128,6 +131,30 @@ public class ThinkingPipelineTests : IAsyncDisposable
 
         Assert.Equal("Hello world", text.ToString());
         Assert.Equal("Let me think step by step", string.Concat(thoughts));
+    }
+
+    [Fact]
+    public async Task Streaming_LateReasoningIsIgnored_NextResponseStillShowsThinking()
+    {
+        _reasoningField = "reasoning_content";
+        var inner = ChatClientFactory.CreateChatClient(MakeProvider(), MakeModel());
+        var thoughts = new List<string>();
+        var client = new ThinkingRevealChatClient(inner, thoughts.Add);
+
+        // Two consecutive model responses: ignoring the late "." must not poison the
+        // client for the next request (for example after a tool result).
+        for (var i = 0; i < 2; i++)
+        {
+            await foreach (var _ in client.GetStreamingResponseAsync(
+                               [new ChatMessage(ChatRole.User, "hi")]))
+            {
+                // drain
+            }
+        }
+
+        Assert.Equal(
+            "Let me think step by step" + "Let me think step by step",
+            string.Concat(thoughts));
     }
 
     [Theory]

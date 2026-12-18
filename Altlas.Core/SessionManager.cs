@@ -621,6 +621,12 @@ public sealed class SessionManager
                     sb.AppendLine($"[result: {Truncate(result.Result?.ToString() ?? string.Empty, maxResultChars)}]");
                     break;
 
+                // Reasoning is streamed into its own display transcript events and is not
+                // part of the answer text; skip it instead of falling through to the type
+                // name fallback below.
+                case TextReasoningContent:
+                    break;
+
                 default:
                     sb.AppendLine(content.GetType().Name);
                     break;
