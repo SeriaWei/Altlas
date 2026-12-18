@@ -11,11 +11,11 @@ namespace Altlas.Tools;
 /// Complements <see cref="GlobTool"/>, which searches recursively by pattern: this tool
 /// answers "what is directly inside this folder?" in one call, without pattern matching.
 /// </remarks>
-public sealed class ListDirectoryTool : IToolFormatter
+public sealed class ListDirectoryTool : ToolBase
 {
     private readonly string _workingDirectory;
 
-    public ListDirectoryTool(string workingDirectory)
+    public ListDirectoryTool(string workingDirectory) : base("ListDirectory", nameof(List))
     {
         _workingDirectory = workingDirectory;
     }
@@ -172,10 +172,15 @@ public sealed class ListDirectoryTool : IToolFormatter
     };
 
     /// <inheritdoc/>
-    public string FormatResult(object? result)
+    public override string FormatCall(ToolCallArguments args) =>
+        // The current directory is the whole point of the call only when it differs.
+        args.Path("path", _workingDirectory) is { } path && path != "." ? path : string.Empty;
+
+    /// <inheritdoc/>
+    public override string FormatResult(object? result)
     {
         // Single console line: the directory path plus entry counts, matching the
-        // compact-summary style of the Glob/Grep formatters.
+        // compact-summary style of the Glob/Grep result formatting.
         var str = result?.ToString() ?? "";
         if (str.StartsWith("[ERROR]"))
             return str;

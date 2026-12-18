@@ -158,22 +158,17 @@ public sealed class SubagentFactory
                 var allTools = ToolRegistry.CreateTools(_workingDirectory, background);
                 var filteredTools = task.Definition.AllowedTools is { Count: > 0 }
                     ? allTools
-                        .Where(t => task.Definition.AllowedTools.Contains(t.Tool.Name, StringComparer.OrdinalIgnoreCase))
+                        .Where(t => task.Definition.AllowedTools.Contains(t.Name, StringComparer.OrdinalIgnoreCase))
                         .ToList()
                     : allTools.ToList();
 
                 // Remove subagent control tools to prevent recursion.
                 filteredTools = filteredTools
-                    .Where(t => !SubagentToolNames.Contains(t.Tool.Name))
+                    .Where(t => !SubagentToolNames.Contains(t.Name))
                     .ToList();
 
                 // The subagent's uplink: mid-run help requests to the parent and user.
-                var notifyTool = new NotifyParentTool(task);
-                var notifyFunction = AIFunctionFactory.Create(
-                    typeof(NotifyParentTool).GetMethod(nameof(NotifyParentTool.Notify))!,
-                    notifyTool,
-                    new AIFunctionFactoryOptions { Name = "NotifyParent" });
-                filteredTools.Add(new ToolRegistration(notifyFunction, null));
+                filteredTools.Add(new NotifyParentTool(task));
 
                 // Reuse the same project/environment instructions as the main agent so
                 // the subagent knows the OS, shell, and working directory.
@@ -184,7 +179,7 @@ public sealed class SubagentFactory
 
                 // Tool traffic flows to two places: the session (persisted history and
                 // display transcript) and the task (live events for UI observers).
-                var guard = new ToolGuard(workingDirectory: _workingDirectory);
+                var guard = new ToolGuard();
                 guard.AddObserver(new TaskTrafficObserver(task, session));
 
                 engine = new AgentEngine(

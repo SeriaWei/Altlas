@@ -347,11 +347,11 @@ public class SubagentManagerTests
 }
 
 /// <summary>
-/// Tests for the agent-name resolution in <see cref="RunSubagentTool"/>: models frequently pass
+/// Tests for the agent-name resolution in <see cref="StartSubagentTool"/>: models frequently pass
 /// "general-purpose" (the documented default) even when no subagents are configured, so an unknown
 /// name must fall back to the built-in default instead of failing the call.
 /// </summary>
-public class RunSubagentToolTests
+public class StartSubagentToolTests
 {
     private static SubagentDefinition Def(string name) => new()
     {
@@ -359,13 +359,13 @@ public class RunSubagentToolTests
         Description = "test agent",
     };
 
-    private static (RunSubagentTool Tool, SubagentManager Manager) Build(
+    private static (StartSubagentTool Tool, SubagentManager Manager) Build(
         IReadOnlyDictionary<string, SubagentDefinition>? definitions = null)
     {
         var runner = new SubagentRunner((_, _) =>
             Task.FromResult(new SubagentRunOutcome("ok", 1, 0, TimeSpan.Zero, false)));
         var manager = new SubagentManager(runner);
-        var tool = new RunSubagentTool(definitions ?? new Dictionary<string, SubagentDefinition>(), manager);
+        var tool = new StartSubagentTool(definitions ?? new Dictionary<string, SubagentDefinition>(), manager);
         return (tool, manager);
     }
 

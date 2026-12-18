@@ -14,17 +14,14 @@ public sealed class ToolGuard
 {
     private readonly FileSnapshotStore? _snapshots;
     private readonly Func<string, string>? _pathResolver;
-    private readonly string? _workingDirectory;
     private readonly List<IToolObserver> _observers = new();
 
     public ToolGuard(
         FileSnapshotStore? snapshots = null,
-        Func<string, string>? pathResolver = null,
-        string? workingDirectory = null)
+        Func<string, string>? pathResolver = null)
     {
         _snapshots = snapshots;
         _pathResolver = pathResolver;
-        _workingDirectory = workingDirectory;
     }
 
     /// <summary>Registers an observer (the UI shows it, the engine records it).</summary>
@@ -44,18 +41,19 @@ public sealed class ToolGuard
 
     /// <summary>
     /// Runs before a tool invocation: notifies observers and snapshots the files the
-    /// call is about to touch so <c>/undo</c> can restore them.
+    /// call is about to touch so <c>/undo</c> can restore them. The display
+    /// <paramref name="summary"/> is supplied by the tool's own call formatting.
     /// </summary>
     public Task BeforeInvokeAsync(
         string toolName,
+        string summary,
         AIFunctionArguments? arguments,
         CancellationToken ct = default)
     {
         var dictionary = ToDictionary(arguments);
-        var summary = ToolCallDisplay.Summarize(toolName, dictionary, _workingDirectory);
 
         // Tool traffic is the thing that most often goes wrong, so the request is logged at
-        // Debug level with full arguments — the summary above is truncated for display.
+        // Debug level with full arguments — the summary is truncated for display.
         Log.Debug("tool", "{0} <- {1}", toolName, DescribeArguments(dictionary));
 
         foreach (var observer in _observers)
@@ -165,34 +163,5 @@ public sealed class ToolGuard
     }
 
     /// <summary>Renders a result for display, collapsing newlines.</summary>
-    internal static string SummarizeResult(object? result)
-    {
-        if (result is null)
-            return "(null)";
-
-        if (result is System.Text.Json.JsonElement element)
-        {
-            if (element.ValueKind == System.Text.Json.JsonValueKind.String)
-                return SummarizeString(element.GetString() ?? string.Empty);
-
-            return $"(JsonElement:{element.ValueKind})";
-        }
-
-        if (result is not string text)
-            return $"({result.GetType().Name})";
-
-        return SummarizeString(text);
-    }
-
-    private static string SummarizeString(string value)
-    {
-        if (string.IsNullOrEmpty(value))
-            return string.Empty;
-
-        var lineCount = value.Split('\n', StringSplitOptions.RemoveEmptyEntries).Length;
-        var preview = value.Replace("\r", string.Empty).Replace("\n", " \u23ce ");
-        preview = preview.Length > 200 ? preview[..199] + "…" : preview;
-
-        return lineCount > 1 ? $"{preview}  ({lineCount} lines)" : preview;
-    }
+    internal static string SummarizeResult(object? result) => ToolDisplay.SummarizeResult(result);
 }

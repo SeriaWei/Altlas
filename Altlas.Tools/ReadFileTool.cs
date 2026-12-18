@@ -17,7 +17,7 @@ namespace Altlas.Tools;
 /// are both 1-based and always agree with each other. Encoding is detected
 /// automatically: a UTF-8/16/32 byte-order mark wins, otherwise UTF-8.
 /// </remarks>
-public sealed class ReadFileTool : IToolFormatter
+public sealed class ReadFileTool : ToolBase
 {
     /// <summary>Maximum lines returned by a single call.</summary>
     internal const int MaxLines = 2000;
@@ -29,7 +29,7 @@ public sealed class ReadFileTool : IToolFormatter
 
     private readonly string _workingDirectory;
 
-    public ReadFileTool(string workingDirectory)
+    public ReadFileTool(string workingDirectory) : base("ReadFile", nameof(Read))
     {
         _workingDirectory = workingDirectory;
     }
@@ -165,7 +165,33 @@ public sealed class ReadFileTool : IToolFormatter
     }
 
     /// <inheritdoc/>
-    public string FormatResult(object? result)
+    public override string FormatCall(ToolCallArguments args)
+    {
+        if (args.Path("path", _workingDirectory) is not { } path)
+            return ToolDisplay.Generic(args);
+
+        // The line range is a suffix of the path, not a separate field: src/a.cs:100-149.
+        var range = ReadRange(args);
+        return range is null ? path : $"{path}{range}";
+    }
+
+    private static string? ReadRange(ToolCallArguments args)
+    {
+        var offset = args.Int("offset");
+        var limit = args.Int("limit");
+
+        if (offset is > 1 && limit is > 0)
+            return $":{offset}-{offset + limit - 1}";
+        if (offset is > 1)
+            return $":{offset}";
+        if (limit is > 0)
+            return $":1-{limit}";
+
+        return null;
+    }
+
+    /// <inheritdoc/>
+    public override string FormatResult(object? result)
     {
         // Show errors, suppress successful reads (the model already has the content)
         var str = result?.ToString() ?? "";

@@ -42,7 +42,7 @@ public class ToolObserverRegistrationTests
         for (var i = 0; i < 3; i++)
             BuildEngine(guard, recorder);
 
-        await guard.BeforeInvokeAsync("Glob", new AIFunctionArguments { ["pattern"] = "*" });
+        await guard.BeforeInvokeAsync("Glob", "*", new AIFunctionArguments { ["pattern"] = "*" });
         guard.AfterInvoke("Glob", "ok", "ok", TimeSpan.Zero, ToolOutcome.Success);
 
         Assert.Single(recorder.Calls);
@@ -57,7 +57,7 @@ public class ToolObserverRegistrationTests
 
         guard.AddObserver(observer).AddObserver(observer);
 
-        await guard.BeforeInvokeAsync("Glob", new AIFunctionArguments { ["pattern"] = "*" });
+        await guard.BeforeInvokeAsync("Glob", "*", new AIFunctionArguments { ["pattern"] = "*" });
 
         Assert.Single(observer.Calls);
     }

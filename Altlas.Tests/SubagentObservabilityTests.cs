@@ -415,7 +415,7 @@ public class SubagentObservabilityTests
         var tcs = new TaskCompletionSource<SubagentRunOutcome>();
         var runner = new SubagentRunner((_, _) => tcs.Task);
         using var mgr = new SubagentManager(runner);
-        var tool = new RunSubagentTool(new Dictionary<string, SubagentDefinition>(), mgr);
+        var tool = new MessageSubagentTool(new Dictionary<string, SubagentDefinition>(), mgr);
 
         var id = mgr.Start(Def(), "task");
         var result = tool.Message(id, "steer this");
@@ -432,7 +432,7 @@ public class SubagentObservabilityTests
         var tcs = new TaskCompletionSource<SubagentRunOutcome>();
         var runner = new SubagentRunner((_, _) => tcs.Task);
         using var mgr = new SubagentManager(runner);
-        var tool = new RunSubagentTool(new Dictionary<string, SubagentDefinition>(), mgr);
+        var tool = new MessageSubagentTool(new Dictionary<string, SubagentDefinition>(), mgr);
 
         Assert.StartsWith("[ERROR]", tool.Message("sub_9999", "ghost"));
 

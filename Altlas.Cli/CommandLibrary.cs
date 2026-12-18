@@ -274,9 +274,9 @@ public static class CommandLibrary
                 var rows = ctx.Runtime.Tools
                     .Select(t => new[]
                     {
-                        t.Tool.Name,
-                        ToolPolicy.IsMutating(t.Tool.Name) ? "yes" : "no",
-                        Truncate(t.Tool.Description ?? "", 60),
+                        t.Name,
+                        ToolPolicy.IsMutating(t.Name) ? "yes" : "no",
+                        Truncate(t.Description, 60),
                     })
                     .ToList<IReadOnlyList<string>>();
 

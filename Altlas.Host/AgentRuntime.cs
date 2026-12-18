@@ -55,7 +55,7 @@ public sealed class AgentRuntime : IDisposable
         _store = new SessionStore(workspaceDirectory: workingDirectory);
 
         // Tools run without confirmation; snapshots make the turn reversible with /undo.
-        Guard = new ToolGuard(_snapshots, ResolvePath, workingDirectory)
+        Guard = new ToolGuard(_snapshots, ResolvePath)
             .AddObserver(_recorder)
             .AddObserver(_transcriptObserver);
 
@@ -95,7 +95,7 @@ public sealed class AgentRuntime : IDisposable
     public ConfigLocation ConfigLocation { get; }
     public CredentialResolution Credentials { get; }
     public string WorkingDirectory { get; }
-    public IList<ToolRegistration> Tools { get; }
+    public IList<ITool> Tools { get; }
     public FileSnapshotStore Snapshots => _snapshots;
     public SessionStore Store => _store;
     public ToolGuard Guard { get; }

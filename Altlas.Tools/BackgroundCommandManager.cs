@@ -230,11 +230,15 @@ public sealed class BackgroundCommandManager : IDisposable
     private readonly ConcurrentDictionary<string, BackgroundCommand> _commands = new();
     private readonly string _workingDirectory;
     private long _sequence;
+    private int _idSequence;
 
     public BackgroundCommandManager(string workingDirectory)
     {
         _workingDirectory = workingDirectory;
     }
+
+    /// <summary>Allocates the next short task id (cmd-001, cmd-002, ...).</summary>
+    internal string NextId() => $"cmd-{Interlocked.Increment(ref _idSequence):000}";
 
     /// <summary>All tracked commands, newest first.</summary>
     public IReadOnlyList<BackgroundCommand> All =>

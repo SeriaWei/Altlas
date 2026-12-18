@@ -3,11 +3,11 @@ using Xunit;
 
 namespace Altlas.Tests;
 
-public class ToolFormatterTests
+public class ToolResultFormattingTests
 {
     private readonly string _testDir;
 
-    public ToolFormatterTests()
+    public ToolResultFormattingTests()
     {
         _testDir = Path.Combine(Path.GetTempPath(), "altlas_fmt_" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(_testDir);
@@ -133,7 +133,7 @@ public class ToolFormatterTests
     public void BackgroundCommand_ShowsTaskHeaderAndCommand_OnOneLine()
     {
         using var manager = new BackgroundCommandManager(_testDir);
-        var tool = new BackgroundCommandTool(manager);
+        var tool = new StartBackgroundCommandTool(manager);
         var formatted = tool.FormatResult(
             "[Started: cmd-001 | pid 4242] dotnet build\nWorking directory: D:\\repo\nThe command is running in the background.");
 
@@ -145,7 +145,7 @@ public class ToolFormatterTests
     public void BackgroundCommand_Output_CollapsesStdoutPreview()
     {
         using var manager = new BackgroundCommandManager(_testDir);
-        var tool = new BackgroundCommandTool(manager);
+        var tool = new GetBackgroundCommandOutputTool(manager);
         var raw = "[Task: cmd-001 | exit 0 | elapsed: 1.4s] dotnet test\n"
                 + "--- STDOUT ---\nalpha\nbeta\ngamma\n--- STDERR ---\nwarn";
 
@@ -162,7 +162,7 @@ public class ToolFormatterTests
     public void BackgroundCommand_List_CapsTheEntries()
     {
         using var manager = new BackgroundCommandManager(_testDir);
-        var tool = new BackgroundCommandTool(manager);
+        var tool = new ListBackgroundCommandsTool(manager);
         var raw = string.Join("\n", new[]
         {
             "[Background commands: 4]",
@@ -185,7 +185,7 @@ public class ToolFormatterTests
     public void BackgroundCommand_PassesThroughErrors()
     {
         using var manager = new BackgroundCommandManager(_testDir);
-        var tool = new BackgroundCommandTool(manager);
+        var tool = new StartBackgroundCommandTool(manager);
 
         Assert.StartsWith("[ERROR]", tool.FormatResult("[ERROR] No background command with id 'cmd-999'."));
     }

@@ -14,7 +14,7 @@ public class ToolCallLoggerTests
         var results = new List<string>();
 
         var inner = AIFunctionFactory.Create(() => Task.FromResult("ok"), "noop");
-        var logger = new ToolCallLogger(inner, calls.Add, results.Add);
+        var logger = new ToolCallLogger(new FunctionTool(inner), calls.Add, results.Add);
 
         var result = await logger.InvokeAsync(null);
 
@@ -35,7 +35,7 @@ public class ToolCallLoggerTests
             await Task.Yield();
             throw new InvalidOperationException("boom");
         }, "fail");
-        var logger = new ToolCallLogger(inner, _ => { }, results.Add);
+        var logger = new ToolCallLogger(new FunctionTool(inner), _ => { }, results.Add);
 
         await Assert.ThrowsAsync<InvalidOperationException>(async () =>
         {
@@ -55,7 +55,7 @@ public class ToolCallLoggerTests
         // EditFileTool requires path, oldString, newString.
         // Simulate the model passing FilePatch's parameter name instead.
         var tools = ToolRegistry.CreateTools(Path.GetTempPath());
-        var editFile = (AIFunction)tools.First(t => t.Tool.Name == "EditFile").Tool;
+        var editFile = tools.First(t => t.Name == "EditFile");
         var logger = new ToolCallLogger(editFile, _ => { }, results.Add);
 
         var args = new AIFunctionArguments
@@ -82,7 +82,7 @@ public class ToolCallLoggerTests
     public async Task InvokeAsync_WrongParameterName_ReturnsErrorNamingRequiredParameters()
     {
         var tools = ToolRegistry.CreateTools(Path.GetTempPath());
-        var editFile = (AIFunction)tools.First(t => t.Tool.Name == "EditFile").Tool;
+        var editFile = tools.First(t => t.Name == "EditFile");
         var logger = new ToolCallLogger(editFile);
 
         var args = new AIFunctionArguments
@@ -102,12 +102,42 @@ public class ToolCallLoggerTests
         var calls = new List<string>();
 
         var inner = AIFunctionFactory.Create(() => Task.FromResult("ok"), "noop");
-        var logger = new ToolCallLogger(inner, calls.Add, _ => { });
+        var logger = new ToolCallLogger(new FunctionTool(inner), calls.Add, _ => { });
 
         await logger.InvokeAsync(null);
 
         Assert.Single(calls);
         Assert.Contains("noop", calls[0]);
+    }
+
+    [Fact]
+    public async Task InvokeAsync_FormatterThrows_FallsBackToGenericSummary()
+    {
+        var calls = new List<string>();
+        var results = new List<string>();
+        var logger = new ToolCallLogger(new ThrowingFormatterTool(), calls.Add, results.Add);
+
+        var result = await logger.InvokeAsync(null);
+
+        Assert.Equal("ok", result);
+        Assert.Single(calls);
+        Assert.Contains("noop", calls[0]);
+        Assert.Single(results);
+        Assert.Contains("ok", results[0]);
+    }
+
+    private sealed class ThrowingFormatterTool : ITool
+    {
+        public string Name => "noop";
+        public string Description => "test";
+        public System.Text.Json.JsonElement JsonSchema { get; } =
+            System.Text.Json.JsonDocument.Parse("{}").RootElement.Clone();
+
+        public string FormatCall(ToolCallArguments arguments) => throw new InvalidOperationException("call failed");
+        public string FormatResult(object? result) => throw new InvalidOperationException("result failed");
+
+        public ValueTask<object?> ExecuteAsync(ToolInvocation invocation, CancellationToken ct = default) =>
+            ValueTask.FromResult<object?>("ok");
     }
 
     [Fact]

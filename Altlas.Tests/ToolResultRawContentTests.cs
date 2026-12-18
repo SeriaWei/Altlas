@@ -8,8 +8,8 @@ namespace Altlas.Tests;
 /// <summary>
 /// <see cref="ToolResultInfo"/> carries two fields: <c>Summary</c> for the console and
 /// <c>RawResult</c> for the model. The engine writes <c>RawResult</c> into the session
-/// history, so a formatter that suppresses successful output for display purposes must
-/// not also suppress it for the model — otherwise the model sees an empty tool result.
+/// history, so a tool that suppresses successful output for display purposes must not
+/// also suppress it for the model — otherwise the model sees an empty tool result.
 /// </summary>
 public class ToolResultRawContentTests
 {
@@ -20,8 +20,8 @@ public class ToolResultRawContentTests
         public void OnResult(ToolResultInfo result) => Results.Add(result);
     }
 
-    private static ToolCallLogger Wrap(ToolRegistration registration, ToolGuard guard)
-        => new((AIFunction)registration.Tool, null, null, registration.Formatter, guard);
+    private static ToolCallLogger Wrap(ITool tool, ToolGuard guard)
+        => new(tool, null, null, guard);
 
     [Fact]
     public async Task ReadFile_Success_KeepsFileContentForTheModel_ButNotForTheConsole()
@@ -30,7 +30,7 @@ public class ToolResultRawContentTests
         Directory.CreateDirectory(dir);
         await File.WriteAllTextAsync(Path.Combine(dir, "sample.txt"), "hello from the file");
 
-        var registration = ToolRegistry.CreateTools(dir).Single(t => t.Tool.Name == "ReadFile");
+        var registration = ToolRegistry.CreateTools(dir).Single(t => t.Name == "ReadFile");
         var guard = new ToolGuard();
         var observer = new RecordingObserver();
         guard.AddObserver(observer);

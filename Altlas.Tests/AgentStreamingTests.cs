@@ -95,7 +95,7 @@ public class AgentStreamingTests
         var engine = new AgentEngine(
             new ToolCallingChatClient(),
             session,
-            new List<ToolRegistration> { new(blocking, null) });
+            new List<ITool> { new FunctionTool(blocking) });
 
         using var cts = new CancellationTokenSource();
         var turn = engine.RunTurnAsync("use the tool", cts.Token);
@@ -204,7 +204,7 @@ public class AgentStreamingTests
         var engine = new AgentEngine(
             client,
             session,
-            new List<ToolRegistration> { new(tool, null) });
+            new List<ITool> { new FunctionTool(tool) });
 
         var result = await engine.RunTurnAsync("loop");
 

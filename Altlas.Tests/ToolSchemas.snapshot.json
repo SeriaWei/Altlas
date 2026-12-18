@@ -1,0 +1,491 @@
+[
+  {
+    "Name": "CancelSubagent",
+    "Description": "Cancel a running subagent task by id.",
+    "JsonSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Task id from StartSubagent.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    }
+  },
+  {
+    "Name": "CleanupBackgroundCommands",
+    "Description": "Remove finished background commands from tracking. Running tasks are unaffected.",
+    "JsonSchema": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "Name": "EditFile",
+    "Description": "Replace an exact string in a file - the preferred way to make a targeted edit. Matching is by content, not line numbers, so earlier edits never invalidate it. Line endings are matched leniently: CRLF and LF are equivalent. Use FilePatch instead to rewrite a whole known range of lines.",
+    "JsonSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "File path, relative to the working directory or absolute.",
+          "type": "string"
+        },
+        "oldString": {
+          "description": "Exact text to replace, including whitespace. Add context to make it unique. Line endings may differ from the file.",
+          "type": "string"
+        },
+        "newString": {
+          "description": "Replacement text.",
+          "type": "string"
+        },
+        "replaceAll": {
+          "description": "Replace all matches. Default: false.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "path",
+        "oldString",
+        "newString"
+      ]
+    }
+  },
+  {
+    "Name": "ExecuteCommand",
+    "Description": "Run a shell command and return stdout/stderr.",
+    "JsonSchema": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "description": "Command to run (PowerShell on Windows, bash elsewhere). Use StartBackgroundCommand for long-running work.",
+          "type": "string"
+        },
+        "timeoutSeconds": {
+          "description": "Seconds before kill. Default: 60; \u003C=0 disables.",
+          "type": "integer",
+          "default": 60
+        }
+      },
+      "required": [
+        "command"
+      ]
+    }
+  },
+  {
+    "Name": "FilePatch",
+    "Description": "Replace a 1-based, inclusive range of lines with new content - for rewriting a whole known block of lines (e.g., a full function). Prefer EditFile for smaller edits; line numbers must reflect the current file and drift after any insertion or deletion.",
+    "JsonSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "File path, relative to the working directory or absolute.",
+          "type": "string"
+        },
+        "startLine": {
+          "description": "First line to replace (1-based).",
+          "type": "integer"
+        },
+        "endLine": {
+          "description": "Last line to replace (1-based, inclusive). Must be \u003E= startLine.",
+          "type": "integer"
+        },
+        "newContent": {
+          "description": "Replacement lines separated by \u0027\\n\u0027 (CRLF is also accepted). Other lines are kept.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "startLine",
+        "endLine",
+        "newContent"
+      ]
+    }
+  },
+  {
+    "Name": "GetBackgroundCommandOutput",
+    "Description": "Read a background command\u0027s state and output by id.",
+    "JsonSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Task id from StartBackgroundCommand.",
+          "type": "string"
+        },
+        "tail": {
+          "description": "Last N characters of output. Default: 0 (all).",
+          "type": "integer",
+          "default": 0
+        },
+        "waitSeconds": {
+          "description": "Seconds to wait for exit. Default: 0 (no wait).",
+          "type": "integer",
+          "default": 0
+        }
+      },
+      "required": [
+        "id"
+      ]
+    }
+  },
+  {
+    "Name": "Glob",
+    "Description": "Find files by glob pattern, recursively through subdirectories (supports **, *, ?, {a,b}). Directories named bin, obj, node_modules, and .git are skipped by default.",
+    "JsonSchema": {
+      "type": "object",
+      "properties": {
+        "pattern": {
+          "description": "Glob pattern. A bare pattern like \u0027*.cs\u0027 matches at any depth; include a directory like \u0027src/*.cs\u0027 to narrow it.",
+          "type": "string"
+        },
+        "path": {
+          "description": "Directory to search. Default: \u0027.\u0027.",
+          "type": "string",
+          "default": "."
+        },
+        "maxResults": {
+          "description": "Max paths to return. Default: 50.",
+          "type": "integer",
+          "default": 50
+        },
+        "exclude": {
+          "description": "Optional comma-separated glob patterns to exclude, e.g. \u0027**/obj/**,**/bin/**,*.g.cs\u0027. A bare pattern such as \u0027bin\u0027 excludes that name at any depth, and a directory pattern excludes everything beneath it.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "ignoreCase": {
+          "description": "Match case-insensitively. Default: true.",
+          "type": "boolean",
+          "default": true
+        },
+        "noDefaultExcludes": {
+          "description": "Also search inside bin, obj, node_modules, and .git, which are skipped by default. Default: false.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "pattern"
+      ]
+    }
+  },
+  {
+    "Name": "Grep",
+    "Description": "Search file contents by regex, recursively through subdirectories. Directories named bin, obj, node_modules, and .git are skipped by default. Output: file:line: content.",
+    "JsonSchema": {
+      "type": "object",
+      "properties": {
+        "pattern": {
+          "description": "Regex to match on each line.",
+          "type": "string"
+        },
+        "path": {
+          "description": "Directory or single file to search. Default: \u0027.\u0027.",
+          "type": "string",
+          "default": "."
+        },
+        "include": {
+          "description": "Glob filter on file names or paths, e.g. \u0027*.cs\u0027 matches at any depth. Default: \u0027*\u0027.",
+          "type": "string",
+          "default": "*"
+        },
+        "maxResults": {
+          "description": "Max matched lines. Default: 50.",
+          "type": "integer",
+          "default": 50
+        },
+        "showLineNumbers": {
+          "description": "Prefix hits with \u0027file:line:\u0027. Default: true.",
+          "type": "boolean",
+          "default": true
+        },
+        "ignoreCase": {
+          "description": "Case-insensitive match. Default: false.",
+          "type": "boolean",
+          "default": false
+        },
+        "context": {
+          "description": "Context lines before/after each hit. Default: 0.",
+          "type": "integer",
+          "default": 0
+        },
+        "filesOnly": {
+          "description": "Return only file names. Default: false.",
+          "type": "boolean",
+          "default": false
+        },
+        "exclude": {
+          "description": "Optional comma-separated glob patterns to exclude, e.g. \u0027*.g.cs,*.min.js\u0027. A bare pattern such as \u0027vendor\u0027 excludes that name at any depth.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "noDefaultExcludes": {
+          "description": "Also search inside bin, obj, node_modules, and .git, which are skipped by default. Default: false.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "pattern"
+      ]
+    }
+  },
+  {
+    "Name": "KillBackgroundCommand",
+    "Description": "Kill a running background command and its process tree.",
+    "JsonSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Task id from StartBackgroundCommand.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    }
+  },
+  {
+    "Name": "ListBackgroundCommands",
+    "Description": "List background commands, newest first.",
+    "JsonSchema": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "Name": "ListDirectory",
+    "Description": "List files and folders directly inside a directory (like ls).",
+    "JsonSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "Directory to list. Default: \u0027.\u0027.",
+          "type": "string",
+          "default": "."
+        },
+        "includeHidden": {
+          "description": "Include hidden entries. Default: false.",
+          "type": "boolean",
+          "default": false
+        },
+        "maxEntries": {
+          "description": "Max entries to return across files and directories. Default: 200.",
+          "type": "integer",
+          "default": 200
+        }
+      }
+    }
+  },
+  {
+    "Name": "ListSubagents",
+    "Description": "List background subagent tasks, newest first. Includes live activity for running tasks.",
+    "JsonSchema": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "Name": "MessageSubagent",
+    "Description": "Send a follow-up instruction to a RUNNING subagent. It is delivered after the subagent finishes its current turn (which can be several tool calls away), so it can steer, correct, or extend the task in flight. Use this instead of cancelling and restarting when the subagent only needs adjustment.",
+    "JsonSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Task id from StartSubagent.",
+          "type": "string"
+        },
+        "message": {
+          "description": "The instruction, correction, or additional context to send.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "message"
+      ]
+    }
+  },
+  {
+    "Name": "NotifyParent",
+    "Description": "Send a message to the parent agent and the user while you are still working. Use ONLY when you are blocked, need a decision, or have important intermediate findings the parent must act on. Do not use for routine progress updates. Replies arrive as follow-up instructions after you finish your current turn.",
+    "JsonSchema": {
+      "type": "object",
+      "properties": {
+        "message": {
+          "description": "What you need: the question, the blocking issue, or the finding. Be specific.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "message"
+      ]
+    }
+  },
+  {
+    "Name": "ReadFile",
+    "Description": "Read a file with line numbers (1-based; offset matches the displayed numbers). Encoding is auto-detected (BOM, else UTF-8). A single call returns at most 2000 lines / 32000 characters; when truncated, the result says where to continue with offset.",
+    "JsonSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "File path, relative to the working directory or absolute.",
+          "type": "string"
+        },
+        "offset": {
+          "description": "1-based first line to read. Default: 1.",
+          "type": "integer",
+          "default": 1
+        },
+        "limit": {
+          "description": "Max lines to return; -1 = up to the per-call cap (2000). Default: -1.",
+          "type": "integer",
+          "default": -1
+        }
+      },
+      "required": [
+        "path"
+      ]
+    }
+  },
+  {
+    "Name": "ResumeSubagent",
+    "Description": "Continue a FINISHED subagent task (completed, failed, or cancelled) with its full history plus new instructions. The continued run reuses the original subagent definition and its persisted session, so it remembers what it did. Returns the new task id.",
+    "JsonSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Task id of the finished subagent to continue.",
+          "type": "string"
+        },
+        "instructions": {
+          "description": "New instructions for the continued run.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "instructions"
+      ]
+    }
+  },
+  {
+    "Name": "StartBackgroundCommand",
+    "Description": "Start a command in the background and return a task id.",
+    "JsonSchema": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "description": "Command to run in the background.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "command"
+      ]
+    }
+  },
+  {
+    "Name": "StartSubagent",
+    "Description": "Start a subagent in the background. Do not poll; the result arrives automatically.",
+    "JsonSchema": {
+      "type": "object",
+      "properties": {
+        "task": {
+          "description": "Self-contained task, including goal and relevant files.",
+          "type": "string"
+        },
+        "agent": {
+          "description": "Subagent name. Omit for the default.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "model": {
+          "description": "Explicit model for THIS run, format \u0022provider:model\u0022 (e.g. \u0022openai:gpt-4o\u0022). Highest priority: overrides the subagent definition\u0027s model and the main model. Omit to inherit the definition\u0027s model, or the main model if the definition has none.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "task"
+      ]
+    }
+  },
+  {
+    "Name": "WebFetch",
+    "Description": "Fetch a web page or HTTP resource with browser-like headers (User-Agent, Accept, Sec-Fetch-*, cookies) so ordinary anti-bot checks accept the request. HTML is converted to readable plain text by default; set raw=true for the original body. Follows redirects and decompresses gzip/br. Use startChar to page through long pages.",
+    "JsonSchema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "description": "Absolute http:// or https:// URL to fetch.",
+          "type": "string"
+        },
+        "raw": {
+          "description": "Return the raw response body instead of extracting text from HTML. Default: false.",
+          "type": "boolean",
+          "default": false
+        },
+        "maxChars": {
+          "description": "Max characters to return (capped at 200000). Default: 20000.",
+          "type": "integer",
+          "default": 20000
+        },
+        "startChar": {
+          "description": "0-based character offset into the extracted body, for paging. Default: 0.",
+          "type": "integer",
+          "default": 0
+        },
+        "headers": {
+          "description": "Optional extra request headers, one per line as \u0027Name: Value\u0027 (e.g. Referer, Cookie, Authorization).",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "url"
+      ]
+    }
+  },
+  {
+    "Name": "WriteFile",
+    "Description": "Write a file, creating parent directories as needed.",
+    "JsonSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "File path, relative to the working directory or absolute.",
+          "type": "string"
+        },
+        "content": {
+          "description": "Full file contents; existing content is replaced.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "content"
+      ]
+    }
+  }
+]

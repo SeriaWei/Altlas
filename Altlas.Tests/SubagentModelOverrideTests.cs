@@ -134,7 +134,7 @@ public class SubagentModelOverrideTests
         var runner = new SubagentRunner((_, _) => Task.FromResult(
             new SubagentRunOutcome("done", 1, 0, TimeSpan.Zero, false)));
         using var mgr = new SubagentManager(runner);
-        var tool = new RunSubagentTool(
+        var tool = new StartSubagentTool(
             new Dictionary<string, SubagentDefinition> { ["test"] = Def() },
             mgr,
             config);
@@ -154,7 +154,7 @@ public class SubagentModelOverrideTests
         var runner = new SubagentRunner((_, _) => Task.FromResult(
             new SubagentRunOutcome("done", 1, 0, TimeSpan.Zero, false)));
         using var mgr = new SubagentManager(runner);
-        var tool = new RunSubagentTool(
+        var tool = new StartSubagentTool(
             new Dictionary<string, SubagentDefinition> { ["test"] = Def() },
             mgr,
             config);

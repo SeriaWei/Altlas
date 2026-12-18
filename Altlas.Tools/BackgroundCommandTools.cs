@@ -6,26 +6,14 @@ using Altlas.Core;
 namespace Altlas.Tools;
 
 /// <summary>
-/// Exposes background command execution to the agent: start a long-running command
-/// without blocking the turn, then poll its output, list running tasks, or kill one.
-///
-/// The heavy lifting (process lifetime, output pumping, tree-kill) lives in
-/// <see cref="BackgroundCommandManager"/>; this class is the tool-facing surface.
-/// Every result starts with a bracketed status line so the console renderer can show
-/// one scannable line per call.
+/// Starts a long-running command detached from the turn and returns its task id.
 /// </summary>
-public sealed class BackgroundCommandTool : IToolFormatter
+public sealed class StartBackgroundCommandTool : ToolBase
 {
-    /// <summary>Maximum characters of output handed back to the model in one poll.</summary>
-    private const int MaxOutputChars = 32_000;
-
-    /// <summary>Upper bound on how long a single poll may block waiting for exit.</summary>
-    private const int MaxWaitSeconds = 300;
-
     private readonly BackgroundCommandManager _manager;
-    private int _sequence;
 
-    public BackgroundCommandTool(BackgroundCommandManager manager)
+    public StartBackgroundCommandTool(BackgroundCommandManager manager)
+        : base("StartBackgroundCommand", nameof(StartBackground))
     {
         _manager = manager;
     }
@@ -37,7 +25,7 @@ public sealed class BackgroundCommandTool : IToolFormatter
         if (string.IsNullOrWhiteSpace(command))
             return "[ERROR] Empty command.";
 
-        var id = NextId();
+        var id = _manager.NextId();
         BackgroundCommand handle;
         try
         {
@@ -49,10 +37,38 @@ public sealed class BackgroundCommandTool : IToolFormatter
         }
 
         var sb = new StringBuilder();
-        sb.AppendLine($"[Started: {id} | pid {SafePid(handle.Process)}] {Summarize(command, 120)}");
+        sb.AppendLine($"[Started: {id} | pid {BackgroundCommandFormat.SafePid(handle.Process)}] {BackgroundCommandFormat.Summarize(command, 120)}");
         sb.AppendLine($"Working directory: {handle.WorkingDirectory}");
         sb.AppendLine("The command is running in the background. Use GetBackgroundCommandOutput with this id to check progress.");
         return sb.ToString();
+    }
+
+    /// <inheritdoc/>
+    public override string FormatCall(ToolCallArguments args) =>
+        args.ShortText("command") ?? ToolDisplay.Generic(args);
+
+    /// <inheritdoc/>
+    public override string FormatResult(object? result) =>
+        BackgroundCommandFormat.FirstLineOrError(result);
+}
+
+/// <summary>
+/// Polls a background command's state and output by id.
+/// </summary>
+public sealed class GetBackgroundCommandOutputTool : ToolBase
+{
+    /// <summary>Maximum characters of output handed back to the model in one poll.</summary>
+    private const int MaxOutputChars = 32_000;
+
+    /// <summary>Upper bound on how long a single poll may block waiting for exit.</summary>
+    private const int MaxWaitSeconds = 300;
+
+    private readonly BackgroundCommandManager _manager;
+
+    public GetBackgroundCommandOutputTool(BackgroundCommandManager manager)
+        : base("GetBackgroundCommandOutput", nameof(Output))
+    {
+        _manager = manager;
     }
 
     [Description("Read a background command's state and output by id.")]
@@ -86,7 +102,7 @@ public sealed class BackgroundCommandTool : IToolFormatter
         }
 
         var sb = new StringBuilder();
-        sb.AppendLine($"[{Describe(command)}] {Summarize(command.Command, 120)}");
+        sb.AppendLine($"[{BackgroundCommandFormat.Describe(command)}] {BackgroundCommandFormat.Summarize(command.Command, 120)}");
 
         AppendSection(sb, "STDOUT", command.Stdout, tail);
         if (!string.IsNullOrEmpty(command.Stderr))
@@ -98,64 +114,7 @@ public sealed class BackgroundCommandTool : IToolFormatter
         return sb.ToString();
     }
 
-    [Description("List background commands, newest first.")]
-    public string List()
-    {
-        var all = _manager.All;
-        if (all.Count == 0)
-            return "[No background commands.]";
-
-        var sb = new StringBuilder();
-        sb.AppendLine($"[Background commands: {all.Count}]");
-        foreach (var command in all)
-        {
-            sb.AppendLine($"- {command.Id} [{DescribeState(command)} | {FormatElapsed(command.ElapsedSeconds)}] {Summarize(command.Command)}");
-        }
-        return sb.ToString();
-    }
-
-    [Description("Kill a running background command and its process tree.")]
-    public string Kill(
-        [Description("Task id from StartBackgroundCommand.")] string id)
-    {
-        if (string.IsNullOrWhiteSpace(id))
-            return "[ERROR] Missing task id.";
-
-        var killed = _manager.Kill(id);
-        return killed
-            ? $"[Killed: {id}] The command's process tree was terminated."
-            : $"[ERROR] No running background command with id '{id}' (already finished or unknown).";
-    }
-
-    [Description("Remove finished background commands from tracking. Running tasks are unaffected.")]
-    public string Cleanup()
-    {
-        var before = _manager.All.Count;
-        _manager.CleanupCompleted();
-        var removed = before - _manager.All.Count;
-        var result = $"[OK] Removed {removed} finished task(s) from tracking; running tasks were left alone.";
-        return result;
-    }
-
-    private string NextId() => $"cmd-{Interlocked.Increment(ref _sequence):000}";
-
-    /// <summary>One-line status used in every result header.</summary>
-    private static string Describe(BackgroundCommand command) =>
-        $"Task: {command.Id} | {DescribeState(command)} | elapsed: {FormatElapsed(command.ElapsedSeconds)}";
-
-    /// <summary>State token alone: <c>running</c>, <c>killed</c>, or <c>exit 0</c>.</summary>
-    private static string DescribeState(BackgroundCommand command) =>
-        command.State switch
-        {
-            BackgroundCommandState.Running => "running",
-            BackgroundCommandState.Killed => "killed",
-            _ => $"exit {command.ExitCode}",
-        };
-
-    private static string FormatElapsed(double seconds) =>
-        seconds < 60 ? $"{seconds:F1}s" : $"{seconds / 60:F1}m";
-
-    private void AppendSection(StringBuilder sb, string title, string text, int tail)
+    private static void AppendSection(StringBuilder sb, string title, string text, int tail)
     {
         if (string.IsNullOrEmpty(text))
             return;
@@ -171,22 +130,157 @@ public sealed class BackgroundCommandTool : IToolFormatter
         sb.AppendLine(body);
     }
 
-    private static string Summarize(string command, int max = 80)
+    /// <inheritdoc/>
+    public override string FormatCall(ToolCallArguments args) =>
+        args.Raw("id") ?? ToolDisplay.Generic(args);
+
+    /// <inheritdoc/>
+    public override string FormatResult(object? result) =>
+        BackgroundCommandFormat.OutputResult(result);
+}
+
+/// <summary>
+/// Lists tracked background commands, newest first.
+/// </summary>
+public sealed class ListBackgroundCommandsTool : ToolBase
+{
+    private readonly BackgroundCommandManager _manager;
+
+    public ListBackgroundCommandsTool(BackgroundCommandManager manager)
+        : base("ListBackgroundCommands", nameof(List))
+    {
+        _manager = manager;
+    }
+
+    [Description("List background commands, newest first.")]
+    public string List()
+    {
+        var all = _manager.All;
+        if (all.Count == 0)
+            return "[No background commands.]";
+
+        var sb = new StringBuilder();
+        sb.AppendLine($"[Background commands: {all.Count}]");
+        foreach (var command in all)
+        {
+            sb.AppendLine($"- {command.Id} [{BackgroundCommandFormat.DescribeState(command)} | {BackgroundCommandFormat.FormatElapsed(command.ElapsedSeconds)}] {BackgroundCommandFormat.Summarize(command.Command)}");
+        }
+        return sb.ToString();
+    }
+
+    /// <inheritdoc/>
+    public override string FormatResult(object? result) =>
+        BackgroundCommandFormat.ListResult(result);
+}
+
+/// <summary>
+/// Kills a running background command and its process tree.
+/// </summary>
+public sealed class KillBackgroundCommandTool : ToolBase
+{
+    private readonly BackgroundCommandManager _manager;
+
+    public KillBackgroundCommandTool(BackgroundCommandManager manager)
+        : base("KillBackgroundCommand", nameof(Kill))
+    {
+        _manager = manager;
+    }
+
+    [Description("Kill a running background command and its process tree.")]
+    public string Kill(
+        [Description("Task id from StartBackgroundCommand.")] string id)
+    {
+        if (string.IsNullOrWhiteSpace(id))
+            return "[ERROR] Missing task id.";
+
+        var killed = _manager.Kill(id);
+        return killed
+            ? $"[Killed: {id}] The command's process tree was terminated."
+            : $"[ERROR] No running background command with id '{id}' (already finished or unknown).";
+    }
+
+    /// <inheritdoc/>
+    public override string FormatCall(ToolCallArguments args) =>
+        args.Raw("id") ?? ToolDisplay.Generic(args);
+
+    /// <inheritdoc/>
+    public override string FormatResult(object? result) =>
+        BackgroundCommandFormat.FirstLineOrError(result);
+}
+
+/// <summary>
+/// Removes finished background commands from tracking.
+/// </summary>
+public sealed class CleanupBackgroundCommandsTool : ToolBase
+{
+    private readonly BackgroundCommandManager _manager;
+
+    public CleanupBackgroundCommandsTool(BackgroundCommandManager manager)
+        : base("CleanupBackgroundCommands", nameof(Cleanup))
+    {
+        _manager = manager;
+    }
+
+    [Description("Remove finished background commands from tracking. Running tasks are unaffected.")]
+    public string Cleanup()
+    {
+        var before = _manager.All.Count;
+        _manager.CleanupCompleted();
+        var removed = before - _manager.All.Count;
+        var result = $"[OK] Removed {removed} finished task(s) from tracking; running tasks were left alone.";
+        return result;
+    }
+
+    /// <inheritdoc/>
+    public override string FormatResult(object? result) =>
+        BackgroundCommandFormat.FirstLineOrError(result);
+}
+
+/// <summary>
+/// Shared formatting helpers for the background command tools.
+/// </summary>
+internal static class BackgroundCommandFormat
+{
+    /// <summary>One-line status used in every result header.</summary>
+    public static string Describe(BackgroundCommand command) =>
+        $"Task: {command.Id} | {DescribeState(command)} | elapsed: {FormatElapsed(command.ElapsedSeconds)}";
+
+    /// <summary>State token alone: <c>running</c>, <c>killed</c>, or <c>exit 0</c>.</summary>
+    public static string DescribeState(BackgroundCommand command) =>
+        command.State switch
+        {
+            BackgroundCommandState.Running => "running",
+            BackgroundCommandState.Killed => "killed",
+            _ => $"exit {command.ExitCode}",
+        };
+
+    public static string FormatElapsed(double seconds) =>
+        seconds < 60 ? $"{seconds:F1}s" : $"{seconds / 60:F1}m";
+
+    public static string Summarize(string command, int max = 80)
     {
         var single = command.Replace('\n', ' ').Replace('\r', ' ').Trim();
         return single.Length <= max ? single : single[..(max - 3)] + "...";
     }
 
-    private static string SafePid(Process process)
+    public static string SafePid(Process process)
     {
         try { return process.HasExited ? "(exited)" : process.Id.ToString(); }
         catch (InvalidOperationException) { return "?"; }
     }
 
-    /// <inheritdoc/>
-    public string FormatResult(object? result)
+    /// <summary>Errors are shown in full; a successful result shows its bracketed header line.</summary>
+    public static string FirstLineOrError(object? result)
     {
-        // One console line: the bracketed status header, then whatever the call is about.
+        var text = result?.ToString() ?? string.Empty;
+        if (text.StartsWith("[ERROR]", StringComparison.Ordinal))
+            return text;
+
+        return text.Split('\n')[0].TrimEnd('\r');
+    }
+
+    public static string OutputResult(object? result)
+    {
         var text = result?.ToString() ?? string.Empty;
         if (text.StartsWith("[ERROR]", StringComparison.Ordinal))
             return text;
@@ -194,20 +288,8 @@ public sealed class BackgroundCommandTool : IToolFormatter
         var lines = text.Split('\n').Select(l => l.TrimEnd('\r')).ToList();
         var header = lines.FirstOrDefault(l => l.StartsWith("[", StringComparison.Ordinal)) ?? string.Empty;
         var command = lines.FirstOrDefault(l => l.StartsWith("Command:", StringComparison.Ordinal));
-        var entries = lines.Where(l => l.StartsWith("- ", StringComparison.Ordinal)).ToList();
 
         var sb = new StringBuilder(header);
-
-        if (entries.Count > 0)
-        {
-            // ListBackgroundCommands: one line per task, capped so it stays scannable.
-            const int max = 3;
-            sb.Append(' ').AppendJoin(" | ", entries.Select(e => e[2..]).Take(max));
-            if (entries.Count > max)
-                sb.Append($" (+{entries.Count - max} more)");
-
-            return sb.ToString();
-        }
 
         if (command is not null)
             sb.Append(' ').Append(command["Command:".Length..].Trim());
@@ -225,6 +307,30 @@ public sealed class BackgroundCommandTool : IToolFormatter
             text.Contains("(no output yet)", StringComparison.Ordinal))
         {
             sb.Append(" (no output)");
+        }
+
+        return sb.ToString();
+    }
+
+    public static string ListResult(object? result)
+    {
+        var text = result?.ToString() ?? string.Empty;
+        if (text.StartsWith("[ERROR]", StringComparison.Ordinal))
+            return text;
+
+        var lines = text.Split('\n').Select(l => l.TrimEnd('\r')).ToList();
+        var header = lines.FirstOrDefault(l => l.StartsWith("[", StringComparison.Ordinal)) ?? string.Empty;
+        var entries = lines.Where(l => l.StartsWith("- ", StringComparison.Ordinal)).ToList();
+
+        var sb = new StringBuilder(header);
+
+        if (entries.Count > 0)
+        {
+            // One line per task, capped so it stays scannable.
+            const int max = 3;
+            sb.Append(' ').AppendJoin(" | ", entries.Select(e => e[2..]).Take(max));
+            if (entries.Count > max)
+                sb.Append($" (+{entries.Count - max} more)");
         }
 
         return sb.ToString();

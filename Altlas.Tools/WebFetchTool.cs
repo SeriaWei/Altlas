@@ -21,8 +21,12 @@ namespace Altlas.Tools;
 /// and the returned text are capped, and long pages can be paged with startChar, so one
 /// fetch never floods the conversation.
 /// </remarks>
-public sealed class WebFetchTool : IToolFormatter
+public sealed class WebFetchTool : ToolBase
 {
+    public WebFetchTool() : base("WebFetch", nameof(Fetch))
+    {
+    }
+
     // Legacy encodings (GBK/GB2312, Shift-JIS, Windows-1252, ...) only resolve once the
     // code-pages provider is registered; without it a Chinese site declared as gb2312
     // would fall back to UTF-8 and come back as mojibake.
@@ -275,7 +279,11 @@ public sealed class WebFetchTool : IToolFormatter
     }
 
     /// <inheritdoc/>
-    public string FormatResult(object? result)
+    public override string FormatCall(ToolCallArguments args) =>
+        args.Raw("url") ?? ToolDisplay.Generic(args);
+
+    /// <inheritdoc/>
+    public override string FormatResult(object? result)
     {
         // One console line: the URL plus the response status. A full body is a
         // conversation payload, not console material (the model already has it).

@@ -66,7 +66,7 @@ public sealed class AgentSessionService : IToolObserver, IDisposable
     /// <summary>Error from the last config-file write, or null when it succeeded.</summary>
     public string? LastConfigWriteError => _runtime.LastConfigWriteError;
 
-    public IReadOnlyList<ToolRegistration> Tools => (IReadOnlyList<ToolRegistration>)_runtime.Tools;
+    public IReadOnlyList<ITool> Tools => (IReadOnlyList<ITool>)_runtime.Tools;
     public IReadOnlyList<string> ModelRefs => _runtime.Config.GetAllModelRefs().ToList();
 
     /// <summary>

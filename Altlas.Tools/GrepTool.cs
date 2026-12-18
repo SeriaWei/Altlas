@@ -12,14 +12,14 @@ namespace Altlas.Tools;
 /// Like <c>rg</c>, the <c>path</c> argument accepts either a directory (searched
 /// recursively) or a single file (searched in isolation).
 /// </remarks>
-public sealed class GrepTool : IToolFormatter
+public sealed class GrepTool : ToolBase
 {
     /// <summary>Maximum characters of a hit or context line echoed to the model.</summary>
     internal const int MaxLineChars = 2000;
 
     private readonly string _workingDirectory;
 
-    public GrepTool(string workingDirectory)
+    public GrepTool(string workingDirectory) : base("Grep", nameof(Search))
     {
         _workingDirectory = workingDirectory;
     }
@@ -275,7 +275,30 @@ public sealed class GrepTool : IToolFormatter
     }
 
     /// <inheritdoc/>
-    public string FormatResult(object? result)
+    public override string FormatCall(ToolCallArguments args)
+    {
+        if (args.Raw("pattern") is not { } pattern)
+            return ToolDisplay.Generic(args);
+
+        return Scope(args) is { } scope ? $"{pattern} ({scope})" : pattern;
+    }
+
+    /// <summary>Non-default search scope, e.g. <c>src/, *.cs</c>.</summary>
+    private string? Scope(ToolCallArguments args)
+    {
+        var parts = new List<string>(2);
+
+        if (args.Path("path", _workingDirectory) is { } path && path != ".")
+            parts.Add(path.EndsWith('/') ? path : path + "/");
+
+        if (args.Raw("include") is { } include && include != "*")
+            parts.Add(include);
+
+        return parts.Count == 0 ? null : string.Join(", ", parts);
+    }
+
+    /// <inheritdoc/>
+    public override string FormatResult(object? result)
     {
         // Single console line: first few matches inline, then an overflow count.
         var str = result?.ToString() ?? "";

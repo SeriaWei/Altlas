@@ -16,7 +16,7 @@ public class ToolRegistryTests
         var tools = ToolRegistry.CreateTools("/tmp");
 
         Assert.Equal(14, tools.Count);
-        var names = tools.Select(t => t.Tool.Name).ToList();
+        var names = tools.Select(t => t.Name).ToList();
         Assert.Contains("ReadFile", names);
         Assert.Contains("WriteFile", names);
         Assert.Contains("EditFile", names);
@@ -40,16 +40,22 @@ public class ToolRegistryTests
 
         var tools = ToolRegistry.CreateTools("/tmp", manager);
 
-        Assert.Contains("StartBackgroundCommand", tools.Select(t => t.Tool.Name));
-        Assert.Single(tools, t => t.Tool.Name == "StartBackgroundCommand");
+        Assert.Contains("StartBackgroundCommand", tools.Select(t => t.Name));
+        Assert.Single(tools, t => t.Name == "StartBackgroundCommand");
     }
 
     [Fact]
-    public void CreateTools_AllToolsAreAITool()
+    public void CreateTools_AllToolsExposeACompleteContract()
     {
         var tools = ToolRegistry.CreateTools("/tmp");
 
-        Assert.All(tools, t => Assert.IsAssignableFrom<AITool>(t.Tool));
+        Assert.All(tools, t =>
+        {
+            Assert.IsAssignableFrom<ITool>(t);
+            Assert.False(string.IsNullOrWhiteSpace(t.Name));
+            Assert.False(string.IsNullOrWhiteSpace(t.Description));
+            Assert.Equal(System.Text.Json.JsonValueKind.Object, t.JsonSchema.ValueKind);
+        });
     }
 
     [Fact]
@@ -57,7 +63,7 @@ public class ToolRegistryTests
     {
         var tools = ToolRegistry.CreateTools("/tmp");
 
-        Assert.All(tools, t => Assert.False(string.IsNullOrWhiteSpace(t.Tool.Description)));
+        Assert.All(tools, t => Assert.False(string.IsNullOrWhiteSpace(t.Description)));
     }
 
     [Fact]
@@ -73,8 +79,7 @@ public class ToolRegistryTests
         Assert.NotEmpty(tools);
         foreach (var tool in tools)
         {
-            var function = Assert.IsAssignableFrom<AIFunction>(tool.Tool);
-            var parameters = function.JsonSchema.GetProperty("properties");
+            var parameters = tool.JsonSchema.GetProperty("properties");
 
             foreach (var parameter in parameters.EnumerateObject())
             {
@@ -82,7 +87,7 @@ public class ToolRegistryTests
                     && !string.IsNullOrWhiteSpace(d.GetString());
                 Assert.True(
                     hasDescription,
-                    $"{function.Name}.{parameter.Name} has no description in its JSON schema. " +
+                    $"{tool.Name}.{parameter.Name} has no description in its JSON schema. " +
                     "Add [Description] to the tool method parameter.");
             }
         }
@@ -92,7 +97,7 @@ public class ToolRegistryTests
     public void CreateTools_SchemaDescriptionsMatchKnownTools()
     {
         var tools = ToolRegistry.CreateTools("/tmp");
-        var readFile = (AIFunction)tools.Single(t => t.Tool.Name == "ReadFile").Tool;
+        var readFile = tools.Single(t => t.Name == "ReadFile");
 
         var parameters = readFile.JsonSchema.GetProperty("properties");
         Assert.Contains("relative to the working directory",
@@ -340,7 +345,7 @@ public class AgentEngineTests
     /// </summary>
     private sealed class TestableEngine : AgentEngine
     {
-        public TestableEngine(IChatClient client, SessionManager session, IList<ToolRegistration> tools)
+        public TestableEngine(IChatClient client, SessionManager session, IList<ITool> tools)
             : base(client, session, tools) { }
 
         public ReasoningEffort ResolveEffortPublic(string effort) => ResolveEffort(effort);

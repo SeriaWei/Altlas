@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using Altlas.Core;
 using Altlas.Core.Subagents;
 
 namespace Altlas.Tools;
@@ -10,17 +11,21 @@ namespace Altlas.Tools;
 /// main agent. Replies arrive as steering instructions after the subagent finishes its
 /// current turn. Only subagents get this tool — the main agent steers with MessageSubagent.
 /// </summary>
-public sealed class NotifyParentTool
+public sealed class NotifyParentTool : ToolBase
 {
     private readonly SubagentTask _task;
 
     /// <summary>
     /// Creates the tool bound to the running task whose subagent may call it.
     /// </summary>
-    public NotifyParentTool(SubagentTask task)
+    public NotifyParentTool(SubagentTask task) : base("NotifyParent", nameof(Notify))
     {
         _task = task ?? throw new ArgumentNullException(nameof(task));
     }
+
+    /// <inheritdoc/>
+    public override string FormatCall(ToolCallArguments args) =>
+        args.ShortText("message") ?? ToolDisplay.Generic(args);
 
     [Description(
         "Send a message to the parent agent and the user while you are still working. " +

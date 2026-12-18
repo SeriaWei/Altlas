@@ -15,14 +15,14 @@ namespace Altlas.Tools;
 /// - A timeout or cancellation kills the whole process tree and returns an error string
 ///   instead of throwing, so the agent turn survives and the model can adapt.
 /// </summary>
-public sealed class ExecuteCommandTool : IToolFormatter
+public sealed class ExecuteCommandTool : ToolBase
 {
     /// <summary>Maximum characters of output handed back to the model.</summary>
     private const int MaxOutputChars = 32_000;
 
     private readonly string _workingDirectory;
 
-    public ExecuteCommandTool(string workingDirectory)
+    public ExecuteCommandTool(string workingDirectory) : base("ExecuteCommand", nameof(Execute))
     {
         _workingDirectory = workingDirectory;
     }
@@ -141,7 +141,11 @@ public sealed class ExecuteCommandTool : IToolFormatter
     }
 
     /// <inheritdoc/>
-    public string FormatResult(object? result)
+    public override string FormatCall(ToolCallArguments args) =>
+        args.ShortText("command") ?? ToolDisplay.Generic(args);
+
+    /// <inheritdoc/>
+    public override string FormatResult(object? result)
     {
         // One console line: exit code, then a preview of stdout, then stderr if any.
         var text = result?.ToString() ?? string.Empty;
@@ -150,7 +154,9 @@ public sealed class ExecuteCommandTool : IToolFormatter
 
         var lines = text.Split('\n').Select(l => l.TrimEnd('\r')).ToList();
         var exitLine = lines.FirstOrDefault(l => l.StartsWith("[ExitCode:", StringComparison.Ordinal)) ?? "[ExitCode: ?]";
-        var exitCode = exitLine[10..^1].Trim();
+        var exitCode = exitLine.Length > 11 && exitLine.EndsWith(']')
+            ? exitLine[10..^1].Trim()
+            : "?";
 
         var stdout = JoinSection(lines, "--- STDOUT ---", "--- STDERR ---");
         var stderr = JoinSection(lines, "--- STDERR ---", null);

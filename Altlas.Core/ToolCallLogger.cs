@@ -6,32 +6,31 @@ using Altlas.Core.Logging;
 namespace Altlas.Core;
 
 /// <summary>
-/// Wraps an AIFunction and reports invocations and results.
+/// Wraps an <see cref="ITool"/> and reports invocations and results.
 ///
 /// Display goes through the <c>onCall</c>/<c>onResult</c> callbacks (kept for callers
 /// that only want console text); structured traffic goes through the optional
 /// <see cref="ToolGuard"/>, which also snapshots files before they change.
-/// If the underlying tool implements <see cref="IToolFormatter"/>, its formatter is used
-/// instead of the generic truncation.
+/// The tool owns its own call/result formatting (<see cref="ITool.FormatCall"/> and
+/// <see cref="ITool.FormatResult"/>), with a generic fallback if formatting fails.
 /// </summary>
 public sealed class ToolCallLogger : DelegatingAIFunction
 {
+    private readonly ITool _tool;
     private readonly Action<string>? _onCall;
     private readonly Action<string>? _onResult;
-    private readonly IToolFormatter? _formatter;
     private readonly ToolGuard? _guard;
 
     public ToolCallLogger(
-        AIFunction innerFunction,
+        ITool tool,
         Action<string>? onCall = null,
         Action<string>? onResult = null,
-        IToolFormatter? formatter = null,
         ToolGuard? guard = null)
-        : base(innerFunction)
+        : base(new ToolFunction(tool))
     {
+        _tool = tool;
         _onCall = onCall;
         _onResult = onResult;
-        _formatter = formatter;
         _guard = guard;
     }
 
@@ -40,10 +39,11 @@ public sealed class ToolCallLogger : DelegatingAIFunction
         CancellationToken ct)
     {
         // --- Notify observers and snapshot files before mutating them ---
+        var callSummary = FormatCallSafe(ToolCallArguments.From(arguments));
         if (_guard is not null)
-            await _guard.BeforeInvokeAsync(Name, arguments, ct);
+            await _guard.BeforeInvokeAsync(_tool.Name, callSummary, arguments, ct);
         else
-            _onCall?.Invoke($"→ {Name}({Summarize(Name, arguments)})");
+            _onCall?.Invoke($"→ {_tool.Name}({callSummary})");
 
         // --- Invoke ---
         var sw = Stopwatch.StartNew();
@@ -67,18 +67,18 @@ public sealed class ToolCallLogger : DelegatingAIFunction
             // parameter the model got wrong.
             Log.Warning("tool",
                 "{0} invocation failed (bad arguments): {1} | sent: {2}",
-                Name,
+                _tool.Name,
                 ex.Message,
                 ToolGuard.DescribeArguments(ToolGuard.ToDictionary(arguments)));
 
-            Report(Name, error, error, sw.Elapsed, ToolOutcome.Error);
+            Report(_tool.Name, error, error, sw.Elapsed, ToolOutcome.Error);
             return error;
         }
         catch (OperationCanceledException)
         {
             sw.Stop();
-            Log.Info("tool", "{0} was cancelled after {1}", Name, FormatElapsed(sw.Elapsed));
-            Report(Name, "cancelled", "cancelled", sw.Elapsed, ToolOutcome.Error);
+            Log.Info("tool", "{0} was cancelled after {1}", _tool.Name, FormatElapsed(sw.Elapsed));
+            Report(_tool.Name, "cancelled", "cancelled", sw.Elapsed, ToolOutcome.Error);
             throw;
         }
         catch (Exception ex)
@@ -87,9 +87,9 @@ public sealed class ToolCallLogger : DelegatingAIFunction
             var error = $"{ex.GetType().Name}: {ex.Message}";
 
             // An escaping tool exception ends the turn, so this is the record of what ran.
-            Log.Error("tool", $"{Name} threw after {FormatElapsed(sw.Elapsed)}", ex);
+            Log.Error("tool", $"{_tool.Name} threw after {FormatElapsed(sw.Elapsed)}", ex);
 
-            Report(Name, error, error, sw.Elapsed, ToolOutcome.Error);
+            Report(_tool.Name, error, error, sw.Elapsed, ToolOutcome.Error);
             throw;
         }
 
@@ -97,14 +97,40 @@ public sealed class ToolCallLogger : DelegatingAIFunction
 
         // --- Result ---
         var outcome = IsErrorResult(result) ? ToolOutcome.Error : ToolOutcome.Success;
-        var display = _formatter?.FormatResult(result) ?? Summarize(result);
+        var display = FormatResultSafe(result);
 
-        // Summary is what the console shows; RawResult is what the model gets. A formatter
-        // may legitimately blank the display for a successful read/write/edit, but the
-        // engine writes RawResult into the session history, so it must keep the real text.
-        Report(Name, display, AsRawText(result), sw.Elapsed, outcome);
+        // Summary is what the console shows; RawResult is what the model gets. A tool may
+        // legitimately blank the display for a successful read/write/edit, but the engine
+        // writes RawResult into the session history, so it must keep the real text.
+        Report(_tool.Name, display, AsRawText(result), sw.Elapsed, outcome);
 
         return result;
+    }
+
+    private string FormatCallSafe(ToolCallArguments arguments)
+    {
+        try
+        {
+            return _tool.FormatCall(arguments) ?? string.Empty;
+        }
+        catch (Exception ex)
+        {
+            Log.Warning("tool", "{0} FormatCall failed: {1}", _tool.Name, ex.Message);
+            return ToolDisplay.Generic(arguments);
+        }
+    }
+
+    private string FormatResultSafe(object? result)
+    {
+        try
+        {
+            return _tool.FormatResult(result) ?? string.Empty;
+        }
+        catch (Exception ex)
+        {
+            Log.Warning("tool", "{0} FormatResult failed: {1}", _tool.Name, ex.Message);
+            return ToolDisplay.SummarizeResult(result);
+        }
     }
 
     private void Report(string toolName, string display, string raw, TimeSpan elapsed, ToolOutcome outcome)
@@ -138,7 +164,7 @@ public sealed class ToolCallLogger : DelegatingAIFunction
     private string BuildInvocationError(ArgumentException ex)
     {
         var sb = new StringBuilder();
-        sb.Append($"[ERROR] Tool '{Name}' invocation failed: {ex.Message}");
+        sb.Append($"[ERROR] Tool '{_tool.Name}' invocation failed: {ex.Message}");
 
         var required = GetRequiredParameters();
         if (required.Count > 0)
@@ -185,13 +211,8 @@ public sealed class ToolCallLogger : DelegatingAIFunction
         return text is not null && text.StartsWith("[ERROR]", StringComparison.Ordinal);
     }
 
-    private static string Summarize(string toolName, AIFunctionArguments? arguments) =>
-        ToolCallDisplay.Summarize(toolName, ToolGuard.ToDictionary(arguments));
-
-    private static string Summarize(object? result) => ToolGuard.SummarizeResult(result);
-
     /// <summary>Generic result summary, exposed for tests.</summary>
-    internal static string SummarizeResult(object? result) => ToolGuard.SummarizeResult(result);
+    internal static string SummarizeResult(object? result) => ToolDisplay.SummarizeResult(result);
 
     internal static string FormatElapsed(TimeSpan elapsed) =>
         elapsed.TotalMilliseconds < 1000

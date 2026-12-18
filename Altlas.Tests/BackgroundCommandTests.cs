@@ -13,20 +13,28 @@ public class BackgroundCommandTests : IDisposable
 {
     private readonly string _testDir;
     private readonly BackgroundCommandManager _manager;
-    private readonly BackgroundCommandTool _tool;
+    private readonly StartBackgroundCommandTool _startTool;
+    private readonly GetBackgroundCommandOutputTool _outputTool;
+    private readonly ListBackgroundCommandsTool _listTool;
+    private readonly KillBackgroundCommandTool _killTool;
+    private readonly CleanupBackgroundCommandsTool _cleanupTool;
 
     public BackgroundCommandTests()
     {
         _testDir = Path.Combine(Path.GetTempPath(), "altlas_bg_" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(_testDir);
         _manager = new BackgroundCommandManager(_testDir);
-        _tool = new BackgroundCommandTool(_manager);
+        _startTool = new StartBackgroundCommandTool(_manager);
+        _outputTool = new GetBackgroundCommandOutputTool(_manager);
+        _listTool = new ListBackgroundCommandsTool(_manager);
+        _killTool = new KillBackgroundCommandTool(_manager);
+        _cleanupTool = new CleanupBackgroundCommandsTool(_manager);
     }
 
     [Fact]
     public void Start_ReportsIdPidAndWorkingDirectory()
     {
-        var result = _tool.StartBackground(Echo("hello"));
+        var result = _startTool.StartBackground(Echo("hello"));
 
         Assert.StartsWith("[Started: cmd-001 | pid ", result);
         Assert.Contains("Working directory: " + Path.GetFullPath(_testDir), result);
@@ -36,7 +44,7 @@ public class BackgroundCommandTests : IDisposable
     [Fact]
     public void Start_EmptyCommand_ReturnsError()
     {
-        var result = _tool.StartBackground("   ");
+        var result = _startTool.StartBackground("   ");
 
         Assert.StartsWith("[ERROR]", result);
         Assert.Empty(_manager.All);
@@ -45,7 +53,7 @@ public class BackgroundCommandTests : IDisposable
     [Fact]
     public async Task Output_UnknownId_PointsAtTheListTool()
     {
-        var result = await _tool.Output("cmd-999");
+        var result = await _outputTool.Output("cmd-999");
 
         Assert.StartsWith("[ERROR]", result);
         Assert.Contains("ListBackgroundCommands", result);
@@ -54,7 +62,7 @@ public class BackgroundCommandTests : IDisposable
     [Fact]
     public async Task Output_MissingId_ReturnsError()
     {
-        var result = await _tool.Output("");
+        var result = await _outputTool.Output("");
 
         Assert.StartsWith("[ERROR] Missing task id.", result);
     }
@@ -62,9 +70,9 @@ public class BackgroundCommandTests : IDisposable
     [Fact]
     public async Task Output_AfterExit_ReportsExitCodeAndStdout()
     {
-        var id = IdOf(_tool.StartBackground(Echo("hello")));
+        var id = IdOf(_startTool.StartBackground(Echo("hello")));
 
-        var result = await _tool.Output(id, waitSeconds: 15);
+        var result = await _outputTool.Output(id, waitSeconds: 15);
 
         Assert.Contains("exit 0", result);
         Assert.Contains("hello", result);
@@ -74,9 +82,9 @@ public class BackgroundCommandTests : IDisposable
     [Fact]
     public async Task Output_CapturesStderr()
     {
-        var id = IdOf(_tool.StartBackground(ToStdErr("boom")));
+        var id = IdOf(_startTool.StartBackground(ToStdErr("boom")));
 
-        var result = await _tool.Output(id, waitSeconds: 15);
+        var result = await _outputTool.Output(id, waitSeconds: 15);
 
         Assert.Contains("--- STDERR ---", result);
         Assert.Contains("boom", result);
@@ -85,9 +93,9 @@ public class BackgroundCommandTests : IDisposable
     [Fact]
     public async Task Output_BeforeAnyOutput_SaysSoExplicitly()
     {
-        var id = IdOf(_tool.StartBackground(LoopForever()));
+        var id = IdOf(_startTool.StartBackground(LoopForever()));
 
-        var result = await _tool.Output(id);
+        var result = await _outputTool.Output(id);
 
         Assert.Contains("running", result);
         Assert.Contains("(no output yet)", result);
@@ -98,11 +106,11 @@ public class BackgroundCommandTests : IDisposable
     [Fact]
     public async Task Output_Tail_ReturnsOnlyTheEndOfOutput()
     {
-        var id = IdOf(_tool.StartBackground(Echo("abcdefghij")));
+        var id = IdOf(_startTool.StartBackground(Echo("abcdefghij")));
 
         // One line of output, so the tail window can only hold its last characters.
-        var full = Section(await _tool.Output(id, waitSeconds: 15), "--- STDOUT ---");
-        var tail = Section(await _tool.Output(id, tail: 3), "--- STDOUT ---");
+        var full = Section(await _outputTool.Output(id, waitSeconds: 15), "--- STDOUT ---");
+        var tail = Section(await _outputTool.Output(id, tail: 3), "--- STDOUT ---");
 
         Assert.Contains("abcdefghij", full);
         Assert.DoesNotContain("abc", tail);
@@ -112,10 +120,10 @@ public class BackgroundCommandTests : IDisposable
     [Fact]
     public async Task Output_WaitSeconds_ReturnsAsSoonAsTheCommandExits()
     {
-        var id = IdOf(_tool.StartBackground(Echo("done")));
+        var id = IdOf(_startTool.StartBackground(Echo("done")));
 
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        await _tool.Output(id, waitSeconds: 30);
+        await _outputTool.Output(id, waitSeconds: 30);
         sw.Stop();
 
         Assert.True(sw.Elapsed < TimeSpan.FromSeconds(15), $"wait did not return early: {sw.Elapsed}");
@@ -124,10 +132,10 @@ public class BackgroundCommandTests : IDisposable
     [Fact]
     public void List_ShowsEveryTrackedTask_NewestFirst()
     {
-        var first = IdOf(_tool.StartBackground(Echo("first")));
-        var second = IdOf(_tool.StartBackground(Echo("second")));
+        var first = IdOf(_startTool.StartBackground(Echo("first")));
+        var second = IdOf(_startTool.StartBackground(Echo("second")));
 
-        var result = _tool.List();
+        var result = _listTool.List();
 
         Assert.Contains("[Background commands: 2]", result);
         Assert.Contains(first, result);
@@ -140,7 +148,7 @@ public class BackgroundCommandTests : IDisposable
     [Fact]
     public void List_WhenNothingTracked_SaysSo()
     {
-        var result = _tool.List();
+        var result = _listTool.List();
 
         Assert.Equal("[No background commands.]", result);
     }
@@ -148,7 +156,7 @@ public class BackgroundCommandTests : IDisposable
     [Fact]
     public async Task Kill_RunningCommand_StopsTheProcess()
     {
-        var id = IdOf(_tool.StartBackground(TickForever()));
+        var id = IdOf(_startTool.StartBackground(TickForever()));
         var command = _manager.Find(id)!;
         await WaitUntil(() => command.Stdout.Contains("tick"), TimeSpan.FromSeconds(10));
 
@@ -166,10 +174,10 @@ public class BackgroundCommandTests : IDisposable
     [Fact]
     public async Task Kill_FinishedCommand_ReportsNothingToKill()
     {
-        var id = IdOf(_tool.StartBackground(Echo("done")));
-        await _tool.Output(id, waitSeconds: 15);
+        var id = IdOf(_startTool.StartBackground(Echo("done")));
+        await _outputTool.Output(id, waitSeconds: 15);
 
-        var result = _tool.Kill(id);
+        var result = _killTool.Kill(id);
 
         Assert.StartsWith("[ERROR]", result);
     }
@@ -177,7 +185,7 @@ public class BackgroundCommandTests : IDisposable
     [Fact]
     public void Kill_UnknownId_ReturnsError()
     {
-        var result = _tool.Kill("cmd-404");
+        var result = _killTool.Kill("cmd-404");
 
         Assert.StartsWith("[ERROR]", result);
     }
@@ -185,11 +193,11 @@ public class BackgroundCommandTests : IDisposable
     [Fact]
     public async Task Cleanup_DropsFinishedTasks_KeepsRunningOnes()
     {
-        var finished = IdOf(_tool.StartBackground(Echo("done")));
-        var running = IdOf(_tool.StartBackground(LoopForever()));
-        await _tool.Output(finished, waitSeconds: 15);
+        var finished = IdOf(_startTool.StartBackground(Echo("done")));
+        var running = IdOf(_startTool.StartBackground(LoopForever()));
+        await _outputTool.Output(finished, waitSeconds: 15);
 
-        var result = _tool.Cleanup();
+        var result = _cleanupTool.Cleanup();
 
         Assert.Contains("Removed 1 finished task(s)", result);
         Assert.Null(_manager.Find(finished));
@@ -209,7 +217,7 @@ public class BackgroundCommandTests : IDisposable
     [Fact]
     public async Task Manager_WaitForExit_KnownId_ReturnsTrueWhenItExits()
     {
-        var id = IdOf(_tool.StartBackground(Echo("done")));
+        var id = IdOf(_startTool.StartBackground(Echo("done")));
 
         var exited = await _manager.WaitForExitAsync(id, TimeSpan.FromSeconds(15));
 
@@ -219,8 +227,8 @@ public class BackgroundCommandTests : IDisposable
     [Fact]
     public async Task Output_FinishedCommand_FreezesElapsedTime()
     {
-        var id = IdOf(_tool.StartBackground(Echo("done")));
-        await _tool.Output(id, waitSeconds: 15);
+        var id = IdOf(_startTool.StartBackground(Echo("done")));
+        await _outputTool.Output(id, waitSeconds: 15);
 
         var command = _manager.Find(id)!;
         var first = command.ElapsedSeconds;
@@ -232,9 +240,9 @@ public class BackgroundCommandTests : IDisposable
     [Fact]
     public async Task Manager_RunningListsOnlyLiveCommands()
     {
-        var finished = IdOf(_tool.StartBackground(Echo("done")));
-        var running = IdOf(_tool.StartBackground(LoopForever()));
-        await _tool.Output(finished, waitSeconds: 15);
+        var finished = IdOf(_startTool.StartBackground(Echo("done")));
+        var running = IdOf(_startTool.StartBackground(LoopForever()));
+        await _outputTool.Output(finished, waitSeconds: 15);
 
         Assert.DoesNotContain(finished, _manager.Running.Select(c => c.Id));
         Assert.Contains(running, _manager.Running.Select(c => c.Id));
@@ -245,7 +253,7 @@ public class BackgroundCommandTests : IDisposable
     [Fact]
     public void Manager_Dispose_KillsEverythingStillTracked()
     {
-        var id = IdOf(_tool.StartBackground(LoopForever()));
+        var id = IdOf(_startTool.StartBackground(LoopForever()));
         var command = _manager.Find(id)!;
 
         _manager.Dispose();
@@ -260,20 +268,21 @@ public class BackgroundCommandTests : IDisposable
         // Proves the JSON schema the model sees (command / id / tail / waitSeconds) really
         // binds to the tool, including the cancellation token the agent run supplies.
         var tools = ToolRegistry.CreateTools(_testDir, _manager);
-        var start = (AIFunction)tools.First(t => t.Tool.Name == "StartBackgroundCommand").Tool;
-        var output = (AIFunction)tools.First(t => t.Tool.Name == "GetBackgroundCommandOutput").Tool;
+        var start = tools.First(t => t.Name == "StartBackgroundCommand");
+        var output = tools.First(t => t.Name == "GetBackgroundCommandOutput");
 
         var started = ToolArguments.AsString(
-            await start.InvokeAsync(new AIFunctionArguments { ["command"] = Echo("hi") }))!;
+            await start.ExecuteAsync(ToolInvocation.From(
+                new AIFunctionArguments { ["command"] = Echo("hi") })))!;
         var id = IdOf(started);
 
         var result = ToolArguments.AsString(
-            await output.InvokeAsync(new AIFunctionArguments
+            await output.ExecuteAsync(ToolInvocation.From(new AIFunctionArguments
             {
                 ["id"] = id,
                 ["tail"] = 0,
                 ["waitSeconds"] = 15,
-            }))!;
+            })))!;
 
         Assert.Contains("exit 0", result);
         Assert.Contains("hi", result);

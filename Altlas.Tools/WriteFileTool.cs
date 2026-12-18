@@ -7,11 +7,11 @@ namespace Altlas.Tools;
 /// <summary>
 /// Writes content to a file, creating directories as needed.
 /// </summary>
-public sealed class WriteFileTool : IToolFormatter
+public sealed class WriteFileTool : ToolBase
 {
     private readonly string _workingDirectory;
 
-    public WriteFileTool(string workingDirectory)
+    public WriteFileTool(string workingDirectory) : base("WriteFile", nameof(Write))
     {
         _workingDirectory = workingDirectory;
     }
@@ -48,7 +48,13 @@ public sealed class WriteFileTool : IToolFormatter
     }
 
     /// <inheritdoc/>
-    public string FormatResult(object? result)
+    public override string FormatCall(ToolCallArguments args) =>
+        args.Path("path", _workingDirectory) is { } path
+            ? ToolDisplay.Join(path, args.SizeHint("content"))
+            : ToolDisplay.Generic(args);
+
+    /// <inheritdoc/>
+    public override string FormatResult(object? result)
     {
         // Show errors, suppress successful writes
         var str = result?.ToString() ?? "";

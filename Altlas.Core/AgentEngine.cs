@@ -122,7 +122,7 @@ public class AgentEngine
     public AgentEngine(
         IChatClient chatClient,
         SessionManager session,
-        IList<ToolRegistration> tools,
+        IList<ITool> tools,
         Action<string>? onToolCall = null,
         Action<string>? onToolResult = null,
         Action<string>? onThinking = null,
@@ -173,22 +173,11 @@ public class AgentEngine
         _recorder = recorder ?? new ToolRecorder();
         _guard.AddObserver(_recorder);
 
-        // Wrap tools with the call logger, passing each tool's formatter
+        // Wrap every tool with the invocation logger; the tool itself owns its
+        // call and result display formatting.
         var wrappedTools = tools
-            .Select(r => (AITool)new ToolCallLogger(
-                (AIFunction)r.Tool,
-                onToolCall,
-                onToolResult,
-                r.Formatter,
-                _guard))
+            .Select(t => (AITool)new ToolCallLogger(t, onToolCall, onToolResult, _guard))
             .ToList();
-
-        // Keep any non-AIFunction tools unwrapped
-        foreach (var r in tools)
-        {
-            if (r.Tool is not AIFunction && !wrappedTools.Contains(r.Tool))
-                wrappedTools.Add(r.Tool);
-        }
 
         var options = new ChatClientAgentOptions
         {

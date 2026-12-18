@@ -7,7 +7,7 @@ namespace Altlas.Tools;
 /// <summary>
 /// Searches for files matching a glob pattern.
 /// </summary>
-public sealed class GlobTool : IToolFormatter
+public sealed class GlobTool : ToolBase
 {
     /// <summary>
     /// Directory names skipped unless the caller opts in: build output and VCS
@@ -18,7 +18,7 @@ public sealed class GlobTool : IToolFormatter
 
     private readonly string _workingDirectory;
 
-    public GlobTool(string workingDirectory)
+    public GlobTool(string workingDirectory) : base("Glob", nameof(Search))
     {
         _workingDirectory = workingDirectory;
     }
@@ -325,7 +325,25 @@ public sealed class GlobTool : IToolFormatter
     private static bool IsSeparator(char c) => c == '/' || c == '\\';
 
     /// <inheritdoc/>
-    public string FormatResult(object? result)
+    public override string FormatCall(ToolCallArguments args)
+    {
+        if (args.Raw("pattern") is not { } pattern)
+            return ToolDisplay.Generic(args);
+
+        return Scope(args) is { } scope ? $"{pattern} ({scope})" : pattern;
+    }
+
+    /// <summary>Non-default search scope, e.g. <c>src/</c>.</summary>
+    private string? Scope(ToolCallArguments args)
+    {
+        if (args.Path("path", _workingDirectory) is { } path && path != ".")
+            return path.EndsWith('/') ? path : path + "/";
+
+        return null;
+    }
+
+    /// <inheritdoc/>
+    public override string FormatResult(object? result)
     {
         // Single console line: a comma-separated preview plus an overflow count.
         var str = result?.ToString() ?? "";

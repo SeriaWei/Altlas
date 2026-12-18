@@ -14,11 +14,11 @@ namespace Altlas.Tools;
 /// content and is immune to line-number drift, while this tool's line numbers
 /// must reflect the current file state.
 /// </remarks>
-public sealed class FilePatchTool : IToolFormatter
+public sealed class FilePatchTool : ToolBase
 {
     private readonly string _workingDirectory;
 
-    public FilePatchTool(string workingDirectory)
+    public FilePatchTool(string workingDirectory) : base("FilePatch", nameof(Patch))
     {
         _workingDirectory = workingDirectory;
     }
@@ -132,7 +132,18 @@ public sealed class FilePatchTool : IToolFormatter
     }
 
     /// <inheritdoc/>
-    public string FormatResult(object? result)
+    public override string FormatCall(ToolCallArguments args)
+    {
+        if (args.Path("path", _workingDirectory) is not { } path)
+            return ToolDisplay.Generic(args);
+
+        var start = args.Int("startLine");
+        var end = args.Int("endLine");
+        return start is null || end is null ? path : $"{path}:{start}-{end}";
+    }
+
+    /// <inheritdoc/>
+    public override string FormatResult(object? result)
     {
         // Show errors, suppress successful patches (the model already knows what
         // changed; consistent with ReadFile/WriteFile/EditFile).

@@ -399,7 +399,7 @@ public class TextToolCallAgentTests
         var engine = new AgentEngine(
             new ScriptedChatClient("let me look" + markup, "the file says: file content"),
             session,
-            new List<ToolRegistration> { new(readFile, null) });
+            new List<ITool> { new FunctionTool(readFile) });
 
         var result = await engine.RunTurnAsync("read a.cs");
 
@@ -431,9 +431,9 @@ public class TextToolCallAgentTests
         var engine = new AgentEngine(
             new ScriptedChatClient("plain answer"),
             new SessionManager(),
-            new List<ToolRegistration>
+            new List<ITool>
             {
-                new(AIFunctionFactory.Create((string path) => "content", "ReadFile"), null),
+                new FunctionTool(AIFunctionFactory.Create((string path) => "content", "ReadFile")),
             });
 
         var result = await engine.RunTurnAsync("hi");

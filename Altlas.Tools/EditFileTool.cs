@@ -16,11 +16,11 @@ namespace Altlas.Tools;
 /// line number, so it stays correct even after earlier edits shifted lines.
 /// <see cref="FilePatchTool"/> exists for rewriting whole known ranges of lines.
 /// </remarks>
-public sealed class EditFileTool : IToolFormatter
+public sealed class EditFileTool : ToolBase
 {
     private readonly string _workingDirectory;
 
-    public EditFileTool(string workingDirectory)
+    public EditFileTool(string workingDirectory) : base("EditFile", nameof(Edit))
     {
         _workingDirectory = workingDirectory;
     }
@@ -126,7 +126,13 @@ public sealed class EditFileTool : IToolFormatter
     }
 
     /// <inheritdoc/>
-    public string FormatResult(object? result)
+    public override string FormatCall(ToolCallArguments args) =>
+        args.Path("path", _workingDirectory) is { } path
+            ? ToolDisplay.Join(path, args.Flag("replaceAll") ? "(all)" : null)
+            : ToolDisplay.Generic(args);
+
+    /// <inheritdoc/>
+    public override string FormatResult(object? result)
     {
         // Show errors, suppress successful edits (the model already knows what
         // changed; consistent with ReadFile/WriteFile).
