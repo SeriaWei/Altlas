@@ -27,12 +27,14 @@ public sealed class ReadFileTool : ToolBase
 
     private const string TruncationMarker = "...[truncated]";
 
-    private readonly string _workingDirectory;
+    private readonly WorkspaceContext _workspace;
 
-    public ReadFileTool(string workingDirectory) : base("ReadFile", nameof(Read))
+    public ReadFileTool(WorkspaceContext workspace) : base("ReadFile", nameof(Read))
     {
-        _workingDirectory = workingDirectory;
+        _workspace = workspace;
     }
+
+    public ReadFileTool(string workingDirectory) : this(new WorkspaceContext(workingDirectory)) { }
 
     [Description("Read a file with line numbers (1-based; offset matches the displayed numbers). Encoding is auto-detected (BOM, else UTF-8). A single call returns at most 2000 lines / 32000 characters; when truncated, the result says where to continue with offset.")]
     public Task<string> Read(
@@ -40,9 +42,7 @@ public sealed class ReadFileTool : ToolBase
         [Description("1-based first line to read. Default: 1.")] int offset = 1,
         [Description("Max lines to return; -1 = up to the per-call cap (2000). Default: -1.")] int limit = -1)
     {
-        var fullPath = Path.IsPathRooted(path)
-            ? path
-            : Path.Combine(_workingDirectory, path);
+        var fullPath = _workspace.Resolve(path);
 
         if (!File.Exists(fullPath))
             return Task.FromResult($"[ERROR] File not found: {fullPath}");
@@ -167,7 +167,7 @@ public sealed class ReadFileTool : ToolBase
     /// <inheritdoc/>
     public override string FormatCall(ToolCallArguments args)
     {
-        if (args.Path("path", _workingDirectory) is not { } path)
+        if (args.Path("path", _workspace.CurrentDirectory) is not { } path)
             return ToolDisplay.Generic(args);
 
         // The line range is a suffix of the path, not a separate field: src/a.cs:100-149.

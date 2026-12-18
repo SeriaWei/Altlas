@@ -38,17 +38,23 @@ public sealed class SubagentFactory
         "CancelSubagent",
         "MessageSubagent",
         "ResumeSubagent",
+        // A subagent shares the workspace context; letting it move the directory would
+        // silently relocate the main agent's tools too.
+        "SwitchWorkingDirectory",
     };
 
     private readonly AppConfig _config;
-    private readonly string _workingDirectory;
+    private readonly WorkspaceContext _workspace;
     private SessionStore? _subagentStore;
 
-    public SubagentFactory(AppConfig config, string workingDirectory)
+    public SubagentFactory(AppConfig config, WorkspaceContext workspace)
     {
         _config = config;
-        _workingDirectory = workingDirectory;
+        _workspace = workspace;
     }
+
+    public SubagentFactory(AppConfig config, string workingDirectory)
+        : this(config, new WorkspaceContext(workingDirectory)) { }
 
     /// <summary>
     /// Invoked before each rate-limit retry of a subagent's model so the front end can
@@ -135,7 +141,7 @@ public sealed class SubagentFactory
             IChatClient? chatClient = null;
             AgentEngine? engine = null;
             SessionManager? session = null;
-            var background = new BackgroundCommandManager(_workingDirectory);
+            var background = new BackgroundCommandManager(_workspace);
 
             try
             {
@@ -155,7 +161,7 @@ public sealed class SubagentFactory
                     SeedFromPreviousRun(session, task, sourceId, subagentModel.Id);
 
                 // Build tools for the subagent (filtered by AllowedTools if specified).
-                var allTools = ToolRegistry.CreateTools(_workingDirectory, background);
+                var allTools = ToolRegistry.CreateTools(_workspace, background);
                 var filteredTools = task.Definition.AllowedTools is { Count: > 0 }
                     ? allTools
                         .Where(t => task.Definition.AllowedTools.Contains(t.Name, StringComparer.OrdinalIgnoreCase))
@@ -175,7 +181,7 @@ public sealed class SubagentFactory
                 var role = string.IsNullOrWhiteSpace(task.Definition.Instructions)
                     ? DefaultInstructions
                     : task.Definition.Instructions;
-                var instructions = AgentInstructions.Compose(_workingDirectory, role);
+                var instructions = AgentInstructions.Compose(_workspace.CurrentDirectory, role);
 
                 // Tool traffic flows to two places: the session (persisted history and
                 // display transcript) and the task (live events for UI observers).
@@ -334,7 +340,7 @@ public sealed class SubagentFactory
     }
 
     private SessionStore GetSubagentStore()
-        => _subagentStore ??= new SessionStore(directory: SessionStore.SubagentDirectory(_workingDirectory));
+        => _subagentStore ??= new SessionStore(directory: SessionStore.SubagentDirectory(_workspace.BaseWorkspace));
 
     /// <summary>
     /// Resolves the model for a run with three-level priority: the per-run override

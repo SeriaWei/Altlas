@@ -18,12 +18,14 @@ namespace Altlas.Tools;
 /// </remarks>
 public sealed class EditFileTool : ToolBase
 {
-    private readonly string _workingDirectory;
+    private readonly WorkspaceContext _workspace;
 
-    public EditFileTool(string workingDirectory) : base("EditFile", nameof(Edit))
+    public EditFileTool(WorkspaceContext workspace) : base("EditFile", nameof(Edit))
     {
-        _workingDirectory = workingDirectory;
+        _workspace = workspace;
     }
+
+    public EditFileTool(string workingDirectory) : this(new WorkspaceContext(workingDirectory)) { }
 
     [Description("Replace an exact string in a file - the preferred way to make a targeted edit. Matching is by content, not line numbers, so earlier edits never invalidate it. Line endings are matched leniently: CRLF and LF are equivalent. Use FilePatch instead to rewrite a whole known range of lines.")]
     public Task<string> Edit(
@@ -32,9 +34,7 @@ public sealed class EditFileTool : ToolBase
         [Description("Replacement text.")] string newString,
         [Description("Replace all matches. Default: false.")] bool replaceAll = false)
     {
-        var fullPath = Path.IsPathRooted(path)
-            ? path
-            : Path.Combine(_workingDirectory, path);
+        var fullPath = _workspace.Resolve(path);
 
         if (!File.Exists(fullPath))
         {
@@ -127,7 +127,7 @@ public sealed class EditFileTool : ToolBase
 
     /// <inheritdoc/>
     public override string FormatCall(ToolCallArguments args) =>
-        args.Path("path", _workingDirectory) is { } path
+        args.Path("path", _workspace.CurrentDirectory) is { } path
             ? ToolDisplay.Join(path, args.Flag("replaceAll") ? "(all)" : null)
             : ToolDisplay.Generic(args);
 

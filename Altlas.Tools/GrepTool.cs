@@ -17,12 +17,14 @@ public sealed class GrepTool : ToolBase
     /// <summary>Maximum characters of a hit or context line echoed to the model.</summary>
     internal const int MaxLineChars = 2000;
 
-    private readonly string _workingDirectory;
+    private readonly WorkspaceContext _workspace;
 
-    public GrepTool(string workingDirectory) : base("Grep", nameof(Search))
+    public GrepTool(WorkspaceContext workspace) : base("Grep", nameof(Search))
     {
-        _workingDirectory = workingDirectory;
+        _workspace = workspace;
     }
+
+    public GrepTool(string workingDirectory) : this(new WorkspaceContext(workingDirectory)) { }
 
     [Description("Search file contents by regex, recursively through subdirectories. Directories named bin, obj, node_modules, and .git are skipped by default. Output: file:line: content.")]
     public Task<string> Search(
@@ -37,9 +39,7 @@ public sealed class GrepTool : ToolBase
         [Description("Optional comma-separated glob patterns to exclude, e.g. '*.g.cs,*.min.js'. A bare pattern such as 'vendor' excludes that name at any depth.")] string? exclude = null,
         [Description("Also search inside bin, obj, node_modules, and .git, which are skipped by default. Default: false.")] bool noDefaultExcludes = false)
     {
-        var searchPath = Path.IsPathRooted(path)
-            ? path
-            : Path.Combine(_workingDirectory, path);
+        var searchPath = _workspace.Resolve(path);
 
         // Accept a single file as well as a directory: `grep pattern file` is the
         // most natural way to search one file, and reporting "Directory not found"
@@ -111,7 +111,7 @@ public sealed class GrepTool : ToolBase
         {
             if (hitCount >= maxResults || (filesOnly && matchedFiles.Count >= maxResults)) break;
 
-            var relativePath = Path.GetRelativePath(_workingDirectory, file).Replace('\\', '/');
+                var relativePath = Path.GetRelativePath(_workspace.CurrentDirectory, file).Replace('\\', '/');
 
             // An explicitly named file is always searched; the include glob only
             // narrows directory enumeration.
@@ -288,7 +288,7 @@ public sealed class GrepTool : ToolBase
     {
         var parts = new List<string>(2);
 
-        if (args.Path("path", _workingDirectory) is { } path && path != ".")
+        if (args.Path("path", _workspace.CurrentDirectory) is { } path && path != ".")
             parts.Add(path.EndsWith('/') ? path : path + "/");
 
         if (args.Raw("include") is { } include && include != "*")

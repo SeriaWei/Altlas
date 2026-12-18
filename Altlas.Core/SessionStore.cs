@@ -21,7 +21,28 @@ public sealed record SessionInfo(
     DateTime UpdatedUtc,
     int MessageCount,
     string Title,
-    bool IsCompacted = false);
+    bool IsCompacted = false,
+    string? BaseWorkspace = null,
+    string? CurrentDirectory = null)
+{
+    /// <summary>
+    /// Directory to switch back to on resume: the session's recorded working directory
+    /// when it still exists, otherwise the base workspace. Null for legacy sessions.
+    /// </summary>
+    public string? ResumeDirectory =>
+        CurrentDirectory is { Length: > 0 } && Directory.Exists(CurrentDirectory)
+            ? CurrentDirectory
+            : BaseWorkspace;
+}
+
+/// <summary>A loaded session plus the directories it was saved with.</summary>
+/// <param name="Session">Restored conversation.</param>
+/// <param name="BaseWorkspace">Base workspace recorded in the file, or null for legacy files.</param>
+/// <param name="CurrentDirectory">Working directory recorded in the file, or null for legacy files.</param>
+public sealed record LoadedSession(
+    SessionManager Session,
+    string? BaseWorkspace,
+    string? CurrentDirectory);
 
 /// <summary>
 /// Persists conversations to <c>~/.altlas/sessions/&lt;workspace&gt;/&lt;id&gt;.jsonl</c> so a session can be
@@ -95,8 +116,14 @@ public sealed class SessionStore
     /// </summary>
     /// <param name="session">Session to persist.</param>
     /// <param name="id">Existing id to overwrite, or null to create a new one.</param>
+    /// <param name="baseWorkspace">Base workspace to record, or null to omit the header.</param>
+    /// <param name="currentDirectory">Working directory to record, or null to omit.</param>
     /// <returns>The session id.</returns>
-    public string Save(SessionManager session, string? id = null)
+    public string Save(
+        SessionManager session,
+        string? id = null,
+        string? baseWorkspace = null,
+        string? currentDirectory = null)
     {
         var sessionId = string.IsNullOrWhiteSpace(id) ? NewId() : id!;
         var now = DateTime.UtcNow;
@@ -155,6 +182,22 @@ public sealed class SessionStore
         var temp = $"{path}.{Guid.NewGuid():N}.tmp";
         using (var writer = new StreamWriter(temp, append: false, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false)))
         {
+            // The header records the directories so /resume can restore the working
+            // context. It is written first and skipped by the message/event readers.
+            if (baseWorkspace is not null || currentDirectory is not null)
+            {
+                var header = new SessionEntry(
+                    0,
+                    null,
+                    null,
+                    now,
+                    Kind: "session",
+                    BaseWorkspace: baseWorkspace,
+                    CurrentDirectory: currentDirectory,
+                    Version: 1);
+                writer.WriteLine(JsonSerializer.Serialize(header, JsonOptions));
+            }
+
             foreach (var entry in entries)
                 writer.WriteLine(JsonSerializer.Serialize(entry, JsonOptions));
             if (checkpoint is not null)
@@ -205,6 +248,17 @@ public sealed class SessionStore
         double compressionThreshold = 0.7,
         int maxContextTokens = 128_000,
         string? modelId = null)
+        => LoadWithMetadata(id, compressionThreshold, maxContextTokens, modelId)?.Session;
+
+    /// <summary>
+    /// Loads a session together with the working directories recorded in its header.
+    /// Returns null when the id is unknown or unreadable.
+    /// </summary>
+    public LoadedSession? LoadWithMetadata(
+        string id,
+        double compressionThreshold = 0.7,
+        int maxContextTokens = 128_000,
+        string? modelId = null)
     {
         var path = Path.Combine(_directory, id + ".jsonl");
         if (!File.Exists(path))
@@ -215,6 +269,8 @@ public sealed class SessionStore
             var messages = new List<ChatMessage>();
             var events = new List<TranscriptEvent>();
             string? summary = null;
+            string? baseWorkspace = null;
+            string? currentDirectory = null;
             var compactionThrough = 0;
             var compressionCount = 0;
             var unreadable = 0;
@@ -244,7 +300,13 @@ public sealed class SessionStore
                 if (entry is null)
                     continue;
 
-                if (string.Equals(entry.Kind, "event", StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(entry.Kind, "session", StringComparison.OrdinalIgnoreCase))
+                {
+                    // Header: directories the session was saved with. Not a message.
+                    baseWorkspace = entry.BaseWorkspace;
+                    currentDirectory = entry.CurrentDirectory;
+                }
+                else if (string.Equals(entry.Kind, "event", StringComparison.OrdinalIgnoreCase))
                 {
                     events.Add(RebuildEvent(entry));
                 }
@@ -280,9 +342,10 @@ public sealed class SessionStore
 
             Log.Debug("session",
                 $"Loaded '{id}' from '{path}': {messages.Count} message(s), {events.Count} event(s)" +
-                (summary is null ? string.Empty : ", compaction checkpoint"));
+                (summary is null ? string.Empty : ", compaction checkpoint") +
+                (currentDirectory is null ? string.Empty : $", cwd '{currentDirectory}'"));
 
-            return session;
+            return new LoadedSession(session, baseWorkspace, currentDirectory);
         }
         catch (IOException ex)
         {
@@ -378,6 +441,8 @@ public sealed class SessionStore
             var count = 0;
             string? title = null;
             var compacted = false;
+            string? baseWorkspace = null;
+            string? currentDirectory = null;
 
             foreach (var line in File.ReadLines(file))
             {
@@ -399,6 +464,13 @@ public sealed class SessionStore
                 if (entry is null)
                     continue;
 
+                if (string.Equals(entry.Kind, "session", StringComparison.OrdinalIgnoreCase))
+                {
+                    baseWorkspace = entry.BaseWorkspace;
+                    currentDirectory = entry.CurrentDirectory;
+                    continue;
+                }
+
                 if (string.Equals(entry.Kind, "event", StringComparison.OrdinalIgnoreCase))
                     continue;
 
@@ -414,7 +486,9 @@ public sealed class SessionStore
                     title = TruncateTitle(entry.Text ?? string.Empty);
             }
 
-            return new SessionInfo(name, file, created, updated, count, title ?? "(empty)", compacted);
+            return new SessionInfo(
+                name, file, created, updated, count, title ?? "(empty)", compacted,
+                baseWorkspace, currentDirectory);
         }
         catch (IOException)
         {
@@ -618,7 +692,10 @@ public sealed class SessionStore
         string? CallId = null,
         List<ContentEntry>? Contents = null,
         int? ThroughIndex = null,
-        int? CompressionCount = null);
+        int? CompressionCount = null,
+        string? BaseWorkspace = null,
+        string? CurrentDirectory = null,
+        int? Version = null);
 
     private sealed record ContentEntry(
         string Type,

@@ -40,25 +40,41 @@ public static class ToolRegistry
         BackgroundCommandManager? backgroundManager = null,
         SubagentManager? subagentManager = null,
         IReadOnlyDictionary<string, SubagentDefinition>? subagentDefinitions = null,
-        AppConfig? config = null)
+        AppConfig? config = null,
+        Action<string>? onWorkingDirectoryChanged = null)
+        => CreateTools(new WorkspaceContext(workingDirectory), backgroundManager, subagentManager,
+            subagentDefinitions, config, onWorkingDirectoryChanged);
+
+    /// <summary>
+    /// Creates all built-in tools bound to a shared <see cref="WorkspaceContext"/>, so a
+    /// later directory switch applies to every tool without rebuilding them.
+    /// </summary>
+    public static IList<ITool> CreateTools(
+        WorkspaceContext workspace,
+        BackgroundCommandManager? backgroundManager = null,
+        SubagentManager? subagentManager = null,
+        IReadOnlyDictionary<string, SubagentDefinition>? subagentDefinitions = null,
+        AppConfig? config = null,
+        Action<string>? onWorkingDirectoryChanged = null)
     {
-        var background = backgroundManager ?? new BackgroundCommandManager(workingDirectory);
+        var background = backgroundManager ?? new BackgroundCommandManager(workspace);
 
         var tools = new List<ITool>
         {
-            new ReadFileTool(workingDirectory),
-            new WriteFileTool(workingDirectory),
-            new EditFileTool(workingDirectory),
-            new FilePatchTool(workingDirectory),
-            new ExecuteCommandTool(workingDirectory),
+            new ReadFileTool(workspace),
+            new WriteFileTool(workspace),
+            new EditFileTool(workspace),
+            new FilePatchTool(workspace),
+            new ExecuteCommandTool(workspace),
             new StartBackgroundCommandTool(background),
             new GetBackgroundCommandOutputTool(background),
             new ListBackgroundCommandsTool(background),
             new KillBackgroundCommandTool(background),
             new CleanupBackgroundCommandsTool(background),
-            new GrepTool(workingDirectory),
-            new GlobTool(workingDirectory),
-            new ListDirectoryTool(workingDirectory),
+            new GrepTool(workspace),
+            new GlobTool(workspace),
+            new ListDirectoryTool(workspace),
+            new SwitchWorkingDirectoryTool(workspace, onWorkingDirectoryChanged),
             new WebFetchTool(),
         };
 

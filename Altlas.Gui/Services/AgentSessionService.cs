@@ -62,6 +62,11 @@ public sealed class AgentSessionService : IToolObserver, IDisposable
     public string ModelDisplayName => _runtime.Model.DisplayName;
     public string? ThinkingEffort => _runtime.ThinkingEffort;
     public string WorkingDirectory => _runtime.WorkingDirectory;
+    public string BaseWorkspace => _runtime.BaseWorkspace;
+
+    /// <summary>Switches the directory tools operate in; sessions still save under the base.</summary>
+    public bool TrySwitchWorkingDirectory(string path, out string? error)
+        => _runtime.TrySwitchWorkingDirectory(path, out error);
 
     /// <summary>Error from the last config-file write, or null when it succeeded.</summary>
     public string? LastConfigWriteError => _runtime.LastConfigWriteError;

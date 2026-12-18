@@ -16,12 +16,14 @@ public sealed class GlobTool : ToolBase
     /// </summary>
     internal static readonly IReadOnlyList<string> DefaultExcludePatterns = new[] { "bin", "obj", "node_modules", ".git" };
 
-    private readonly string _workingDirectory;
+    private readonly WorkspaceContext _workspace;
 
-    public GlobTool(string workingDirectory) : base("Glob", nameof(Search))
+    public GlobTool(WorkspaceContext workspace) : base("Glob", nameof(Search))
     {
-        _workingDirectory = workingDirectory;
+        _workspace = workspace;
     }
+
+    public GlobTool(string workingDirectory) : this(new WorkspaceContext(workingDirectory)) { }
 
     [Description("Find files by glob pattern, recursively through subdirectories (supports **, *, ?, {a,b}). Directories named bin, obj, node_modules, and .git are skipped by default.")]
     public Task<string> Search(
@@ -32,9 +34,7 @@ public sealed class GlobTool : ToolBase
         [Description("Match case-insensitively. Default: true.")] bool ignoreCase = true,
         [Description("Also search inside bin, obj, node_modules, and .git, which are skipped by default. Default: false.")] bool noDefaultExcludes = false)
     {
-        var searchPath = Path.IsPathRooted(path)
-            ? path
-            : Path.Combine(_workingDirectory, path);
+        var searchPath = _workspace.Resolve(path);
 
         if (!Directory.Exists(searchPath))
             return Task.FromResult($"[ERROR] Directory not found: {searchPath}");
@@ -75,7 +75,7 @@ public sealed class GlobTool : ToolBase
             {
                 if (results.Count >= maxResults) break;
 
-                var relativePath = Path.GetRelativePath(_workingDirectory, file)
+                var relativePath = Path.GetRelativePath(_workspace.CurrentDirectory, file)
                     .Replace('\\', '/');
                 if (!isMatch(relativePath)) continue;
                 if (isExcluded is not null && isExcluded(relativePath)) continue;
@@ -336,7 +336,7 @@ public sealed class GlobTool : ToolBase
     /// <summary>Non-default search scope, e.g. <c>src/</c>.</summary>
     private string? Scope(ToolCallArguments args)
     {
-        if (args.Path("path", _workingDirectory) is { } path && path != ".")
+        if (args.Path("path", _workspace.CurrentDirectory) is { } path && path != ".")
             return path.EndsWith('/') ? path : path + "/";
 
         return null;

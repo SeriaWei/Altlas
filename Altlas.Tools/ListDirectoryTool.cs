@@ -13,12 +13,14 @@ namespace Altlas.Tools;
 /// </remarks>
 public sealed class ListDirectoryTool : ToolBase
 {
-    private readonly string _workingDirectory;
+    private readonly WorkspaceContext _workspace;
 
-    public ListDirectoryTool(string workingDirectory) : base("ListDirectory", nameof(List))
+    public ListDirectoryTool(WorkspaceContext workspace) : base("ListDirectory", nameof(List))
     {
-        _workingDirectory = workingDirectory;
+        _workspace = workspace;
     }
+
+    public ListDirectoryTool(string workingDirectory) : this(new WorkspaceContext(workingDirectory)) { }
 
     [Description("List files and folders directly inside a directory (like ls).")]
     public Task<string> List(
@@ -26,9 +28,7 @@ public sealed class ListDirectoryTool : ToolBase
         [Description("Include hidden entries. Default: false.")] bool includeHidden = false,
         [Description("Max entries to return across files and directories. Default: 200.")] int maxEntries = 200)
     {
-        var searchPath = Path.IsPathRooted(path)
-            ? path
-            : Path.Combine(_workingDirectory, path);
+        var searchPath = _workspace.Resolve(path);
 
         // Accept a file as well: the parameter is described as a directory, but
         // pointing it at a file is a natural way to inspect one file, and the old
@@ -174,7 +174,7 @@ public sealed class ListDirectoryTool : ToolBase
     /// <inheritdoc/>
     public override string FormatCall(ToolCallArguments args) =>
         // The current directory is the whole point of the call only when it differs.
-        args.Path("path", _workingDirectory) is { } path && path != "." ? path : string.Empty;
+        args.Path("path", _workspace.CurrentDirectory) is { } path && path != "." ? path : string.Empty;
 
     /// <inheritdoc/>
     public override string FormatResult(object? result)

@@ -35,14 +35,14 @@ public sealed class AgentRuntime : IDisposable
         Config = config;
         ConfigLocation = configLocation;
         Credentials = credentials;
-        WorkingDirectory = workingDirectory;
+        Workspace = new WorkspaceContext(workingDirectory);
         _toolObserver = toolObserver;
 
         // Owned here so Dispose can stop background tasks when the CLI exits.
-        Background = new BackgroundCommandManager(workingDirectory);
+        Background = new BackgroundCommandManager(Workspace);
 
         // Build subagent infrastructure via the factory
-        _subagentFactory = new SubagentFactory(config, workingDirectory)
+        _subagentFactory = new SubagentFactory(config, Workspace)
         {
             OnRateLimitRetry = onRateLimitRetry,
         };
@@ -50,9 +50,11 @@ public sealed class AgentRuntime : IDisposable
         var subagentRunner = _subagentFactory.BuildRunner();
         Subagents = new SubagentManager(subagentRunner);
 
-        Tools = ToolRegistry.CreateTools(workingDirectory, Background, Subagents, subagentDefinitions, config);
+        Tools = ToolRegistry.CreateTools(
+            Workspace, Background, Subagents, subagentDefinitions, config,
+            onWorkingDirectoryChanged: OnWorkingDirectoryChangedByTool);
         _snapshots = new FileSnapshotStore();
-        _store = new SessionStore(workspaceDirectory: workingDirectory);
+        _store = new SessionStore(workspaceDirectory: Workspace.BaseWorkspace);
 
         // Tools run without confirmation; snapshots make the turn reversible with /undo.
         Guard = new ToolGuard(_snapshots, ResolvePath)
@@ -94,7 +96,15 @@ public sealed class AgentRuntime : IDisposable
     public AppConfig Config { get; }
     public ConfigLocation ConfigLocation { get; }
     public CredentialResolution Credentials { get; }
-    public string WorkingDirectory { get; }
+
+    /// <summary>Shared directory context: base workspace (sessions) and current directory (tools).</summary>
+    public WorkspaceContext Workspace { get; }
+
+    /// <summary>Directory the process started in; sessions are partitioned by it.</summary>
+    public string BaseWorkspace => Workspace.BaseWorkspace;
+
+    /// <summary>Directory tools currently operate in; can change at run time.</summary>
+    public string WorkingDirectory => Workspace.CurrentDirectory;
     public IList<ITool> Tools { get; }
     public FileSnapshotStore Snapshots => _snapshots;
     public SessionStore Store => _store;
@@ -257,6 +267,24 @@ public sealed class AgentRuntime : IDisposable
         return true;
     }
 
+    /// <summary>
+    /// Switches the directory tools operate in, keeping the base workspace (and therefore
+    /// the session store) unchanged. Reloads AGENTS.md and rebuilds the engine so the
+    /// system instructions describe the new directory.
+    /// </summary>
+    public bool TrySwitchWorkingDirectory(string path, out string? error)
+    {
+        if (!Workspace.TrySet(path, out error))
+            return false;
+
+        Instructions = ComposeInstructions();
+        BuildEngine();
+
+        Log.Info("runtime", $"Working directory switched to '{Workspace.CurrentDirectory}'");
+        error = null;
+        return true;
+    }
+
     /// <summary>Re-reads AGENTS.md and rebuilds the engine with the new instructions.</summary>
     public AgentsMdReport ReloadInstructions()
     {
@@ -312,7 +340,7 @@ public sealed class AgentRuntime : IDisposable
     /// </summary>
     public bool ResumeSession(string id)
     {
-        var loaded = _store.Load(
+        var loaded = _store.LoadWithMetadata(
             id,
             Config.CompressionThreshold,
             Model.EffectiveMaxContextTokens,
@@ -323,11 +351,17 @@ public sealed class AgentRuntime : IDisposable
             return false;
         }
 
-        Session = loaded;
+        Session = loaded.Session;
         _transcriptObserver.Session = Session;
         SessionId = id;
         _snapshots.Clear();
+
+        // Put the tools back in the directory the session was saved in. A worktree that
+        // has since been removed falls back to the base workspace instead of failing.
+        RestoreWorkingDirectory(loaded);
+
         _resetAgentSession = true;
+        Instructions = ComposeInstructions();
         BuildEngine();
 
         Log.Info("runtime",
@@ -341,20 +375,54 @@ public sealed class AgentRuntime : IDisposable
     /// <summary>Persists the current session and returns its id.</summary>
     public string SaveSession(string? id = null)
     {
-        SessionId = _store.Save(Session, id ?? SessionId);
+        SessionId = _store.Save(
+            Session,
+            id ?? SessionId,
+            BaseWorkspace,
+            Workspace.CurrentDirectory);
         Log.Info("runtime",
-            $"Session saved as '{SessionId}': {Session.OriginalHistory.Count} message(s)");
+            $"Session saved as '{SessionId}': {Session.OriginalHistory.Count} message(s), " +
+            $"cwd '{Workspace.CurrentDirectory}'");
         return SessionId;
+    }
+
+    /// <summary>
+    /// Applied after the model's SwitchWorkingDirectory tool moves the tools: rebuilds the
+    /// instructions for the new directory. The current turn keeps the instructions it
+    /// started with; the next request uses the new ones.
+    /// </summary>
+    private void OnWorkingDirectoryChangedByTool(string directory)
+    {
+        Instructions = ComposeInstructions();
+        BuildEngine();
+        Log.Info("runtime", $"Instructions reloaded after tool switched the working directory to '{directory}'");
+    }
+
+    /// <summary>
+    /// Restores the working directory recorded in a session. Missing directories (a cleaned
+    /// up worktree) or legacy sessions without a header leave the current directory intact.
+    /// </summary>
+    private void RestoreWorkingDirectory(LoadedSession loaded)
+    {
+        if (loaded.CurrentDirectory is not { Length: > 0 } directory)
+            return;
+
+        if (Workspace.TrySet(directory, out _))
+        {
+            Log.Info("runtime", $"Session working directory restored: '{directory}'");
+            return;
+        }
+
+        Log.Warning("runtime",
+            $"Session working directory '{directory}' no longer exists; falling back to '{BaseWorkspace}'");
+        Workspace.TrySet(BaseWorkspace, out _);
     }
 
     /// <summary>Composes the system instructions: AGENTS.md, the runtime environment block, and the subagent catalogue.</summary>
     private string ComposeInstructions() =>
         AgentInstructions.Compose(WorkingDirectory, _subagentFactory.BuildDelegationInstructions());
 
-    private string ResolvePath(string path) =>
-        System.IO.Path.IsPathRooted(path)
-            ? path
-            : System.IO.Path.GetFullPath(System.IO.Path.Combine(WorkingDirectory, path));
+    private string ResolvePath(string path) => Workspace.Resolve(path);
 
     /// <summary>
     /// Runs a config-file write, keeping the failure out of the caller's way: the

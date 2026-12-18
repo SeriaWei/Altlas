@@ -16,12 +16,14 @@ namespace Altlas.Tools;
 /// </remarks>
 public sealed class FilePatchTool : ToolBase
 {
-    private readonly string _workingDirectory;
+    private readonly WorkspaceContext _workspace;
 
-    public FilePatchTool(string workingDirectory) : base("FilePatch", nameof(Patch))
+    public FilePatchTool(WorkspaceContext workspace) : base("FilePatch", nameof(Patch))
     {
-        _workingDirectory = workingDirectory;
+        _workspace = workspace;
     }
+
+    public FilePatchTool(string workingDirectory) : this(new WorkspaceContext(workingDirectory)) { }
 
     [Description("Replace a 1-based, inclusive range of lines with new content - for rewriting a whole known block of lines (e.g., a full function). Prefer EditFile for smaller edits; line numbers must reflect the current file and drift after any insertion or deletion.")]
     public Task<string> Patch(
@@ -30,9 +32,7 @@ public sealed class FilePatchTool : ToolBase
         [Description("Last line to replace (1-based, inclusive). Must be >= startLine.")] int endLine,
         [Description("Replacement lines separated by '\\n' (CRLF is also accepted). Other lines are kept.")] string newContent)
     {
-        var fullPath = Path.IsPathRooted(path)
-            ? path
-            : Path.Combine(_workingDirectory, path);
+        var fullPath = _workspace.Resolve(path);
 
         if (!File.Exists(fullPath))
         {
@@ -134,7 +134,7 @@ public sealed class FilePatchTool : ToolBase
     /// <inheritdoc/>
     public override string FormatCall(ToolCallArguments args)
     {
-        if (args.Path("path", _workingDirectory) is not { } path)
+        if (args.Path("path", _workspace.CurrentDirectory) is not { } path)
             return ToolDisplay.Generic(args);
 
         var start = args.Int("startLine");

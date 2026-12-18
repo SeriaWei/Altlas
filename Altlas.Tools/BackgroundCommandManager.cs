@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
+using Altlas.Core;
 using Altlas.Core.Logging;
 
 namespace Altlas.Tools;
@@ -228,14 +229,16 @@ public sealed class BackgroundCommand
 public sealed class BackgroundCommandManager : IDisposable
 {
     private readonly ConcurrentDictionary<string, BackgroundCommand> _commands = new();
-    private readonly string _workingDirectory;
+    private readonly WorkspaceContext _workspace;
     private long _sequence;
     private int _idSequence;
 
-    public BackgroundCommandManager(string workingDirectory)
+    public BackgroundCommandManager(WorkspaceContext workspace)
     {
-        _workingDirectory = workingDirectory;
+        _workspace = workspace;
     }
+
+    public BackgroundCommandManager(string workingDirectory) : this(new WorkspaceContext(workingDirectory)) { }
 
     /// <summary>Allocates the next short task id (cmd-001, cmd-002, ...).</summary>
     internal string NextId() => $"cmd-{Interlocked.Increment(ref _idSequence):000}";
@@ -469,8 +472,9 @@ public sealed class BackgroundCommandManager : IDisposable
     {
         try
         {
-            return System.IO.Directory.Exists(_workingDirectory)
-                ? System.IO.Path.GetFullPath(_workingDirectory)
+            var directory = _workspace.CurrentDirectory;
+            return System.IO.Directory.Exists(directory)
+                ? System.IO.Path.GetFullPath(directory)
                 : Environment.CurrentDirectory;
         }
         catch (ArgumentException)

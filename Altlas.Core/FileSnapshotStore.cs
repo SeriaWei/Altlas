@@ -41,6 +41,11 @@ public sealed class FileSnapshotStore
             if (turn.Files.Any(f => f.Path == path))
                 return;
 
+            // A directory (for example the target of SwitchWorkingDirectory) is not a
+            // file snapshot: recording it as "created" would make /undo try to delete it.
+            if (Directory.Exists(path))
+                return;
+
             if (!File.Exists(path))
             {
                 turn.Files.Add(new FileSnapshot(path, Existed: false, Content: null));

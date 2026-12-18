@@ -102,6 +102,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         new("compact", "[focus]", "Compress the conversation now (alias: compress)"),
         new("undo", "", "Undo the file changes of the last turn (alias: revert)"),
         new("agents", "", "Reload instructions from AGENTS.md"),
+        new("cwd", "[path]", "Show or switch the working directory (alias: cd)"),
         new("config", "", "Show the active configuration"),
         new("exit", "", "Exit Altlas (alias: quit)"),
     ];
@@ -681,7 +682,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _currentAssistant = null;
         LoadSession(_service.Runtime.Session);
 
-        Items.Add(new SystemMessageItem($"Resumed {row.Id} · {_service.Runtime.Session.OriginalHistory.Count} message(s).",
+        Items.Add(new SystemMessageItem(
+            $"Resumed {row.Id} · {_service.Runtime.Session.OriginalHistory.Count} message(s) · cwd {_service.WorkingDirectory}",
             SystemNoticeKind.Success));
         ScrollToEndRequested?.Invoke();
     }
@@ -1132,6 +1134,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
             case "instructions":
                 ReloadInstructions();
                 break;
+            case "cwd":
+            case "cd":
+            case "directory":
+                SwitchWorkingDirectory(parts.Length > 1 ? string.Join(' ', parts[1..]) : null);
+                break;
             case "config":
             case "settings":
                 if (_service is not null)
@@ -1150,8 +1157,41 @@ public partial class MainViewModel : ObservableObject, IDisposable
     }
 
     private string HelpText() =>
-        "Commands: /help /clear /model [ref] /thinking [level] /compact [focus] /undo /agents /config /exit\n" +
+        "Commands: /help /clear /model [ref] /thinking [level] /compact [focus] /undo /agents /cwd [path] /config /exit\n" +
         "Anything else is sent to the model.";
+
+    private void SwitchWorkingDirectory(string? path)
+    {
+        if (_service is null) return;
+
+        if (IsBusy)
+        {
+            Items.Add(new SystemMessageItem(
+                "Wait for the current turn to finish before switching the working directory.",
+                SystemNoticeKind.Warning));
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            Items.Add(new SystemMessageItem(
+                $"Working directory: {_service.WorkingDirectory}\nBase workspace: {_service.BaseWorkspace}",
+                SystemNoticeKind.Info));
+            return;
+        }
+
+        if (!_service.TrySwitchWorkingDirectory(path, out var error))
+        {
+            Items.Add(new SystemMessageItem(error ?? $"Could not switch to '{path}'.", SystemNoticeKind.Error));
+            return;
+        }
+
+        var outside = !_service.Runtime.Workspace.IsWithinBase(_service.WorkingDirectory);
+        Items.Add(new SystemMessageItem(
+            $"Working directory: {_service.WorkingDirectory}" +
+            (outside ? " (outside the base workspace - sessions still save under the base)" : ""),
+            SystemNoticeKind.Success));
+    }
 
     private string ConfigText()
     {
@@ -1159,6 +1199,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         var rows = s.Runtime.Credentials.Reports.Select(r => $"  {r.ProviderId}: {r.Source}");
         return $"config: {s.Runtime.ConfigLocation.Path}\n" +
                $"working dir: {s.WorkingDirectory}\n" +
+               $"base dir: {s.BaseWorkspace}\n" +
                $"sessions: {s.Runtime.Store.DirectoryPath}\n" +
                $"providers:\n{string.Join("\n", rows)}";
     }

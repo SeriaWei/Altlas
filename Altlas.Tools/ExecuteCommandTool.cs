@@ -20,12 +20,14 @@ public sealed class ExecuteCommandTool : ToolBase
     /// <summary>Maximum characters of output handed back to the model.</summary>
     private const int MaxOutputChars = 32_000;
 
-    private readonly string _workingDirectory;
+    private readonly WorkspaceContext _workspace;
 
-    public ExecuteCommandTool(string workingDirectory) : base("ExecuteCommand", nameof(Execute))
+    public ExecuteCommandTool(WorkspaceContext workspace) : base("ExecuteCommand", nameof(Execute))
     {
-        _workingDirectory = workingDirectory;
+        _workspace = workspace;
     }
+
+    public ExecuteCommandTool(string workingDirectory) : this(new WorkspaceContext(workingDirectory)) { }
 
     [Description("Run a shell command and return stdout/stderr.")]
     public async Task<string> Execute(
@@ -300,8 +302,9 @@ public sealed class ExecuteCommandTool : ToolBase
     {
         try
         {
-            return System.IO.Directory.Exists(_workingDirectory)
-                ? System.IO.Path.GetFullPath(_workingDirectory)
+            var directory = _workspace.CurrentDirectory;
+            return System.IO.Directory.Exists(directory)
+                ? System.IO.Path.GetFullPath(directory)
                 : Environment.CurrentDirectory;
         }
         catch (ArgumentException)

@@ -9,21 +9,21 @@ namespace Altlas.Tools;
 /// </summary>
 public sealed class WriteFileTool : ToolBase
 {
-    private readonly string _workingDirectory;
+    private readonly WorkspaceContext _workspace;
 
-    public WriteFileTool(string workingDirectory) : base("WriteFile", nameof(Write))
+    public WriteFileTool(WorkspaceContext workspace) : base("WriteFile", nameof(Write))
     {
-        _workingDirectory = workingDirectory;
+        _workspace = workspace;
     }
+
+    public WriteFileTool(string workingDirectory) : this(new WorkspaceContext(workingDirectory)) { }
 
     [Description("Write a file, creating parent directories as needed.")]
     public Task<string> Write(
         [Description("File path, relative to the working directory or absolute.")] string path,
         [Description("Full file contents; existing content is replaced.")] string content)
     {
-        var fullPath = Path.IsPathRooted(path)
-            ? path
-            : Path.Combine(_workingDirectory, path);
+        var fullPath = _workspace.Resolve(path);
 
         try
         {
@@ -49,7 +49,7 @@ public sealed class WriteFileTool : ToolBase
 
     /// <inheritdoc/>
     public override string FormatCall(ToolCallArguments args) =>
-        args.Path("path", _workingDirectory) is { } path
+        args.Path("path", _workspace.CurrentDirectory) is { } path
             ? ToolDisplay.Join(path, args.SizeHint("content"))
             : ToolDisplay.Generic(args);
 

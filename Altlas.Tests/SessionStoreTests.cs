@@ -223,6 +223,68 @@ public class SessionStoreTests : IDisposable
         Assert.True(info.IsCompacted);
     }
 
+    [Fact]
+    public void Save_Then_LoadWithMetadata_RestoresDirectories()
+    {
+        var store = new SessionStore(_directory.Path);
+        var session = new SessionManager();
+        session.AddUserMessage("hello");
+
+        store.Save(session, "with-cwd", _directory.Path, _directory.Path);
+
+        var loaded = store.LoadWithMetadata("with-cwd");
+
+        Assert.NotNull(loaded);
+        Assert.Equal(_directory.Path, loaded!.BaseWorkspace);
+        Assert.Equal(_directory.Path, loaded.CurrentDirectory);
+        Assert.Single(loaded.Session.OriginalHistory);
+    }
+
+    [Fact]
+    public void List_ExposesRecordedDirectories()
+    {
+        var store = new SessionStore(_directory.Path);
+        var session = new SessionManager();
+        session.AddUserMessage("hello");
+
+        store.Save(session, "listed", _directory.Path, _directory.Path);
+
+        var info = Assert.Single(store.List());
+        Assert.Equal(_directory.Path, info.BaseWorkspace);
+        Assert.Equal(_directory.Path, info.CurrentDirectory);
+        Assert.Equal(1, info.MessageCount);
+    }
+
+    [Fact]
+    public void ResumeDirectory_FallsBackToBase_WhenCurrentDirectoryIsGone()
+    {
+        var store = new SessionStore(_directory.Path);
+        var session = new SessionManager();
+        session.AddUserMessage("hello");
+
+        var missing = Path.Combine(_directory.Path, "removed-worktree");
+        store.Save(session, "gone", _directory.Path, missing);
+
+        var info = Assert.Single(store.List());
+        Assert.Equal(missing, info.CurrentDirectory);
+        Assert.Equal(_directory.Path, info.ResumeDirectory);
+    }
+
+    [Fact]
+    public void Load_LegacyFileWithoutHeader_HasNoDirectories()
+    {
+        var store = new SessionStore(_directory.Path);
+        var session = new SessionManager();
+        session.AddUserMessage("legacy");
+
+        store.Save(session, "legacy");
+
+        var loaded = store.LoadWithMetadata("legacy");
+        Assert.NotNull(loaded);
+        Assert.Null(loaded!.BaseWorkspace);
+        Assert.Null(loaded.CurrentDirectory);
+    }
+
     private sealed class FixedChatClient(string response) : IChatClient
     {
         public Task<ChatResponse> GetResponseAsync(
@@ -334,6 +396,19 @@ public class FileSnapshotTests
         store.Capture(path);
 
         Assert.Empty(store.UndoableFiles);
+    }
+
+    [Fact]
+    public void Capture_Directory_IsIgnored()
+    {
+        using var directory = TempDirectory.Create();
+
+        var store = new FileSnapshotStore();
+        store.BeginTurn();
+        store.Capture(directory.Path);
+
+        Assert.Empty(store.UndoableFiles);
+        Assert.True(Directory.Exists(directory.Path));
     }
 
     [Fact]

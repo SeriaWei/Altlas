@@ -331,6 +331,7 @@ public static class CommandLibrary
                     $"Resumed session {id}: {resumed.OriginalHistory.Count} message(s), " +
                     $"~{resumed.EstimatedTokens:N0} tokens" +
                     (resumed.IsCompressed ? ", summary active" : ""));
+                ctx.Renderer.Info($"Working directory: {ctx.Runtime.WorkingDirectory}");
                 ctx.Renderer.RenderSession(ctx.Runtime.Session);
                 return Task.FromResult(CommandOutcome.Continue);
             },
@@ -346,6 +347,34 @@ public static class CommandLibrary
                 PrintSessions(ctx);
                 return Task.FromResult(CommandOutcome.Continue);
             }));
+
+        registry.Register(new Command(
+            "cwd", ["cd", "directory"],
+            "Show or switch the working directory",
+            "[path]",
+            ctx =>
+            {
+                if (ctx.Arguments.Count == 0)
+                {
+                    ctx.Renderer.WriteLine($"  working dir : {ctx.Runtime.WorkingDirectory}");
+                    ctx.Renderer.WriteLine($"  base dir    : {ctx.Runtime.BaseWorkspace}");
+                    return Task.FromResult(CommandOutcome.Continue);
+                }
+
+                var target = string.Join(' ', ctx.Arguments);
+                if (!ctx.Runtime.TrySwitchWorkingDirectory(target, out var error))
+                {
+                    ctx.Renderer.Error(error ?? $"Could not switch to '{target}'.");
+                    return Task.FromResult(CommandOutcome.Continue);
+                }
+
+                ctx.Renderer.Success($"Working directory: {ctx.Runtime.WorkingDirectory}");
+                if (!ctx.Runtime.Workspace.IsWithinBase(ctx.Runtime.WorkingDirectory))
+                    ctx.Renderer.Info("(outside the base workspace - sessions still save under the base)");
+
+                return Task.FromResult(CommandOutcome.Continue);
+            },
+            word => Array.Empty<string>()));
 
         registry.Register(new Command(
             "config", ["settings"],
