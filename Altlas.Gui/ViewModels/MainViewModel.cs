@@ -23,6 +23,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private DispatcherTimer? _flushTimer;
     private DispatcherTimer? _statusTimer;
 
+    /// <summary>Drives the live seconds on the newest rate-limit notice.</summary>
+    private DispatcherTimer? _retryCountdown;
+    private SystemMessageItem? _retryCountdownItem;
+    private RateLimitRetryInfo? _retryCountdownInfo;
+    private bool _disposed;
+
     // Completed subagent results and mid-run help requests waiting to be injected into
     // the main conversation. Delivery starts a new turn, so it is deferred while a turn
     // is already running.
@@ -174,7 +180,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 onRateLimitRetry: info => relay?.Invoke(info));
             var service = new AgentSessionService(runtime);
             var vm = new MainViewModel(service);
-            relay = info => vm.AddSystemNotice(info.ToNotice(), SystemNoticeKind.Warning);
+            relay = info => vm.AddRateLimitNotice(info);
             vm.Initialize();
             return vm;
         }
@@ -240,6 +246,85 @@ public partial class MainViewModel : ObservableObject, IDisposable
     /// </summary>
     public void AddSystemNotice(string text, SystemNoticeKind kind) => OnUi(() =>
         Items.Add(new SystemMessageItem(text, kind)));
+
+    /// <summary>
+    /// Adds a rate-limit notice whose text ticks down the remaining seconds on a timer, so the
+    /// wait is visibly counting rather than a frozen "retry 1/5 in 5s". Replaces any countdown
+    /// already running (consecutive retries supersede each other), settling the old notice on
+    /// its full-delay wording so it does not linger on a stale partial second. The timer is
+    /// re-armed for the next whole-second boundary instead of polling, so it wakes once per
+    /// visible tick.
+    /// </summary>
+    public void AddRateLimitNotice(RateLimitRetryInfo info) => OnUi(() =>
+    {
+        FinishRetryCountdown();
+
+        if (_disposed)
+            return;
+
+        var item = new SystemMessageItem(info.ToNotice(), SystemNoticeKind.Warning);
+        Items.Add(item);
+
+        var now = DateTimeOffset.UtcNow;
+        var deadline = now + info.Delay;
+
+        var timer = new DispatcherTimer();
+        _retryCountdown = timer;
+        _retryCountdownItem = item;
+        _retryCountdownInfo = info;
+
+        void ScheduleNext(DateTimeOffset at)
+        {
+            var delay = RateLimitCountdown.DelayUntilNextTick(deadline, at);
+            if (delay <= TimeSpan.Zero)
+            {
+                FinishRetryCountdown();
+                return;
+            }
+
+            // A few milliseconds past the boundary so the tick lands on the new whole
+            // second instead of firing just before it and seeing the same reading.
+            timer.Interval = delay + TimeSpan.FromMilliseconds(20);
+        }
+
+        timer.Tick += (_, _) =>
+        {
+            if (!ReferenceEquals(_retryCountdown, timer))
+            {
+                timer.Stop();
+                return;
+            }
+
+            var at = DateTimeOffset.UtcNow;
+            if (RateLimitCountdown.Remaining(deadline, at) <= TimeSpan.Zero)
+            {
+                FinishRetryCountdown();
+                return;
+            }
+
+            item.Text = RateLimitCountdown.Text(info, deadline, at);
+            ScheduleNext(at);
+        };
+
+        ScheduleNext(now);
+        timer.Start();
+    });
+
+    /// <summary>
+    /// Stops the current countdown, if any, and settles its notice on the full-delay wording.
+    /// Runs when the wait ends, when a newer retry supersedes the notice, and on dispose.
+    /// </summary>
+    private void FinishRetryCountdown()
+    {
+        _retryCountdown?.Stop();
+        _retryCountdown = null;
+
+        if (_retryCountdownItem is { } item && _retryCountdownInfo is { } info)
+            item.Text = info.ToNotice();
+
+        _retryCountdownItem = null;
+        _retryCountdownInfo = null;
+    }
 
     private void OnTurnStarted() => OnUi(() =>
     {
@@ -1267,8 +1352,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
+        _disposed = true;
         _flushTimer?.Stop();
         _statusTimer?.Stop();
+        FinishRetryCountdown();
 
         foreach (var id in _subagentLiveHandlers.Keys.ToList())
             UnsubscribeSubagentLive(id);

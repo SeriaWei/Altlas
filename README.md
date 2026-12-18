@@ -312,6 +312,7 @@ Resume with `/resume <id>` inside Altlas, `--resume <id>`, or `--continue` for t
 | `CleanupBackgroundCommands` | Forget finished tasks; running ones are untouched |
 | `Grep` | Search file contents by regex; supports `include`/`exclude` globs, `-i`, `-C`, `-l`; skips `bin`/`obj`/`node_modules`/`.git` by default |
 | `Glob` | Find files by glob pattern (`**`, `*`, `?`, `{a,b}`); `exclude` list, case-insensitive by default; skips `bin`/`obj`/`node_modules`/`.git` by default |
+| `WebFetch` | Fetch an http(s) resource with browser-like headers (User-Agent, Accept, Sec-Fetch-*, cookies) so ordinary anti-bot checks accept it; HTML is converted to readable text (raw=true for the original body), follows redirects, decompresses gzip/br, and pages long pages with `startChar` |
 
 ## Running Tests
 

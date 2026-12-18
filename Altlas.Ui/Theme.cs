@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace Altlas.Ui;
 
 /// <summary>
@@ -27,12 +29,48 @@ public sealed class Theme
     public string StatusSeparator => Unicode ? " · " : " | ";
     public string ThinkingOpen => Unicode ? "── thinking ──" : "-- thinking --";
     public string ThinkingClose => Unicode ? "── end thinking ──" : "-- end thinking --";
-    public string Ellipsis => "...";
+    public string Ellipsis => Unicode ? "…" : ">";
     public string Separator => Unicode ? "│ " : "| ";
     public char Horizontal => Unicode ? '─' : '-';
 
-    public string Truncate(string value, int max) =>
-        value.Length <= max ? value : value[..Math.Max(0, max - 1)] + (Unicode ? "…" : ">");
+    /// <summary>
+    /// Clips <paramref name="value"/> to at most <paramref name="max"/> terminal columns.
+    /// Measured in display cells rather than characters: a CJK glyph or an emoji occupies two
+    /// columns, so counting characters would let the result overflow the console width and
+    /// wrap - which is exactly what breaks a line that is redrawn in place. The ellipsis is a
+    /// single cell and is always counted inside the budget, so a narrow window never exceeds
+    /// <paramref name="max"/>.
+    /// </summary>
+    public string Truncate(string value, int max)
+    {
+        if (max <= 0)
+            return string.Empty;
+
+        if (DisplayWidth.Of(value) <= max)
+            return value;
+
+        // The ellipsis itself takes a cell, so leave room for it. On a window exactly one
+        // cell wide there is nothing left but the marker; anything narrower cannot show more.
+        var suffix = Ellipsis;
+        var suffixWidth = DisplayWidth.Of(suffix);
+        if (max <= suffixWidth)
+            return suffix;
+
+        var budget = max - suffixWidth;
+        var sb = new StringBuilder(value.Length);
+        var used = 0;
+        foreach (var rune in value.EnumerateRunes())
+        {
+            var width = DisplayWidth.Of(rune);
+            if (used + width > budget)
+                break;
+
+            sb.Append(rune.ToString());
+            used += width;
+        }
+
+        return sb.Append(suffix).ToString();
+    }
 }
 
 /// <summary>

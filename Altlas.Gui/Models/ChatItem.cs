@@ -167,7 +167,10 @@ public sealed partial class SystemMessageItem : ChatItem
         Kind = kind;
     }
 
-    public string Text { get; }
+    /// <summary>Mutable so a live countdown (the 429 retry notice) can tick in place.</summary>
+    [ObservableProperty]
+    private string _text;
+
     public SystemNoticeKind Kind { get; }
 }
 

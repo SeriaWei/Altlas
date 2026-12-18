@@ -31,6 +31,7 @@ public sealed class SpectreRenderer : IRenderer
     private readonly IAnsiConsole _console;
     private readonly MarkdownStreamRenderer _markdown;
     private readonly string[] _frames;
+    private readonly TimeProvider _time;
 
     private CancellationTokenSource? _spinnerCts;
     private Task? _spinnerTask;
@@ -38,12 +39,10 @@ public sealed class SpectreRenderer : IRenderer
     private bool _spinnerVisible;
     private DateTime _lastActivityUtc = DateTime.UtcNow;
 
-    /// <summary>Drives the live countdown shown while waiting out a 429 backoff.</summary>
-    private const int RateLimitTickMs = 250;
-
-    private CancellationTokenSource? _rateLimitCts;
-    private Task? _rateLimitTask;
-    private DateTime _rateLimitDeadline;
+    private ITimer? _rateLimitTimer;
+    private RateLimitRetryInfo? _rateLimitInfo;
+    private DateTimeOffset _rateLimitDeadline;
+    private int _rateLimitLastShown = -1;
     private bool _rateLimitLineOpen;
 
     /// <summary>
@@ -56,13 +55,21 @@ public sealed class SpectreRenderer : IRenderer
     private bool _answerActive;
     private bool _disposed;
 
-    public SpectreRenderer(ConsoleCapabilities? capabilities = null, TextWriter? output = null)
+    /// <param name="timeProvider">
+    /// Clock and timer source for the rate-limit countdown; defaults to the system clock.
+    /// Tests pass a manual clock so the countdown ticks are deterministic.
+    /// </param>
+    public SpectreRenderer(
+        ConsoleCapabilities? capabilities = null,
+        TextWriter? output = null,
+        TimeProvider? timeProvider = null)
     {
         Capabilities = capabilities ?? ConsoleCapabilities.Detect();
         Theme = new Theme(Capabilities);
         _raw = output ?? Console.Out;
         _out = new TrackingWriter(_raw);
         _frames = Capabilities.Unicode ? SpinnerFrames : SpinnerFramesAscii;
+        _time = timeProvider ?? TimeProvider.System;
 
         _console = AnsiConsole.Create(new AnsiConsoleSettings
         {
@@ -389,62 +396,63 @@ public sealed class SpectreRenderer : IRenderer
     }
 
     /// <summary>
-    /// Starts the task that redraws the rate-limit line with the remaining seconds until
-    /// the wait elapses, then closes the line.
+    /// Arms the timer that redraws the rate-limit line once per whole second and closes it
+    /// when the wait elapses. Caller must hold the gate.
     /// </summary>
     private void StartRateLimitCountdown(RateLimitRetryInfo info)
     {
-        var cts = new CancellationTokenSource();
-        _rateLimitCts = cts;
-        _rateLimitDeadline = DateTime.UtcNow + info.Delay;
-        var token = cts.Token;
+        _rateLimitInfo = info;
+        _rateLimitDeadline = _time.GetUtcNow() + info.Delay;
+        _rateLimitLastShown = (int)Math.Ceiling(info.Delay.TotalSeconds);
 
-        _rateLimitTask = Task.Run(async () =>
+        var delay = RateLimitCountdown.DelayUntilNextTick(_rateLimitDeadline, _time.GetUtcNow());
+        if (delay <= TimeSpan.Zero)
+            delay = TimeSpan.FromMilliseconds(1);
+
+        _rateLimitTimer = _time.CreateTimer(OnRateLimitTick, null, delay, Timeout.InfiniteTimeSpan);
+    }
+
+    /// <summary>
+    /// One tick of the rate-limit countdown. Runs on the timer's callback thread; takes the
+    /// gate because a renderer write may finalize (replace) the line at any moment.
+    /// </summary>
+    private void OnRateLimitTick(object? state)
+    {
+        try
         {
-            try
+            lock (_gate)
             {
-                // Poll often so the line closes promptly, but only redraw when the whole
-                // second changes: the countdown reads 5s, 4s, 3s, ... with no decimals.
-                var lastShown = -1;
+                if (_disposed || _rateLimitTimer is null)
+                    return;
 
-                while (!token.IsCancellationRequested)
+                var now = _time.GetUtcNow();
+                var remaining = RateLimitCountdown.Remaining(_rateLimitDeadline, now);
+                if (remaining <= TimeSpan.Zero)
                 {
-                    var remaining = _rateLimitDeadline - DateTime.UtcNow;
-                    if (remaining <= TimeSpan.Zero)
-                        break;
-
-                    var shown = (int)Math.Ceiling(remaining.TotalSeconds);
-                    if (shown == lastShown)
-                    {
-                        await Task.Delay(RateLimitTickMs, token);
-                        continue;
-                    }
-
-                    lastShown = shown;
-
-                    lock (_gate)
-                    {
-                        if (_disposed || token.IsCancellationRequested)
-                            break;
-
-                        WriteRateLimitLocked(info, remaining);
-                    }
+                    FinalizeRateLimitLocked();
+                    return;
                 }
-            }
-            catch (Exception)
-            {
-                // A broken pipe or a cancelled task must not take the agent down.
-            }
-            finally
-            {
-                lock (_gate)
+
+                var shown = (int)Math.Ceiling(remaining.TotalSeconds);
+                if (shown != _rateLimitLastShown && _rateLimitInfo is { } info)
                 {
-                    // A newer notice (or a renderer write) may already have replaced this one.
-                    if (ReferenceEquals(_rateLimitCts, cts))
-                        FinalizeRateLimitLocked();
+                    _rateLimitLastShown = shown;
+                    WriteRateLimitLocked(info, remaining);
                 }
+
+                // Wake once at the next whole-second boundary rather than polling: the
+                // reading only changes when the remaining time crosses a whole second. The
+                // floor keeps a clock that returns the same instant from spinning.
+                var delay = RateLimitCountdown.DelayUntilNextTick(_rateLimitDeadline, now);
+                _rateLimitTimer.Change(
+                    delay > TimeSpan.Zero ? delay : RateLimitCountdown.PollInterval,
+                    Timeout.InfiniteTimeSpan);
             }
-        });
+        }
+        catch (Exception)
+        {
+            // A broken pipe or a timer racing shutdown must not take the agent down.
+        }
     }
 
     /// <summary>
@@ -463,19 +471,23 @@ public sealed class SpectreRenderer : IRenderer
         const string Indent = "  ";
 
         var icon = Theme.ResultWarn.TrimEnd();
-        var noticeWidth = Math.Max(1, Capabilities.Width - Indent.Length - icon.Length - 1);
+        var noticeWidth = Math.Max(1, Capabilities.Width - Indent.Length - DisplayWidth.Of(icon) - 1);
         var notice = Theme.Truncate(info.ToNotice(remaining), noticeWidth);
 
         var line = new StringBuilder(notice.Length + 32);
-        line.Append(Indent).Append(Ansi.BoldYellow(icon)).Append(' ').Append(Ansi.BoldYellow(notice));
 
-        // Overwrite in place: return to column 0 and blank the rest of the old line, in case
-        // a previous (longer) notice left cells beyond this one.
+        // Overwrite in place: return to column 0 and blank the old line *before* drawing the
+        // new one, in case a previous (longer) notice left cells beyond this one. This has to
+        // come first: appending it after the text would erase the line that was just written,
+        // which made the notice flash and vanish instead of counting down.
         if (_rateLimitColumn > 0)
             line.Append('\r').Append(Ansi.ClearToEndOfLine);
 
-        // Pad the tail so a shrinking notice cannot leave the previous digits behind.
-        var cells = Indent.Length + Ansi.Strip(icon).Length + 1 + Ansi.Strip(notice).Length;
+        line.Append(Indent).Append(Ansi.BoldYellow(icon)).Append(' ').Append(Ansi.BoldYellow(notice));
+
+        // Pad the tail so a shrinking notice cannot leave the previous digits behind on a
+        // console that ignores ESC[K.
+        var cells = Indent.Length + DisplayWidth.Of(icon) + 1 + DisplayWidth.Of(notice);
         if (cells < _rateLimitColumn)
             line.Append(new string(' ', _rateLimitColumn - cells));
 
@@ -490,12 +502,12 @@ public sealed class SpectreRenderer : IRenderer
     /// <summary>Closes the countdown line, if one is still open. Caller must hold the gate.</summary>
     private void FinalizeRateLimitLocked()
     {
-        if (_rateLimitTask is null)
-            return;
-
-        _rateLimitCts?.Cancel();
-        _rateLimitTask = null;
-        _rateLimitCts = null;
+        if (_rateLimitTimer is { } timer)
+        {
+            _rateLimitTimer = null;
+            _rateLimitInfo = null;
+            timer.Dispose();
+        }
 
         if (!_rateLimitLineOpen)
             return;

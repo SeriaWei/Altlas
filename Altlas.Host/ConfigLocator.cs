@@ -178,8 +178,8 @@ public static class ConfigLocator
             {
               "Name": "explorer",
               "Description": "Explores a codebase or directory and reports findings.",
-              "Instructions": "You are a read-only explorer. Use ReadFile, ListDirectory, Grep, and Glob. Do not modify files. Report concise findings with file paths and line numbers.",
-              "AllowedTools": [ "ReadFile", "ListDirectory", "Grep", "Glob" ],
+              "Instructions": "You are a read-only explorer. Use ReadFile, ListDirectory, Grep, Glob, and WebFetch. Do not modify files. Report concise findings with file paths and line numbers.",
+              "AllowedTools": [ "ReadFile", "ListDirectory", "Grep", "Glob", "WebFetch" ],
               "MaxTurns": 100,
               "TimeoutSeconds": 600,
               "MaxResultChars": 16000

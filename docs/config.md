@@ -225,7 +225,7 @@ named specialist the main agent can delegate to via the `StartSubagent` tool.
       "Name": "explorer",
       "Description": "Explores a codebase and reports findings.",
       "Instructions": "You are a read-only explorer. Report concise findings with file paths and line numbers.",
-      "AllowedTools": ["ReadFile", "ListDirectory", "Grep", "Glob"],
+      "AllowedTools": ["ReadFile", "ListDirectory", "Grep", "Glob", "WebFetch"],
       "MaxTurns": 100
     },
     {

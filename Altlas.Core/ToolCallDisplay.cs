@@ -69,6 +69,7 @@ internal static class ToolCallDisplay
             "Grep" => Grep(view),
             "Glob" => Glob(view),
             "ListDirectory" => ListDirectory(view),
+            "WebFetch" => view.Raw("url"),
             "StartSubagent" => StartSubagent(view),
             "CancelSubagent" or "MessageSubagent" or "ResumeSubagent" => view.Raw("id"),
             "NotifyParent" => view.ShortText("message"),

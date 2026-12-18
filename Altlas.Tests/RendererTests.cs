@@ -153,18 +153,20 @@ public class RendererTests
     [Fact]
     public void RateLimitRetry_AnsiConsole_CountsDownOnOneLineThenClosesIt()
     {
-        var writer = new StringWriter();
+        var time = new ManualTimeProvider();
+        var writer = new SyncWriter();
         var renderer = new SpectreRenderer(
             new ConsoleCapabilities(Ansi: true, Unicode: false, Interactive: true, Width: 80, Height: 24),
-            writer);
+            writer,
+            time);
 
         renderer.RateLimitRetry(
             new RateLimitRetryInfo(2, 5, TimeSpan.FromSeconds(2), "quota_exceeded_error: 8"));
 
-        // Let the countdown tick past the first whole second.
-        Thread.Sleep(1200);
-        renderer.Flush();
-        var midWait = writer.ToString();
+        WaitFor.Output(writer, s => s.Contains("retry 2/5 in 2s"), "the initial 2s frame");
+
+        time.Advance(TimeSpan.FromSeconds(1));
+        var midWait = WaitFor.Output(writer, s => s.Contains("retry 2/5 in 1s"), "the 1s frame");
 
         Assert.Contains("retry 2/5 in 2s", midWait);
         Assert.Contains("retry 2/5 in 1s", midWait);   // whole seconds only, no decimals
@@ -172,7 +174,8 @@ public class RendererTests
         Assert.DoesNotContain("in 1.", midWait);
 
         // After the wait elapses the line is closed, so later output starts on a fresh line.
-        Thread.Sleep(1200);
+        time.Advance(TimeSpan.FromSeconds(1));
+        WaitFor.Output(writer, s => s.Contains('\n'), "the countdown line to close");
         renderer.WriteLine("next output");
         renderer.Flush();
 
@@ -182,19 +185,125 @@ public class RendererTests
     }
 
     [Fact]
+    public void RateLimitRetry_CountdownIsVisibleOnScreen_NotErasedAfterWriting()
+    {
+        // Regression: the redraw appended "\r" + ESC[K *after* the notice text, so every tick
+        // wrote the line and then immediately blanked it. The raw byte stream still contained
+        // "retry 1/5 in 3s" and "retry 1/5 in 2s", so the stream-level assertions above passed
+        // while the user saw nothing. Assert on what the terminal actually displays instead.
+        var time = new ManualTimeProvider();
+        var writer = new SyncWriter();
+        var renderer = new SpectreRenderer(
+            new ConsoleCapabilities(Ansi: true, Unicode: true, Interactive: true, Width: 100, Height: 24),
+            writer,
+            time);
+
+        renderer.RateLimitRetry(
+            new RateLimitRetryInfo(1, 5, TimeSpan.FromSeconds(3), "quota_exceeded_error: 8"));
+
+        WaitFor.Output(writer, s => s.Contains("retry 1/5 in 3s"), "the 3s frame");
+        var screen = VirtualScreen.Render(writer.ToString(), width: 100);
+        Assert.Contains("retry 1/5 in 3s", screen);
+        Assert.Contains("quota_exceeded_error: 8", screen);
+
+        // Past the first whole-second boundary the same row must show the new seconds.
+        time.Advance(TimeSpan.FromSeconds(1));
+        WaitFor.Output(writer, s => s.Contains("retry 1/5 in 2s"), "the 2s frame");
+        screen = VirtualScreen.Render(writer.ToString(), width: 100);
+        Assert.Contains("retry 1/5 in 2s", screen);
+        Assert.DoesNotContain("retry 1/5 in 3s", screen);
+    }
+
+    [Fact]
+    public void RateLimitRetry_CountdownOnScreen_TicksDownEverySecondOnOneRow()
+    {
+        var time = new ManualTimeProvider();
+        var writer = new SyncWriter();
+        var renderer = new SpectreRenderer(
+            new ConsoleCapabilities(Ansi: true, Unicode: true, Interactive: true, Width: 100, Height: 24),
+            writer,
+            time);
+
+        renderer.WriteLine("  -> ReadFile a.cs");
+        renderer.RateLimitRetry(
+            new RateLimitRetryInfo(2, 5, TimeSpan.FromSeconds(3), "quota_exceeded_error: 8"));
+
+        var seen = new List<string>();
+        void Capture(string expected)
+        {
+            var raw = WaitFor.Output(writer, s => s.Contains(expected), $"{expected} frame");
+
+            var screen = VirtualScreen.Render(raw, width: 100);
+            var notice = screen.Split('\n').FirstOrDefault(l => l.Contains("retry 2/5"));
+            if (notice is not null && (seen.Count == 0 || seen[^1] != notice.Trim()))
+                seen.Add(notice.Trim());
+        }
+
+        Capture("retry 2/5 in 3s");
+        time.Advance(TimeSpan.FromSeconds(1));
+        Capture("retry 2/5 in 2s");
+        time.Advance(TimeSpan.FromSeconds(1));
+        Capture("retry 2/5 in 1s");
+
+        // Whole seconds, counting down, with no stale digits left behind. (The row is trimmed
+        // above, so the two-space indent the renderer adds is not part of the comparison.)
+        Assert.Equal(
+            [
+                "⚠ Rate limited (HTTP 429) — retry 2/5 in 3s: quota_exceeded_error: 8",
+                "⚠ Rate limited (HTTP 429) — retry 2/5 in 2s: quota_exceeded_error: 8",
+                "⚠ Rate limited (HTTP 429) — retry 2/5 in 1s: quota_exceeded_error: 8",
+            ],
+            seen);
+    }
+
+    [Fact]
+    public void RateLimitRetry_WideCharacters_DoNotWrapTheCountdownLine()
+    {
+        // The notice is clipped by display cells, not characters: a CJK provider message in a
+        // narrow console would otherwise overflow by one cell per wide glyph, wrap, and make
+        // every redraw land on a new row.
+        var time = new ManualTimeProvider();
+        var writer = new SyncWriter();
+        var renderer = new SpectreRenderer(
+            new ConsoleCapabilities(Ansi: true, Unicode: true, Interactive: true, Width: 60, Height: 24),
+            writer,
+            time);
+
+        renderer.RateLimitRetry(new RateLimitRetryInfo(
+            1, 5,
+            TimeSpan.FromSeconds(2),
+            string.Concat(Enumerable.Repeat("配额已超出", 40))));
+
+        WaitFor.Output(writer, s => s.Contains("retry 1/5"), "the clipped notice");
+
+        // Nothing wrapped onto a second row: the countdown still owns exactly one line.
+        var screen = VirtualScreen.Render(writer.ToString(), width: 60);
+        var rows = screen.Split('\n').Where(l => l.Contains("retry 1/5")).ToList();
+
+        Assert.Single(rows);
+        Assert.True(DisplayWidth.Of(rows[0]) <= 60,
+            $"the notice overflowed the console width ({DisplayWidth.Of(rows[0])} cells): '{rows[0]}'");
+    }
+
+    [Fact]
     public void RateLimitRetry_CountdownNeverStartsANewLine()
     {
-        var writer = new StringWriter();
+        var time = new ManualTimeProvider();
+        var writer = new SyncWriter();
         var renderer = new SpectreRenderer(
             new ConsoleCapabilities(Ansi: true, Unicode: false, Interactive: true, Width: 200, Height: 24),
-            writer);
+            writer,
+            time);
 
         // A delay long enough for several whole-second ticks.
         renderer.RateLimitRetry(
             new RateLimitRetryInfo(1, 5, TimeSpan.FromSeconds(3), "quota_exceeded_error: 8"));
 
-        Thread.Sleep(2600);
-        renderer.Flush();
+        WaitFor.Output(writer, s => s.Contains("retry 1/5 in 3s"), "the 3s frame");
+        time.Advance(TimeSpan.FromSeconds(1));
+        WaitFor.Output(writer, s => s.Contains("retry 1/5 in 2s"), "the 2s frame");
+        time.Advance(TimeSpan.FromSeconds(1));
+        WaitFor.Output(writer, s => s.Contains("retry 1/5 in 1s"), "the 1s frame");
 
         // Every tick must go through a carriage return back onto the one open line: a bare
         // "\n" would mean the countdown printed a fresh message each second instead of
@@ -210,20 +319,19 @@ public class RendererTests
     {
         // Narrow console, long provider detail: an unclipped line wraps, and everything
         // written after the wrap lands on a new row - which reads like a new message.
-        var writer = new StringWriter();
+        var time = new ManualTimeProvider();
+        var writer = new SyncWriter();
         var renderer = new SpectreRenderer(
             new ConsoleCapabilities(Ansi: true, Unicode: false, Interactive: true, Width: 60, Height: 24),
-            writer);
+            writer,
+            time);
 
         renderer.RateLimitRetry(new RateLimitRetryInfo(
             1, 5,
             TimeSpan.FromSeconds(2),
             new string('x', 200)));
 
-        Thread.Sleep(400);
-        renderer.Flush();
-
-        var raw = writer.ToString();
+        var raw = WaitFor.Output(writer, s => s.Contains("xxxx"), "the clipped notice");
 
         // No newline was ever written: the countdown stays on its one line.
         Assert.DoesNotContain("\n", Ansi.Strip(raw));

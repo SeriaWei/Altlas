@@ -15,7 +15,7 @@ public class ToolRegistryTests
     {
         var tools = ToolRegistry.CreateTools("/tmp");
 
-        Assert.Equal(13, tools.Count);
+        Assert.Equal(14, tools.Count);
         var names = tools.Select(t => t.Tool.Name).ToList();
         Assert.Contains("ReadFile", names);
         Assert.Contains("WriteFile", names);
@@ -30,6 +30,7 @@ public class ToolRegistryTests
         Assert.Contains("Grep", names);
         Assert.Contains("Glob", names);
         Assert.Contains("ListDirectory", names);
+        Assert.Contains("WebFetch", names);
     }
 
     [Fact]

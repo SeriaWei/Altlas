@@ -120,6 +120,13 @@ public static class ToolRegistry
             listDirectoryTool,
             "ListDirectory");
 
+        var webFetchTool = new WebFetchTool();
+
+        var webFetch = CreateFunction(
+            typeof(WebFetchTool).GetMethod(nameof(WebFetchTool.Fetch))!,
+            webFetchTool,
+            "WebFetch");
+
         var registrations = new List<ToolRegistration>
         {
             new(readFile, readFileTool),
@@ -135,6 +142,7 @@ public static class ToolRegistry
             new(grep, grepTool),
             new(glob, globTool),
             new(listDirectory, listDirectoryTool),
+            new(webFetch, webFetchTool),
         };
 
         // Register subagent tools when a manager is provided.
