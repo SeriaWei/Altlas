@@ -77,6 +77,9 @@ public sealed class Repl : IDisposable
         // suffix (and the elapsed time it carries) updates on its own.
         _editor.StatusProvider = BuildRunningSuffix;
 
+        // Ctrl+P cycles through the configured models without leaving the prompt.
+        _editor.CycleModelRequested = CycleModel;
+
         Log.Info("repl",
             $"REPL ready | model {_runtime.ModelRef}, working directory '{_runtime.WorkingDirectory}'");
     }
@@ -529,6 +532,37 @@ public sealed class Repl : IDisposable
     }
 
     // ------------------------------------------------------------------- status
+
+    /// <summary>
+    /// Cycles to the next configured model (Ctrl+P), wrapping back to the first after the
+    /// last. Runs on the editor's read loop thread; the edit row is cleared before printing
+    /// so the confirmation does not get glued onto the half-typed prompt.
+    /// </summary>
+    private void CycleModel()
+    {
+        var refs = _runtime.Config.GetAllModelRefs().ToList();
+        if (refs.Count == 0)
+        {
+            _editor.Notice = "No models configured.";
+            return;
+        }
+
+        var current = refs.FindIndex(r =>
+            string.Equals(r, _runtime.ModelRef, StringComparison.OrdinalIgnoreCase));
+        var next = refs[(current + 1) % refs.Count];
+
+        if (!_runtime.TrySelectModel(next, out var error))
+        {
+            _editor.Notice = error ?? "Unknown model.";
+            return;
+        }
+
+        var notice = $"Model: {_runtime.ModelRef} ({_runtime.Model.DisplayName})";
+        if (_runtime.LastConfigWriteError is { } writeError)
+            notice += $"  ({writeError})";
+
+        _editor.Notice = notice;
+    }
 
     private void MaybePrintStatus()
     {

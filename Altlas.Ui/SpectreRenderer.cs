@@ -107,7 +107,7 @@ public sealed class SpectreRenderer : IRenderer
 
         SafeWrite(() => _console.Write(panel));
         WriteLineSpinnerSafe(string.Empty);
-        var hint = "Type /help for commands. ESC interrupts a turn; Ctrl+C exits.";
+        var hint = "Type /help for commands. Ctrl+P switches model; ESC interrupts a turn; Ctrl+C exits.";
         WriteLineSpinnerSafe(Capabilities.Ansi ? Ansi.Gray(hint) : hint);
         _out.Flush();
     }

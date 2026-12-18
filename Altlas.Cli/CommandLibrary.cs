@@ -433,6 +433,7 @@ public static class CommandLibrary
         renderer.WriteLine();
         renderer.WriteLine("  Tab completes commands and model references.");
         renderer.WriteLine("  Up/Down arrow recalls history. ESC interrupts a running turn; Ctrl+C exits.");
+        renderer.WriteLine("  Ctrl+P cycles to the next model (wraps around).");
         renderer.WriteLine("  A trailing backslash continues the line for multi-line prompts.");
         renderer.WriteLine("  Anything that is not a command is sent to the model.");
     }

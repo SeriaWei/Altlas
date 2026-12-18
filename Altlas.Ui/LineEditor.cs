@@ -109,6 +109,20 @@ public sealed class LineEditor : IDisposable, IPrompt
     public Func<string>? StatusProvider { get; set; }
 
     /// <summary>
+    /// Invoked when Ctrl+P is pressed at the prompt. The host cycles to the next model;
+    /// the editor then repaints the prompt so the switch is visible without losing the
+    /// half-typed line.
+    /// </summary>
+    public Action? CycleModelRequested { get; set; }
+
+    /// <summary>
+    /// A transient single-line notice drawn just above the prompt. It is repainted in place
+    /// on every redraw, so repeated updates (e.g. cycling models with Ctrl+P) reuse the same
+    /// row instead of scrolling a new line each time. Cleared when a new prompt is started.
+    /// </summary>
+    public string? Notice { get; set; }
+
+    /// <summary>
     /// The text currently in the edit buffer. Used to preserve a half-typed line when
     /// the wait is interrupted by <see cref="WakeRequested"/>: the host reads this, then
     /// passes it back as <c>initialText</c> on the next call.
@@ -130,6 +144,7 @@ public sealed class LineEditor : IDisposable, IPrompt
         _cursor = _buffer.Count;
         _historyIndex = _history?.Entries.Count ?? 0;
         _draft = string.Empty;
+        Notice = null;
 
         while (true)
         {
@@ -303,6 +318,12 @@ public sealed class LineEditor : IDisposable, IPrompt
 
         if (key.Key == ConsoleKey.W && key.Modifiers.HasFlag(ConsoleModifiers.Control))
             return DeletePreviousWord();
+
+        if (key.Key == ConsoleKey.P && key.Modifiers.HasFlag(ConsoleModifiers.Control))
+        {
+            CycleModelRequested?.Invoke();
+            return null;
+        }
 
         if (!char.IsControl(key.KeyChar) && key.KeyChar >= ' ')
         {
@@ -511,6 +532,15 @@ public sealed class LineEditor : IDisposable, IPrompt
                 rows[^1] = last + (_capabilities.Ansi ? Ansi.Dim(statusText) : statusText);
         }
 
+        // A transient notice sits on its own row above the prompt. It is part of the
+        // block so every redraw rewrites the same row instead of appending a new one.
+        if (!string.IsNullOrEmpty(Notice))
+        {
+            var noticeText = ClipToWidth(Notice, width);
+            rows.Insert(0, _capabilities.Ansi ? Ansi.Cyan(noticeText) : noticeText);
+            caretRow++;
+        }
+
         return new BlockLayout(rows, caretRow, caretColumn);
 
         void WrapLogicalLine(int start, int end)
@@ -661,6 +691,27 @@ public sealed class LineEditor : IDisposable, IPrompt
     /// </summary>
     private static int VisibleWidth(string text) =>
         string.IsNullOrEmpty(text) ? 0 : DisplayWidth.Of(Ansi.Strip(text));
+
+    /// <summary>Trims <paramref name="text"/> to at most <paramref name="width"/> columns.</summary>
+    private static string ClipToWidth(string text, int width)
+    {
+        if (VisibleWidth(text) <= width)
+            return text;
+
+        var sb = new StringBuilder();
+        var used = 0;
+        foreach (var rune in text.EnumerateRunes())
+        {
+            var runeWidth = DisplayWidth.Of(rune);
+            if (used + runeWidth > width)
+                break;
+
+            sb.Append(rune.ToString());
+            used += runeWidth;
+        }
+
+        return sb.ToString();
+    }
 
     private LineRead ReadPlain()
     {
