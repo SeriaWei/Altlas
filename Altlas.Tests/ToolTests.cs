@@ -202,7 +202,9 @@ public class ReadFileToolTests
         var result = await tool.Read("min.js");
 
         Assert.Contains("...[truncated]", result);
-        Assert.DoesNotContain(new string('x', 40_000), result); // the full line is not echoed
+        // Ordinal: xUnit's default culture-sensitive IndexOf is pathologically slow on a
+        // long run of one character and turns this assertion into seconds of test time.
+        Assert.False(result.Contains(new string('x', 40_000), StringComparison.Ordinal)); // the full line is not echoed
     }
 
     internal void Dispose()

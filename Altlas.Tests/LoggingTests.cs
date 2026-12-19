@@ -386,6 +386,111 @@ public sealed class LoggingTests : IDisposable
     }
 
     [Fact]
+    public void UseRunId_KeepsAnEntryAlreadyDequeuedBeforeTheSwitch_InTheOldSessionsFile()
+    {
+        // The writer can take an entry out of the queue just before a session switch. That
+        // entry was created for the old session, so it must still land in the old file —
+        // the race window must not leak it into the new session's log.
+        var dequeued = new ManualResetEventSlim(false);
+        var release = new ManualResetEventSlim(false);
+        var stalled = 0;
+
+        using var sink = new FileLogSink(
+            _directory,
+            LogLevel.Info,
+            7,
+            "20261219-133257-aaaa",
+            openStream: null,
+            beforeWrite: () =>
+            {
+                if (Interlocked.Exchange(ref stalled, 1) == 0)
+                {
+                    dequeued.Set();
+                    release.Wait(TimeSpan.FromSeconds(5));
+                }
+            });
+
+        sink.Write(LogLevel.Info, "probe", "created before the switch");
+        Assert.True(dequeued.Wait(TimeSpan.FromSeconds(5)), "the writer never dequeued the entry");
+
+        try
+        {
+            // The user starts a new session while the old entry is in flight.
+            sink.UseRunId("20261219-133257-bbbb");
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        sink.Write(LogLevel.Info, "probe", "created after the switch");
+        sink.Flush();
+
+        var oldFile = System.IO.Path.Combine(_directory, "20261219-133257-aaaa.log");
+        var newFile = System.IO.Path.Combine(_directory, "20261219-133257-bbbb.log");
+
+        // The writer may still be finishing the old entry on its own thread; a flush on every
+        // poll flushes whichever file it currently has open until both entries are on disk.
+        WaitForFlush(() =>
+        {
+            sink.Flush();
+            return System.IO.File.Exists(oldFile) &&
+                   System.IO.File.Exists(newFile) &&
+                   ReadAll(oldFile).Contains("created before the switch") &&
+                   ReadAll(newFile).Contains("created after the switch");
+        });
+
+        Assert.True(System.IO.File.Exists(oldFile), "the old session's log file was not created");
+        Assert.True(System.IO.File.Exists(newFile), "the new session's log file was not created");
+
+        var oldText = ReadAll(oldFile);
+        var newText = ReadAll(newFile);
+
+        Assert.Contains("created before the switch", oldText);
+        Assert.DoesNotContain("created before the switch", newText);
+        Assert.Contains("created after the switch", newText);
+        Assert.DoesNotContain("created after the switch", oldText);
+    }
+
+    [Fact]
+    public void Sink_RecoversAfterAWriteFailure_ByReopeningTheFile()
+    {
+        // A write that fails mid-run (disk full, file gone) leaves the stream unusable. The
+        // sink must drop it and open the file afresh for the next entry, instead of retrying
+        // a broken writer forever.
+        var state = new FaultState();
+        var file = System.IO.Path.Combine(_directory, "flaky.log");
+
+        using var sink = new FileLogSink(
+            _directory,
+            LogLevel.Info,
+            7,
+            "flaky",
+            openStream: path => new FaultInjectingStream(
+                new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite, 16 * 1024),
+                state));
+
+        sink.Write(LogLevel.Info, "probe", "before the failure");
+        sink.Flush();
+        Assert.Contains("before the failure", ReadAll(file));
+
+        state.FailWrites = true;
+
+        // Larger than the StreamWriter buffer, so the write reaches the faulty stream now.
+        sink.Write(LogLevel.Info, "probe", new string('x', 20_000));
+        sink.Flush();
+
+        Assert.True(state.FailureSeen.Wait(TimeSpan.FromSeconds(5)), "the simulated write failure was never hit");
+
+        state.FailWrites = false;
+        sink.Write(LogLevel.Info, "probe", "after the failure");
+        sink.Flush();
+
+        WaitForFlush(() => ReadAll(file).Contains("after the failure"));
+        Assert.Contains("after the failure", ReadAll(file));
+    }
+
+    [Fact]
     public void UseRunId_StampsLaterEntriesWithTheNewId()
     {
         using var sink = new FileLogSink(_directory, LogLevel.Info, 7, runId: "start-id");
@@ -555,6 +660,89 @@ public sealed class LoggingTests : IDisposable
         // Whatever came out must be usable in a file name.
         Assert.DoesNotContain(System.IO.Path.GetInvalidFileNameChars(), c => actual.Contains(c));
         Assert.NotEqual(string.Empty, actual);
+    }
+
+    private sealed class FaultState
+    {
+        public volatile bool FailWrites;
+
+        public ManualResetEventSlim FailureSeen { get; } = new(false);
+    }
+
+    /// <summary>
+    /// A stream wrapper that fails writes while armed and stays broken afterwards, like a
+    /// file handle that hit a disk error.
+    /// </summary>
+    private sealed class FaultInjectingStream : Stream
+    {
+        private readonly Stream _inner;
+        private readonly FaultState _state;
+        private volatile bool _poisoned;
+
+        public FaultInjectingStream(Stream inner, FaultState state)
+        {
+            _inner = inner;
+            _state = state;
+        }
+
+        private void ThrowIfBroken()
+        {
+            if (_state.FailWrites)
+            {
+                _poisoned = true;
+                _state.FailureSeen.Set();
+                throw new IOException("simulated write failure");
+            }
+
+            if (_poisoned)
+                throw new IOException("simulated broken stream");
+        }
+
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush()
+        {
+            ThrowIfBroken();
+            _inner.Flush();
+        }
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            ThrowIfBroken();
+            _inner.Write(buffer, offset, count);
+        }
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            ThrowIfBroken();
+            _inner.Write(buffer);
+        }
+
+        public override void WriteByte(byte value)
+        {
+            ThrowIfBroken();
+            _inner.WriteByte(value);
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+                _inner.Dispose();
+
+            base.Dispose(disposing);
+        }
     }
 
     [Theory]

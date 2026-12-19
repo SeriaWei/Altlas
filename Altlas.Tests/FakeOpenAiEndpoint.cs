@@ -124,8 +124,9 @@ public sealed class FakeOpenAiEndpoint : IDisposable
 
         var headerText = head.ToString();
         var bodyLength = ParseContentLength(headerText);
-        var received = headerEnd + 4;
-        while (received < bodyLength)
+        var bodyEnd = headerEnd + 4 + bodyLength;
+        var received = head.Length;
+        while (received < bodyEnd)
         {
             var read = await stream.ReadAsync(buffer, _cts.Token);
             if (read == 0)

@@ -47,7 +47,9 @@ public sealed class FileLogSink : ILogger, ILogSink, IDisposable
     private readonly string _directory;
     private readonly LogLevel _minimumLevel;
     private readonly int _retainDays;
-    private readonly ConcurrentQueue<LogEntry> _queue = new();
+    private readonly Func<string, Stream> _openStream;
+    private readonly Action? _beforeWrite;
+    private readonly ConcurrentQueue<PendingEntry> _queue = new();
     private readonly ManualResetEventSlim _workAvailable = new(false);
     private readonly CancellationTokenSource _shutdown = new();
     private readonly Thread _writerThread;
@@ -57,6 +59,10 @@ public sealed class FileLogSink : ILogger, ILogSink, IDisposable
     private readonly object _gate = new();
 
     private StreamWriter? _writer;
+    private Stream? _stream;
+
+    /// <summary>File id of the currently open writer, or null when no file is open.</summary>
+    private string? _writerFileId;
 
     /// <summary>
     /// Id stamped onto entries and used as the file name. Replaced by <see cref="UseRunId"/>
@@ -71,10 +77,14 @@ public sealed class FileLogSink : ILogger, ILogSink, IDisposable
     /// processes must not collide here, otherwise they would share a file again — which is the
     /// whole thing per-run files exist to prevent.
     /// </summary>
-    private string _fileId;
+    private volatile string _fileId;
 
-    /// <summary>Set when the file could not be opened; cleared by <see cref="UseRunId"/>.</summary>
-    private bool _writeFailed;
+    /// <summary>
+    /// File id whose open failed, or null. Entries for that file are skipped; entries for
+    /// any other session still get written. Cleared by <see cref="UseRunId"/> so a new
+    /// session always gets a fresh chance on its own file.
+    /// </summary>
+    private string? _failedFileId;
     private int _reportedFailures;
     private long _droppedEntries;
 
@@ -87,10 +97,26 @@ public sealed class FileLogSink : ILogger, ILogSink, IDisposable
         LogLevel minimumLevel = LogLevel.Info,
         int retainDays = LogOptions.DefaultRetainDays,
         string? runId = null)
+        : this(directory, minimumLevel, retainDays, runId, openStream: null, beforeWrite: null)
+    {
+    }
+
+    /// <param name="openStream">Opens the log file; null uses a shared-write append FileStream.</param>
+    /// <param name="beforeWrite">Test seam invoked on the writer thread after an entry is
+    /// dequeued and before it is written, so the switch race can be exercised deterministically.</param>
+    internal FileLogSink(
+        string directory,
+        LogLevel minimumLevel,
+        int retainDays,
+        string? runId,
+        Func<string, Stream>? openStream,
+        Action? beforeWrite = null)
     {
         _directory = directory;
         _minimumLevel = minimumLevel;
         _retainDays = Math.Max(0, retainDays);
+        _openStream = openStream ?? OpenDefaultStream;
+        _beforeWrite = beforeWrite;
         _runId = runId ?? string.Empty;
         _fileId = BuildFileId(_runId);
         DisabledReason = TryPrepare(out var reason) ? null : reason;
@@ -127,7 +153,26 @@ public sealed class FileLogSink : ILogger, ILogSink, IDisposable
     /// Queues an entry. Returns immediately and never throws; entries arriving while the
     /// queue is full are dropped (and counted) rather than blocking the caller.
     /// </summary>
-    public void Write(LogEntry entry)
+    public void Write(LogEntry entry) => Enqueue(entry, _fileId);
+
+    /// <summary>
+    /// Queues an entry with the caller's level, category, message and optional exception.
+    /// </summary>
+    public void Write(LogLevel level, string category, string message, Exception? exception = null)
+    {
+        // Stamp the entry and pick its target file from the same read of _runId, so an
+        // entry can never be labelled with one session and routed to the file of another.
+        var runId = _runId;
+        Enqueue(
+            new LogEntry(DateTimeOffset.Now, level, category, message, exception, runId),
+            BuildFileId(runId));
+    }
+
+    /// <summary>
+    /// Queues an entry for <paramref name="fileId"/> so the target is fixed at submission
+    /// time: a session switch before the writer gets to it cannot move it to another file.
+    /// </summary>
+    private void Enqueue(LogEntry entry, string fileId)
     {
         if (IsDisabled || entry.Level < _minimumLevel)
             return;
@@ -138,7 +183,7 @@ public sealed class FileLogSink : ILogger, ILogSink, IDisposable
             return;
         }
 
-        _queue.Enqueue(entry);
+        _queue.Enqueue(new PendingEntry(entry, fileId));
 
         // Best effort: the writer also polls every 250 ms, so losing this wake-up only costs
         // latency. Guarding it means a late log call from a straggling thread (a subagent
@@ -154,14 +199,8 @@ public sealed class FileLogSink : ILogger, ILogSink, IDisposable
     }
 
     /// <summary>
-    /// Queues an entry with the caller's level, category, message and optional exception.
-    /// </summary>
-    public void Write(LogLevel level, string category, string message, Exception? exception = null) =>
-        Write(new LogEntry(DateTimeOffset.Now, level, category, message, exception, _runId));
-
-    /// <summary>
-    /// Switches the sink to a new run id: everything still queued is written to the old file,
-    /// that file is closed, and later entries go to the file named after <paramref name="runId"/>.
+    /// Switches the sink to a new run id: entries already queued carry the file they were
+    /// submitted for, later entries go to the file named after <paramref name="runId"/>.
     /// </summary>
     /// <remarks>
     /// Called when the user starts a new session: the log file is named after the session, so
@@ -176,31 +215,23 @@ public sealed class FileLogSink : ILogger, ILogSink, IDisposable
         var id = runId ?? string.Empty;
         var fileId = BuildFileId(id);
 
-        if (string.Equals(fileId, _fileId, StringComparison.Ordinal))
-            return;
-
         lock (_gate)
         {
-            // Entries queued before the switch belong to the old file, so they are drained
-            // there rather than landing in the new session's log.
-            try
+            if (string.Equals(id, _runId, StringComparison.Ordinal) &&
+                string.Equals(fileId, _fileId, StringComparison.Ordinal))
             {
-                while (_queue.TryDequeue(out var entry))
-                    WriteEntryLocked(entry);
-            }
-            catch (Exception)
-            {
-                // A file that cannot be written is not a reason to skip the switch.
+                return;
             }
 
-            CloseWriterLocked();
-
+            // No need to drain or close here: every queued entry already knows which file it
+            // belongs to, so an in-flight entry still lands in the old session's log and the
+            // writer switches files on its own when the first new entry arrives.
             _runId = id;
             _fileId = fileId;
 
             // A fresh file gets a fresh chance: a failure on the previous one must not
             // silence the session that just started.
-            _writeFailed = false;
+            _failedFileId = null;
             Interlocked.Exchange(ref _reportedFailures, 0);
         }
     }
@@ -254,8 +285,11 @@ public sealed class FileLogSink : ILogger, ILogSink, IDisposable
         {
             try
             {
-                while (_queue.TryDequeue(out var entry))
-                    WriteEntry(entry);
+                while (_queue.TryDequeue(out var pending))
+                {
+                    _beforeWrite?.Invoke();
+                    WriteEntry(pending);
+                }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -284,11 +318,11 @@ public sealed class FileLogSink : ILogger, ILogSink, IDisposable
         }
 
         // Final drain, so entries queued just before shutdown still reach the file.
-        while (_queue.TryDequeue(out var entry))
+        while (_queue.TryDequeue(out var pending))
         {
             try
             {
-                WriteEntry(entry);
+                WriteEntry(pending);
             }
             catch (Exception)
             {
@@ -299,41 +333,66 @@ public sealed class FileLogSink : ILogger, ILogSink, IDisposable
         CloseWriterQuietly();
     }
 
-    private void WriteEntry(LogEntry entry)
+    private void WriteEntry(PendingEntry pending)
     {
         lock (_gate)
         {
-            WriteEntryLocked(entry);
+            WriteEntryLocked(pending);
         }
     }
 
     /// <summary>
-    /// Writes one entry, opening the run's file on the first entry. Must be called under
-    /// <see cref="_gate"/>.
+    /// Writes one entry to the file it was submitted for, opening (or switching to) that file
+    /// as needed. Must be called under <see cref="_gate"/>.
     /// </summary>
-    private void WriteEntryLocked(LogEntry entry)
+    private void WriteEntryLocked(PendingEntry pending)
     {
-        if (_writeFailed)
+        var entry = pending.Entry;
+        var fileId = pending.FileId;
+
+        // Only entries for the file that failed to open are skipped: another session's
+        // entries must still be written.
+        if (string.Equals(fileId, _failedFileId, StringComparison.Ordinal))
             return;
 
-        // One run, one file: there is nothing to roll over. The file stays open until the
-        // sink is disposed, so a run that crosses midnight keeps writing to its own file.
-        if (_writer is null)
-            OpenFile(entry.Timestamp);
+        // One session, one file: switch when the entry belongs to a different session, or
+        // open the first file. The file stays open until the sink is disposed, so a run that
+        // crosses midnight keeps writing to its own file.
+        if (_writer is not null && !string.Equals(_writerFileId, fileId, StringComparison.Ordinal))
+            CloseWriterLocked();
 
-        _writer!.Write(LogFormatter.Format(entry));
-        _writer.Write(Environment.NewLine);
+        if (_writer is null)
+            OpenFile(fileId, entry.Timestamp, entry.RunId);
+
+        if (_writer is null)
+            return;
+
+        try
+        {
+            _writer.Write(LogFormatter.Format(entry));
+            _writer.Write(Environment.NewLine);
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException
+            or UnauthorizedAccessException or NotSupportedException)
+        {
+            // A write that fails mid-run leaves the stream unusable. Drop it so the next
+            // entry opens the file afresh instead of retrying a broken writer forever.
+            CloseWriterLocked();
+            ReportFailure(ex);
+        }
     }
 
     /// <summary>
-    /// Opens this run's file, replacing the stream if one was left over from a failed write.
+    /// Opens the file for <paramref name="fileId"/>, replacing any stream currently open.
     /// Must be called under <see cref="_gate"/>.
     /// </summary>
+    /// <param name="fileId">Sanitized id of the file to open.</param>
     /// <param name="firstEntryTimestamp">
     /// When the file is new, the timestamp of the entry that triggered it, so the banner is
     /// never dated after the first line beneath it.
     /// </param>
-    private void OpenFile(DateTimeOffset? firstEntryTimestamp = null)
+    /// <param name="runId">Id stamped on the entry that triggered the open.</param>
+    private void OpenFile(string fileId, DateTimeOffset? firstEntryTimestamp, string? runId)
     {
         try
         {
@@ -341,19 +400,15 @@ public sealed class FileLogSink : ILogger, ILogSink, IDisposable
 
             Directory.CreateDirectory(_directory);
 
-            var path = FilePath;
+            var path = PathFor(fileId);
             var isNewFile = !File.Exists(path);
 
-            // Append + shared write: the name belongs to this run, but a log viewer or an editor
-            // may still hold the file open, and that must not stop us writing.
-            var stream = new FileStream(
-                path,
-                FileMode.Append,
-                FileAccess.Write,
-                FileShare.ReadWrite,
-                bufferSize: 16 * 1024);
-
+            // Append + shared write: the name belongs to this session, but a log viewer or an
+            // editor may still hold the file open, and that must not stop us writing.
+            var stream = _openStream(path);
+            _stream = stream;
             _writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            _writerFileId = fileId;
 
             if (isNewFile)
             {
@@ -363,26 +418,36 @@ public sealed class FileLogSink : ILogger, ILogSink, IDisposable
                     firstEntryTimestamp ?? DateTimeOffset.Now,
                     LogLevel.Info,
                     "log",
-                    $"--- Altlas log started (run {_fileId}, level {_minimumLevel}) ---",
-                    RunId: _runId)));
+                    $"--- Altlas log started (run {fileId}, level {_minimumLevel}) ---",
+                    RunId: runId ?? _runId)));
                 _writer.Write(Environment.NewLine);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
             or ArgumentException or NotSupportedException or PathTooLongException)
         {
-            _writer = null;
-            _writeFailed = true;
+            CloseWriterLocked();
+            _failedFileId = fileId;
             ReportFailure(ex);
         }
     }
+
+    /// <summary>Path of the log file for a sanitized file id.</summary>
+    private string PathFor(string fileId) => System.IO.Path.Combine(_directory, $"{fileId}.log");
+
+    private static Stream OpenDefaultStream(string path) => new FileStream(
+        path,
+        FileMode.Append,
+        FileAccess.Write,
+        FileShare.ReadWrite,
+        bufferSize: 16 * 1024);
 
     /// <summary>
     /// Path of this run's log file: <c>&lt;directory&gt;\&lt;runId&gt;.log</c>. The run id
     /// already starts with its date, so the name carries it and no date segment is repeated.
     /// Per-run names are what keeps concurrent instances out of each other's file.
     /// </summary>
-    internal string FilePath => System.IO.Path.Combine(_directory, $"{_fileId}.log");
+    internal string FilePath => PathFor(_fileId);
 
     /// <summary>Largest run id kept in a file name, after sanitizing.</summary>
     private const int MaxFileIdLength = 64;
@@ -534,14 +599,17 @@ public sealed class FileLogSink : ILogger, ILogSink, IDisposable
         {
             try
             {
-                while (_queue.TryDequeue(out var entry))
-                    WriteEntryLocked(entry);
+                while (_queue.TryDequeue(out var pending))
+                    WriteEntryLocked(pending);
 
                 _writer?.Flush();
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                // Nothing useful can be done while flushing the log.
+                // A flush that fails must not leave the broken writer in place: the next
+                // entry should get a fresh stream.
+                CloseWriterLocked();
+                ReportFailure(ex);
             }
         }
     }
@@ -561,16 +629,26 @@ public sealed class FileLogSink : ILogger, ILogSink, IDisposable
     /// </summary>
     private void CloseWriterLocked()
     {
-        try
+        var writer = _writer;
+        var stream = _stream;
+        _writer = null;
+        _stream = null;
+        _writerFileId = null;
+
+        if (writer is not null)
         {
-            _writer?.Flush();
-            _writer?.Dispose();
-        }
-        catch (Exception)
-        {
-            // The file is gone, full, or locked; the entries are lost by design.
+            // Flush and Dispose are separate attempts: a flush failure must not skip
+            // releasing the handle, or the next open would leak this stream.
+            try { writer.Flush(); } catch (Exception) { }
+            try { writer.Dispose(); } catch (Exception) { }
         }
 
-        _writer = null;
+        if (stream is not null)
+        {
+            try { stream.Dispose(); } catch (Exception) { }
+        }
     }
+
+    /// <summary>One queued entry plus the file it was submitted for.</summary>
+    private readonly record struct PendingEntry(LogEntry Entry, string FileId);
 }

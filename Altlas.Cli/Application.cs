@@ -208,9 +208,20 @@ public static class Application
                 Log.Warning("app", "--continue was given but no saved session exists; starting fresh");
                 renderer.Warn("No saved sessions found; starting fresh.");
             }
+            else if (!string.Equals(latest.Id, runtime.SessionId, StringComparison.Ordinal))
+            {
+                // ResolveSessionId already found the latest session unreadable and picked a
+                // fresh id before logging started, so there is nothing to resume.
+                Log.Warning("app", $"Could not load the most recent session '{latest.Id}'; starting fresh");
+                renderer.Warn($"Could not load session '{latest.Id}'; starting fresh.");
+            }
             else if (!runtime.ResumeSession(latest.Id))
             {
-                Log.Warning("app", $"Could not load the most recent session '{latest.Id}'; starting fresh");
+                // The runtime adopted latest.Id at construction. If loading still fails, move
+                // to a fresh session so saving cannot overwrite the conversation that failed
+                // to load, and the log follows the session that is actually running.
+                runtime.NewSession();
+                Log.Warning("app", $"Could not load the most recent session '{latest.Id}'; starting fresh as '{runtime.SessionId}'");
                 renderer.Warn($"Could not load session '{latest.Id}'; starting fresh.");
             }
             else if (!options.Quiet)
@@ -346,8 +357,12 @@ public static class Application
                 // resolve the same session directory.
                 var store = new SessionStore(
                     workspaceDirectory: new WorkspaceContext(workingDirectory).BaseWorkspace);
+
+                // Only adopt the latest session's id when the session can actually be
+                // loaded: adopting an unreadable one would log startup into its file and
+                // make the failure fallback save over it.
                 var latest = store.Latest();
-                if (latest is not null)
+                if (latest is not null && store.Load(latest.Id) is not null)
                     return latest.Id;
             }
             catch (Exception ex) when (ex is System.IO.IOException or System.UnauthorizedAccessException)

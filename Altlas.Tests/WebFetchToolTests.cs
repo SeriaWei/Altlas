@@ -405,12 +405,15 @@ public class WebFetchToolTests : IAsyncDisposable
     [Fact]
     public async Task Fetch_BareHost_IsUpgradedToHttps()
     {
-        // The URL is syntactically valid but unreachable; the point is that the tool
-        // upgrades a bare host instead of rejecting it as "not absolute".
-        var result = await _tool.Fetch("example.invalid");
+        // An out-of-range port makes the upgraded URL fail validation before any socket is
+        // opened. The error still carries the https:// form, proving the bare host was
+        // upgraded instead of rejected as "not absolute" — and the test never touches DNS
+        // or the network.
+        var result = await _tool.Fetch("example.invalid:99999");
 
         Assert.StartsWith("[ERROR]", result);
         Assert.DoesNotContain("Not an absolute", result);
+        Assert.Contains("https://example.invalid:99999", result);
     }
 
     [Fact]

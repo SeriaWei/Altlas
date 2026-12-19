@@ -154,6 +154,7 @@ public class CommandRegistryTests
     }
 }
 
+[Collection(LoggerCollection.Name)]
 public class ConfigLocatorTests : IDisposable
 {
     private readonly TempDirectory _directory;
@@ -219,14 +220,30 @@ public class ConfigLocatorTests : IDisposable
     }
 }
 
-public class ExecuteCommandTests
+/// <summary>
+/// Shared helpers for the command tests. The test groups live in separate classes so the
+/// shells they spawn run in parallel instead of one after another.
+/// </summary>
+public abstract class ExecuteCommandTestsBase
+{
+    protected readonly ExecuteCommandTool Tool = new(Path.GetTempPath());
+
+    protected static string SleepCommand(int seconds) => OperatingSystem.IsWindows()
+        ? $"Start-Sleep -Seconds {seconds}"
+        : $"sleep {seconds}";
+
+    protected static string EchoCommand(string text) => OperatingSystem.IsWindows()
+        ? $"Write-Output '{text}'"
+        : $"echo '{text}'";
+}
+
+/// <summary>Timeout, validation and cancellation paths.</summary>
+public class ExecuteCommandTests : ExecuteCommandTestsBase
 {
     [Fact]
     public async Task Timeout_ReturnsErrorInsteadOfThrowing()
     {
-        var tool = new ExecuteCommandTool(Path.GetTempPath());
-
-        var result = await tool.Execute(SleepCommand(seconds: 8), timeoutSeconds: 1);
+        var result = await Tool.Execute(SleepCommand(seconds: 8), timeoutSeconds: 1);
 
         Assert.StartsWith("[ERROR]", result);
         Assert.Contains("timed out", result);
@@ -234,23 +251,30 @@ public class ExecuteCommandTests
     }
 
     [Fact]
-    public async Task Timeout_DoesNotLeaveOrphanedProcesses()
+    public async Task EmptyCommand_IsRejected()
     {
-        var tool = new ExecuteCommandTool(Path.GetTempPath());
-        var before = CountShellProcesses();
+        var result = await Tool.Execute("   ");
 
-        await tool.Execute(SleepCommand(seconds: 6), timeoutSeconds: 1);
-        await Task.Delay(500);
-
-        Assert.True(CountShellProcesses() <= before + 1, "a shell process was left running");
+        Assert.StartsWith("[ERROR]", result);
     }
 
     [Fact]
+    public async Task CancellationTerminatesTheCommand()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await Tool.Execute(SleepCommand(seconds: 8), timeoutSeconds: 0, ct: cts.Token));
+    }
+}
+
+/// <summary>Normal command output and quoting.</summary>
+public class ExecuteCommandOutputTests : ExecuteCommandTestsBase
+{
+    [Fact]
     public async Task SuccessfulCommand_ReportsExitCodeAndOutput()
     {
-        var tool = new ExecuteCommandTool(Path.GetTempPath());
-
-        var result = await tool.Execute(EchoCommand("altlas-probe"), timeoutSeconds: 30);
+        var result = await Tool.Execute(EchoCommand("altlas-probe"), timeoutSeconds: 30);
 
         Assert.Contains("[ExitCode: 0]", result);
         Assert.Contains("altlas-probe", result);
@@ -259,48 +283,54 @@ public class ExecuteCommandTests
     [Fact]
     public async Task CommandWithQuotes_SurvivesShellQuoting()
     {
-        var tool = new ExecuteCommandTool(Path.GetTempPath());
-
         // The old implementation rewrote " to ' and broke this command.
-        var result = await tool.Execute(
+        var result = await Tool.Execute(
             "Write-Output \"he said 'hello'\"",
             timeoutSeconds: 30);
 
         Assert.Contains("[ExitCode: 0]", result);
         Assert.Contains("he said 'hello'", result);
     }
+}
 
+/// <summary>Process cleanup after a timeout.</summary>
+public class ExecuteCommandCleanupTests : ExecuteCommandTestsBase
+{
     [Fact]
-    public async Task EmptyCommand_IsRejected()
+    public async Task Timeout_DoesNotLeaveOrphanedProcesses()
     {
-        var tool = new ExecuteCommandTool(Path.GetTempPath());
+        var pidFile = Path.Combine(Path.GetTempPath(), $"altlas-shell-{Guid.NewGuid():N}.pid");
+        var command = OperatingSystem.IsWindows()
+            ? $"$PID | Set-Content -Encoding ascii '{pidFile}'; Start-Sleep -Seconds 30"
+            : $"echo $$ > '{pidFile}'; sleep 30";
 
-        var result = await tool.Execute("   ");
+        try
+        {
+            var result = await Tool.Execute(command, timeoutSeconds: 3);
+            Assert.Contains("timed out", result);
 
-        Assert.StartsWith("[ERROR]", result);
+            var pid = int.Parse(File.ReadAllText(pidFile).Trim());
+            await Task.Delay(500);
+
+            // Checking this command's own PID keeps the assertion reliable even while other
+            // test classes are spawning shells in parallel.
+            var alive = false;
+            try
+            {
+                using var process = System.Diagnostics.Process.GetProcessById(pid);
+                alive = !process.HasExited;
+            }
+            catch (ArgumentException)
+            {
+                // Not running any more, which is what the test expects.
+            }
+
+            Assert.False(alive, $"shell process {pid} was left running");
+        }
+        finally
+        {
+            if (File.Exists(pidFile))
+                File.Delete(pidFile);
+        }
     }
-
-    [Fact]
-    public async Task CancellationTerminatesTheCommand()
-    {
-        var tool = new ExecuteCommandTool(Path.GetTempPath());
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(150));
-
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
-            await tool.Execute(SleepCommand(seconds: 8), timeoutSeconds: 0, ct: cts.Token));
-    }
-
-    private static string SleepCommand(int seconds) => OperatingSystem.IsWindows()
-        ? $"Start-Sleep -Seconds {seconds}"
-        : $"sleep {seconds}";
-
-    private static string EchoCommand(string text) => OperatingSystem.IsWindows()
-        ? $"Write-Output '{text}'"
-        : $"echo '{text}'";
-
-    private static int CountShellProcesses() =>
-        System.Diagnostics.Process.GetProcesses()
-            .Count(p => p.ProcessName.Contains("pwsh", StringComparison.OrdinalIgnoreCase)
-                        || p.ProcessName.Contains("powershell", StringComparison.OrdinalIgnoreCase)
-                        || p.ProcessName.Equals("bash", StringComparison.OrdinalIgnoreCase));
 }
