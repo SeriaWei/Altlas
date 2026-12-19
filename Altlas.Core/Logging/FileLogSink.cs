@@ -4,7 +4,8 @@ using System.Text;
 namespace Altlas.Core.Logging;
 
 /// <summary>
-/// Writes log entries to one file per day: <c>&lt;directory&gt;\altlas-yyyyMMdd.log</c>.
+/// Writes log entries to one file per run: <c>&lt;directory&gt;\&lt;runId&gt;.log</c>, where
+/// the run id starts with the date.
 /// </summary>
 /// <remarks>
 /// Robustness notes, since a logger that fails takes the agent down with it:
@@ -22,8 +23,10 @@ namespace Altlas.Core.Logging;
 /// growing the heap without limit.
 /// </description></item>
 /// <item><description>
-/// The file is opened with <c>FileShare.ReadWrite</c> and appended to, so the CLI and the GUI
-/// (or two CLI runs) can write to the same daily file without locking each other out.
+/// Every run writes its own file, keyed by the run id: concurrent instances (CLI and GUI, or
+/// two CLI runs) never share a file, so no two processes can interleave or overwrite each
+/// other's bytes. The file is still opened with <c>FileShare.ReadWrite</c> so a running
+/// instance never locks a reader (a log viewer, <c>Get-Content</c>) out.
 /// </description></item>
 /// <item><description>
 /// The stream is flushed and closed on dispose, so the last entries survive a clean exit.
@@ -44,20 +47,33 @@ public sealed class FileLogSink : ILogger, ILogSink, IDisposable
     private readonly string _directory;
     private readonly LogLevel _minimumLevel;
     private readonly int _retainDays;
-    private readonly string _runId;
     private readonly ConcurrentQueue<LogEntry> _queue = new();
     private readonly ManualResetEventSlim _workAvailable = new(false);
     private readonly CancellationTokenSource _shutdown = new();
     private readonly Thread _writerThread;
 
-    // Guards the writer stream and the day it belongs to. Only the writer thread and
-    // Dispose touch these.
+    // Guards the writer stream and the id it belongs to. Only the writer thread, Dispose and
+    // UseRunId touch these.
     private readonly object _gate = new();
 
     private StreamWriter? _writer;
 
-    /// <summary>Date of the file currently open; <c>default</c> means "none open yet".</summary>
-    private DateTime _openFileDate = DateTime.MinValue;
+    /// <summary>
+    /// Id stamped onto entries and used as the file name. Replaced by <see cref="UseRunId"/>
+    /// when the conversation starts a new session, so a log file always names the session it
+    /// describes. Volatile because entries are stamped on the caller's thread while the switch
+    /// happens under <see cref="_gate"/>.
+    /// </summary>
+    private volatile string _runId;
+
+    /// <summary>
+    /// <see cref="_runId"/> made safe to use inside a file name, and never empty. Distinct
+    /// processes must not collide here, otherwise they would share a file again — which is the
+    /// whole thing per-run files exist to prevent.
+    /// </summary>
+    private string _fileId;
+
+    /// <summary>Set when the file could not be opened; cleared by <see cref="UseRunId"/>.</summary>
     private bool _writeFailed;
     private int _reportedFailures;
     private long _droppedEntries;
@@ -76,6 +92,7 @@ public sealed class FileLogSink : ILogger, ILogSink, IDisposable
         _minimumLevel = minimumLevel;
         _retainDays = Math.Max(0, retainDays);
         _runId = runId ?? string.Empty;
+        _fileId = BuildFileId(_runId);
         DisabledReason = TryPrepare(out var reason) ? null : reason;
 
         // Background thread: it must never keep the process alive.
@@ -143,6 +160,55 @@ public sealed class FileLogSink : ILogger, ILogSink, IDisposable
         Write(new LogEntry(DateTimeOffset.Now, level, category, message, exception, _runId));
 
     /// <summary>
+    /// Switches the sink to a new run id: everything still queued is written to the old file,
+    /// that file is closed, and later entries go to the file named after <paramref name="runId"/>.
+    /// </summary>
+    /// <remarks>
+    /// Called when the user starts a new session: the log file is named after the session, so
+    /// a new conversation must not keep appending to the file of the conversation it replaced.
+    /// The banner of the new file says which run and level it belongs to.
+    /// </remarks>
+    public void UseRunId(string? runId)
+    {
+        if (IsDisabled)
+            return;
+
+        var id = runId ?? string.Empty;
+        var fileId = BuildFileId(id);
+
+        if (string.Equals(fileId, _fileId, StringComparison.Ordinal))
+            return;
+
+        lock (_gate)
+        {
+            // Entries queued before the switch belong to the old file, so they are drained
+            // there rather than landing in the new session's log.
+            try
+            {
+                while (_queue.TryDequeue(out var entry))
+                    WriteEntryLocked(entry);
+            }
+            catch (Exception)
+            {
+                // A file that cannot be written is not a reason to skip the switch.
+            }
+
+            CloseWriterLocked();
+
+            _runId = id;
+            _fileId = fileId;
+
+            // A fresh file gets a fresh chance: a failure on the previous one must not
+            // silence the session that just started.
+            _writeFailed = false;
+            Interlocked.Exchange(ref _reportedFailures, 0);
+        }
+    }
+
+    /// <summary>Id currently stamped onto entries and used as the file name.</summary>
+    public string CurrentRunId => _runId;
+
+    /// <summary>
     /// Flushes and closes the sink. Queued entries are drained first, bounded so shutdown
     /// cannot hang on a wedged file system.
     /// </summary>
@@ -200,9 +266,9 @@ public sealed class FileLogSink : ILogger, ILogSink, IDisposable
                 break;
 
             // Wake on new work, on shutdown, or after a short timeout (which re-checks the
-            // cancellation flag and picks up a midnight rollover). The handles may already be
-            // disposed if Dispose timed out waiting for this thread, so every touch is guarded
-            // and a disposed handle simply ends the loop.
+            // cancellation flag). The handles may already be disposed if Dispose timed out
+            // waiting for this thread, so every touch is guarded and a disposed handle simply
+            // ends the loop.
             try
             {
                 _workAvailable.Reset();
@@ -242,49 +308,44 @@ public sealed class FileLogSink : ILogger, ILogSink, IDisposable
     }
 
     /// <summary>
-    /// Writes one entry, opening or rolling over the day's file when needed. Must be called
-    /// under <see cref="_gate"/>.
+    /// Writes one entry, opening the run's file on the first entry. Must be called under
+    /// <see cref="_gate"/>.
     /// </summary>
     private void WriteEntryLocked(LogEntry entry)
     {
         if (_writeFailed)
             return;
 
-        var today = DateTime.Today;
-
-        // Roll over at midnight, or whenever the date changed while the process was idle.
-        // The first entry of a run opens the file: _openFileDate starts unset.
-        if (_writer is null || today != _openFileDate)
-            OpenFile(today, entry.Timestamp);
+        // One run, one file: there is nothing to roll over. The file stays open until the
+        // sink is disposed, so a run that crosses midnight keeps writing to its own file.
+        if (_writer is null)
+            OpenFile(entry.Timestamp);
 
         _writer!.Write(LogFormatter.Format(entry));
         _writer.Write(Environment.NewLine);
     }
 
     /// <summary>
-    /// Opens the file for <paramref name="date"/>, closing the previous one. Must be called
-    /// under <see cref="_gate"/>.
+    /// Opens this run's file, replacing the stream if one was left over from a failed write.
+    /// Must be called under <see cref="_gate"/>.
     /// </summary>
-    /// <param name="date">The day whose file to open.</param>
     /// <param name="firstEntryTimestamp">
     /// When the file is new, the timestamp of the entry that triggered it, so the banner is
     /// never dated after the first line beneath it.
     /// </param>
-    private void OpenFile(DateTime date, DateTimeOffset? firstEntryTimestamp = null)
+    private void OpenFile(DateTimeOffset? firstEntryTimestamp = null)
     {
         try
         {
-            _writer?.Flush();
-            _writer?.Dispose();
-            _writer = null;
+            CloseWriterLocked();
 
-            _openFileDate = date;
             Directory.CreateDirectory(_directory);
 
-            var path = PathFor(date);
+            var path = FilePath;
             var isNewFile = !File.Exists(path);
 
-            // Append + shared write: a second process may hold this same daily file open.
+            // Append + shared write: the name belongs to this run, but a log viewer or an editor
+            // may still hold the file open, and that must not stop us writing.
             var stream = new FileStream(
                 path,
                 FileMode.Append,
@@ -296,12 +357,13 @@ public sealed class FileLogSink : ILogger, ILogSink, IDisposable
 
             if (isNewFile)
             {
-                // A banner so a fresh file reads as one run even when several processes share it.
+                // A banner so a file always states which run and level produced it, even when
+                // the run id is the process-id fallback.
                 _writer.Write(LogFormatter.Format(new LogEntry(
                     firstEntryTimestamp ?? DateTimeOffset.Now,
                     LogLevel.Info,
                     "log",
-                    $"--- Altlas log started (run {_runId}, level {_minimumLevel}) ---",
+                    $"--- Altlas log started (run {_fileId}, level {_minimumLevel}) ---",
                     RunId: _runId)));
                 _writer.Write(Environment.NewLine);
             }
@@ -315,9 +377,41 @@ public sealed class FileLogSink : ILogger, ILogSink, IDisposable
         }
     }
 
-    /// <summary>Path of the daily log file for <paramref name="date"/>.</summary>
-    internal string PathFor(DateTime date) =>
-        System.IO.Path.Combine(_directory, $"altlas-{date:yyyyMMdd}.log");
+    /// <summary>
+    /// Path of this run's log file: <c>&lt;directory&gt;\&lt;runId&gt;.log</c>. The run id
+    /// already starts with its date, so the name carries it and no date segment is repeated.
+    /// Per-run names are what keeps concurrent instances out of each other's file.
+    /// </summary>
+    internal string FilePath => System.IO.Path.Combine(_directory, $"{_fileId}.log");
+
+    /// <summary>Largest run id kept in a file name, after sanitizing.</summary>
+    private const int MaxFileIdLength = 64;
+
+    /// <summary>
+    /// Turns a run id into something safe to put in a file name. Only <c>A-Z</c>, <c>a-z</c>,
+    /// <c>0-9</c>, <c>-</c> and <c>_</c> survive; anything else becomes <c>-</c>. A run id
+    /// that sanitizes to nothing (null, empty, or all punctuation) falls back to the process id,
+    /// which is the one value that is guaranteed to differ between concurrent instances.
+    /// </summary>
+    internal static string BuildFileId(string? runId)
+    {
+        if (string.IsNullOrWhiteSpace(runId))
+            return Environment.ProcessId.ToString();
+
+        var builder = new StringBuilder(Math.Min(runId.Length, MaxFileIdLength));
+
+        foreach (var c in runId.Trim())
+        {
+            if (builder.Length >= MaxFileIdLength)
+                break;
+
+            builder.Append(char.IsAsciiLetterOrDigit(c) || c is '-' or '_' ? c : '-');
+        }
+
+        var cleaned = builder.ToString().Trim('-');
+
+        return cleaned.Length == 0 ? Environment.ProcessId.ToString() : cleaned;
+    }
 
     /// <summary>Creates the directory and prunes old files. Returns false with the reason.</summary>
     private bool TryPrepare(out string reason)
@@ -346,8 +440,11 @@ public sealed class FileLogSink : ILogger, ILogSink, IDisposable
 
         var cutoff = DateTime.Today.AddDays(-_retainDays);
 
-        foreach (var file in Directory.EnumerateFiles(_directory, "altlas-*.log"))
+        foreach (var file in Directory.EnumerateFiles(_directory, "*.log"))
         {
+            if (!IsOwnLogFile(Path.GetFileName(file)))
+                continue;
+
             try
             {
                 if (File.GetLastWriteTime(file) < cutoff)
@@ -358,6 +455,50 @@ public sealed class FileLogSink : ILogger, ILogSink, IDisposable
                 // A file that cannot be deleted is simply left in place.
             }
         }
+    }
+
+    /// <summary>
+    /// True when <paramref name="fileName"/> is a log file this sink writes: a generated run id
+    /// (<c>yyyyMMdd-HHmmss-XXXX</c>) with a <c>.log</c> extension, or the older daily
+    /// <c>altlas-yyyyMMdd.log</c> name, which retention still needs to clear.
+    /// </summary>
+    /// <remarks>
+    /// File names are just the run id, so there is no shared prefix to match on. Anything that
+    /// does not have the run id's shape is left alone: the log directory is user-configurable
+    /// (<c>ALTLAS_LOG_DIR</c>), and deletion must not reach files Altlas did not write — the
+    /// diagnostics file lives in this same folder.
+    /// </remarks>
+    internal static bool IsOwnLogFile(string fileName)
+    {
+        const string extension = ".log";
+
+        if (!fileName.EndsWith(extension, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var stem = fileName[..^extension.Length];
+
+        // Run id: <8 digits>-<6 digits>-<suffix>, so the name carries its own date.
+        if (stem.Length > 15 && stem[8] == '-' && stem[15] == '-' &&
+            AllDigits(stem.AsSpan(0, 8)) && AllDigits(stem.AsSpan(9, 6)))
+        {
+            return true;
+        }
+
+        // Legacy daily name, so upgrading does not strand old files forever.
+        return stem.Length == 15 &&
+               stem.StartsWith("altlas-", StringComparison.Ordinal) &&
+               AllDigits(stem.AsSpan(7, 8));
+    }
+
+    private static bool AllDigits(ReadOnlySpan<char> text)
+    {
+        foreach (var c in text)
+        {
+            if (!char.IsAsciiDigit(c))
+                return false;
+        }
+
+        return true;
     }
 
     /// <summary>Reports a failure to the diagnostic channel, at most a few times.</summary>
@@ -410,17 +551,26 @@ public sealed class FileLogSink : ILogger, ILogSink, IDisposable
     {
         lock (_gate)
         {
-            try
-            {
-                _writer?.Flush();
-                _writer?.Dispose();
-            }
-            catch (Exception)
-            {
-                // The file is gone, full, or locked; the entries are lost by design.
-            }
-
-            _writer = null;
+            CloseWriterLocked();
         }
+    }
+
+    /// <summary>
+    /// Flushes and releases the stream, leaving <see cref="_writer"/> null so the next entry
+    /// opens the file again. Never throws. Must be called under <see cref="_gate"/>.
+    /// </summary>
+    private void CloseWriterLocked()
+    {
+        try
+        {
+            _writer?.Flush();
+            _writer?.Dispose();
+        }
+        catch (Exception)
+        {
+            // The file is gone, full, or locked; the entries are lost by design.
+        }
+
+        _writer = null;
     }
 }

@@ -1,4 +1,5 @@
 using Altlas.Cli;
+using Altlas.Core;
 using Altlas.Core.Logging;
 using Altlas.Core.Configuration;
 using Altlas.Ui;
@@ -17,8 +18,14 @@ public static class Application
     /// </summary>
     public static async Task<int> RunAsync(ConsoleCapabilities capabilities, CliOptions options)
     {
+        // The working directory is resolved first because it locates the session store, and the
+        // session id is needed before logging starts: the log file is named after the session
+        // it describes, so the two can be matched by name.
+        var (workingDirectory, workspaceWarning) = ResolveWorkingDirectory(options.WorkingDirectory);
+        var sessionId = ResolveSessionId(options, workingDirectory);
+
         // Logging comes first so every later step — including a failure to find the config —
-        // is recorded. Configure generates the run id and disables logging rather than throwing.
+        // is recorded. Configure supplies the run id and disables logging rather than throwing.
         var logOptions = Altlas.Core.Logging.LogOptions.FromEnvironment();
 
         if (options.NoLog)
@@ -27,15 +34,19 @@ public static class Application
                  Altlas.Core.Logging.LogOptions.TryParseLevel(level, out var parsed))
             logOptions = logOptions with { MinimumLevel = parsed };
 
-        Log.Configure(logOptions);
+        Log.Configure(logOptions, runId: sessionId);
         Log.AttachShutdownFlush();
+
+        if (workspaceWarning is not null)
+            Log.Warning("app", workspaceWarning);
 
         Log.Info("app",
             $"Altlas starting | options: model={options.Model ?? "(config default)"} " +
             $"cwd={options.WorkingDirectory ?? "(current directory)"} " +
             $"prompt={(options.Prompt is null ? "(interactive)" : "one-shot")} " +
             $"config={options.ConfigPath ?? "(auto)"} " +
-            $"resume={options.ResumeSession ?? (options.ContinueLatest ? "latest" : "(none)")}");
+            $"resume={options.ResumeSession ?? (options.ContinueLatest ? "latest" : "(none)")} " +
+            $"session={sessionId}");
 
         Log.Debug("app",
             "Console: ansi={0} unicode={1} interactive={2}",
@@ -58,7 +69,6 @@ public static class Application
         }
 
         // --- Working directory -------------------------------------------------
-        var workingDirectory = ResolveWorkingDirectory(options.WorkingDirectory);
         Log.Info("app", $"Working directory: {workingDirectory}");
 
         // --- Configuration -----------------------------------------------------
@@ -151,7 +161,8 @@ public static class Application
                 // A 429 backoff can take tens of seconds; announce it and tick the
                 // remaining seconds on one live line instead of letting the turn look
                 // frozen until the provider finally answers (or gives up).
-                onRateLimitRetry: info => renderer.RateLimitRetry(info));
+                onRateLimitRetry: info => renderer.RateLimitRetry(info),
+                sessionId: sessionId);
         }
         catch (Exception ex) when (ex is InvalidOperationException or System.Net.Http.HttpRequestException)
         {
@@ -174,18 +185,18 @@ public static class Application
         // --- Session selection -------------------------------------------------
         using var repl = new Repl(renderer, runtime, editor, history);
 
-        if (options.ResumeSession is { } sessionId)
+        if (options.ResumeSession is { } resumeId)
         {
-            if (!runtime.ResumeSession(sessionId))
+            if (!runtime.ResumeSession(resumeId))
             {
-                Log.Error("app", $"Session '{sessionId}' was not found");
-                renderer.Error($"Session '{sessionId}' not found.");
+                Log.Error("app", $"Session '{resumeId}' was not found");
+                renderer.Error($"Session '{resumeId}' not found.");
                 return 1;
             }
 
             if (!options.Quiet)
             {
-                renderer.Success($"Resumed session {sessionId}: {runtime.Session.OriginalHistory.Count} message(s)");
+                renderer.Success($"Resumed session {resumeId}: {runtime.Session.OriginalHistory.Count} message(s)");
                 renderer.RenderSession(runtime.Session);
             }
         }
@@ -292,21 +303,60 @@ public static class Application
         }
     }
 
-    private static string ResolveWorkingDirectory(string? requested)
+    /// <summary>
+    /// Resolves the directory tools operate in. Returns the directory plus a warning to log
+    /// once logging is up: this runs before logging starts, so it cannot log yet.
+    /// </summary>
+    private static (string Directory, string? Warning) ResolveWorkingDirectory(string? requested)
     {
         if (string.IsNullOrWhiteSpace(requested))
-            return Environment.CurrentDirectory;
+            return (Environment.CurrentDirectory, null);
 
         try
         {
-            return System.IO.Path.GetFullPath(requested);
+            return (System.IO.Path.GetFullPath(requested), null);
         }
         catch (Exception ex) when (ex is ArgumentException or PathTooLongException or NotSupportedException)
         {
             // A bad -c value must not abort the run; the current directory is used instead.
-            Log.Warning("app", $"The requested working directory '{requested}' is not usable; using the current directory", ex);
-            return Environment.CurrentDirectory;
+            return (Environment.CurrentDirectory,
+                $"The requested working directory '{requested}' is not usable ({ex.Message}); " +
+                "using the current directory");
         }
+    }
+
+    /// <summary>
+    /// Chooses the id of the session this run belongs to, so the log file is named after it.
+    /// </summary>
+    /// <remarks>
+    /// A resumed session keeps its own id: the log then lands in that session's file, next to
+    /// the log of the run that started it. Everything else gets a fresh id, chosen here rather
+    /// than at the first save so entries from the very first line carry it.
+    /// </remarks>
+    private static string ResolveSessionId(CliOptions options, string workingDirectory)
+    {
+        if (options.ResumeSession is { } requested)
+            return requested;
+
+        if (options.ContinueLatest)
+        {
+            try
+            {
+                // Normalized the same way the runtime normalizes its base workspace, so both
+                // resolve the same session directory.
+                var store = new SessionStore(
+                    workspaceDirectory: new WorkspaceContext(workingDirectory).BaseWorkspace);
+                var latest = store.Latest();
+                if (latest is not null)
+                    return latest.Id;
+            }
+            catch (Exception ex) when (ex is System.IO.IOException or System.UnauthorizedAccessException)
+            {
+                // Falling back to a fresh id only costs a new session; it must not stop the run.
+            }
+        }
+
+        return SessionStore.NewSessionId();
     }
 
     private static void PrintUsage()
@@ -333,8 +383,10 @@ public static class Application
             -h, --help               Show this help
             -v, --version            Show the version
 
-            Logs are written to logs\altlas-<date>.log beside the executable, one file per
-            day. Set ALTLAS_LOG_DIR to relocate them, or use --log-level debug to record
+            Logs are written to logs\<sessionId>.log beside the executable, one file per
+            session (the id starts with the date, and matches the session's own name), so
+            several instances can log at once without interfering and /new starts a new
+            file. Set ALTLAS_LOG_DIR to relocate them, or use --log-level debug to record
             every tool call with its arguments and results.
 
             Examples:

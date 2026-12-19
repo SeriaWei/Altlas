@@ -24,13 +24,24 @@ public sealed class AgentRuntime : IDisposable
     private AgentEngine? _engine;
     private bool _resetAgentSession;
 
+    /// <param name="sessionId">
+    /// Id for the session about to start. Passed in when the caller already named it (the CLI
+    /// does, so the log file is named after the session from the first entry); null picks a
+    /// fresh id.
+    /// </param>
+    /// <param name="store">
+    /// Session store to use instead of the per-workspace default. Tests point this at a temp
+    /// directory so a run never touches the real session history.
+    /// </param>
     public AgentRuntime(
         AppConfig config,
         ConfigLocation configLocation,
         CredentialResolution credentials,
         string workingDirectory,
         IToolObserver? toolObserver = null,
-        Action<RateLimitRetryInfo>? onRateLimitRetry = null)
+        Action<RateLimitRetryInfo>? onRateLimitRetry = null,
+        string? sessionId = null,
+        SessionStore? store = null)
     {
         Config = config;
         ConfigLocation = configLocation;
@@ -54,7 +65,7 @@ public sealed class AgentRuntime : IDisposable
             Workspace, Background, Subagents, subagentDefinitions, config,
             onWorkingDirectoryChanged: OnWorkingDirectoryChangedByTool);
         _snapshots = new FileSnapshotStore();
-        _store = new SessionStore(workspaceDirectory: Workspace.BaseWorkspace);
+        _store = store ?? new SessionStore(workspaceDirectory: Workspace.BaseWorkspace);
 
         // Tools run without confirmation; snapshots make the turn reversible with /undo.
         Guard = new ToolGuard(_snapshots, ResolvePath)
@@ -85,6 +96,7 @@ public sealed class AgentRuntime : IDisposable
             _models.Model.EffectiveMaxContextTokens,
             modelId: _models.Model.Id);
         _transcriptObserver.Session = Session;
+        SessionId = string.IsNullOrWhiteSpace(sessionId) ? StartSessionId() : AdoptSessionId(sessionId);
         Instructions = ComposeInstructions();
         BuildEngine();
 
@@ -138,7 +150,11 @@ public sealed class AgentRuntime : IDisposable
     public AgentEngine Engine => _engine ?? throw new InvalidOperationException("The agent engine is not initialized.");
     public string Instructions { get; private set; }
 
-    /// <summary>Id of the session currently in memory (null when never saved).</summary>
+    /// <summary>
+    /// Id of the session currently in memory. Chosen when the session starts rather than when
+    /// it is first saved, so the log file can be named after it and a log can be matched to
+    /// the session it describes by name.
+    /// </summary>
     public string? SessionId { get; private set; }
 
     /// <summary>Current thinking effort, or null when disabled.</summary>
@@ -329,10 +345,28 @@ public sealed class AgentRuntime : IDisposable
             modelId: Model.Id);
         _transcriptObserver.Session = Session;
         _snapshots.Clear();
-        SessionId = null;
+        SessionId = StartSessionId();
         _resetAgentSession = true;
         BuildEngine();
         return savedId;
+    }
+
+    /// <summary>
+    /// Picks the id for a session that is about to start and points the log at it, so the log
+    /// file is named after the session and the two can be matched by name.
+    /// </summary>
+    private string StartSessionId() => AdoptSessionId(SessionStore.NewSessionId());
+
+    /// <summary>
+    /// Takes <paramref name="id"/> as the current session's id and points the log at it. Used
+    /// both for a fresh session and for one the caller named, so every path ends with the log
+    /// file and the session agreeing on the same id.
+    /// </summary>
+    private static string AdoptSessionId(string id)
+    {
+        Log.UseRunId(id);
+        Log.Info("session", $"Session '{id}' started; logging to '{id}.log'");
+        return id;
     }
 
     /// <summary>
@@ -354,6 +388,10 @@ public sealed class AgentRuntime : IDisposable
         Session = loaded.Session;
         _transcriptObserver.Session = Session;
         SessionId = id;
+
+        // The conversation just became this session again, so the log follows it: entries from
+        // here on belong to 'id' and are written to that session's log file.
+        Log.UseRunId(id);
         _snapshots.Clear();
 
         // Put the tools back in the directory the session was saved in. A worktree that
@@ -375,15 +413,23 @@ public sealed class AgentRuntime : IDisposable
     /// <summary>Persists the current session and returns its id.</summary>
     public string SaveSession(string? id = null)
     {
-        SessionId = _store.Save(
+        var saved = _store.Save(
             Session,
             id ?? SessionId,
             BaseWorkspace,
             Workspace.CurrentDirectory);
+
+        // An explicit id overrides the one the session started with; the log follows it so
+        // the two still agree on one name.
+        if (!string.Equals(saved, SessionId, StringComparison.Ordinal))
+            Log.UseRunId(saved);
+
+        SessionId = saved;
+
         Log.Info("runtime",
             $"Session saved as '{SessionId}': {Session.OriginalHistory.Count} message(s), " +
             $"cwd '{Workspace.CurrentDirectory}'");
-        return SessionId;
+        return saved;
     }
 
     /// <summary>

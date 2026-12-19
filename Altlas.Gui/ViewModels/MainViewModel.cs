@@ -178,7 +178,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 location,
                 credentials,
                 workingDirectory,
-                onRateLimitRetry: info => relay?.Invoke(info));
+                onRateLimitRetry: info => relay?.Invoke(info),
+                sessionId: Program.SessionId);
             var service = new AgentSessionService(runtime);
             var vm = new MainViewModel(service);
             relay = info => vm.AddRateLimitNotice(info);

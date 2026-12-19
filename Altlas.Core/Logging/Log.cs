@@ -371,6 +371,34 @@ public static class Log
     }
 
     /// <summary>
+    /// Retargets the log to <paramref name="runId"/>, so later entries go to that file and are
+    /// stamped with it. No-op when logging is off or the sink cannot switch.
+    /// </summary>
+    /// <remarks>
+    /// Used when the conversation moves to a new session: the log file is named after the
+    /// session, so a log and the session it describes can be matched by name. Never throws —
+    /// a failed switch leaves the current file in place.
+    /// </remarks>
+    public static void UseRunId(string? runId)
+    {
+        try
+        {
+            if (Current is FileLogSink sink)
+                sink.UseRunId(runId);
+        }
+        catch (Exception)
+        {
+            // Logging must never break the run it describes.
+        }
+    }
+
+    /// <summary>
+    /// Id currently used for the log file name and stamped onto entries, or null when
+    /// logging is off.
+    /// </summary>
+    public static string? CurrentRunId => Current is FileLogSink sink ? sink.CurrentRunId : null;
+
+    /// <summary>
     /// Normalizes a directory path, returning null when it cannot be used at all (an invalid
     /// path rather than an unwritable one — an unwritable path is handled by the sink).
     /// </summary>

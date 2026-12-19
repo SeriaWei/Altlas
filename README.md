@@ -17,7 +17,7 @@ A general-purpose AI Agent CLI built on .NET 10, C#, and Microsoft Agent Framewo
 - **No Confirmation Prompts** — Tools run straight away; `/undo` makes a turn reversible
 - **Undo** — `/undo` restores the files a turn touched
 - **Session Persistence** — Sessions are saved per workspace under `~/.altlas/sessions/<workspace>`; resume with `/resume` or `--continue`
-- **File Logging** — One log file per day under `logs/` beside the executable; startup, turns, tool calls, shell commands, model retries, subagents and session I/O are all recorded, so a problem can be diagnosed after the fact (`--log-level debug` adds full tool traffic)
+- **File Logging** — One log file per session under `logs/` beside the executable, named `<sessionId>.log`, so several instances can run at once without clobbering each other's lines and a log always matches the session it describes; startup, turns, tool calls, shell commands, model retries, subagents and session I/O are all recorded, so a problem can be diagnosed after the fact (`--log-level debug` adds full tool traffic)
 - **Rich REPL** — Command history, Tab completion, ESC to interrupt a turn, status line, `/help`
 - **Session Compression** — Checkpoint-based: the full original history is kept, an LLM summary covers older turns, and a safe turn-aligned tail is sent verbatim; the checkpoint survives save/load and model switches; `CompactionModel` in the config can route summaries to a cheaper model; `/context` shows usage
 - **Rate-Limit Retries** — HTTP 429 (quota/rate limit) is waited out with exponential backoff instead of failing the turn, and every retry is announced with a live countdown on one line ("retry 2/5 in 10s" ticking down) so a slow provider never looks frozen
@@ -201,10 +201,21 @@ produce clean plain text. `FORCE_COLOR` re-enables colour when piping.
 
 ## Logging
 
-Altlas writes a log file per day to `logs\altlas-yyyyMMdd.log` beside the executable
+Altlas writes one log file per session to `logs\<sessionId>.log` beside the executable
 (override with `ALTLAS_LOG_DIR`), so a problem can be diagnosed after the fact instead of
-from a red line that scrolled away. Files older than `ALTLAS_LOG_RETAIN_DAYS` (default 14)
-are deleted at startup.
+from a red line that scrolled away. The session id is `yyyyMMdd-HHmmss-XXXX`, so the file
+name carries its date and a log can be matched to the session it describes by name — the
+session store keeps `~/.altlas/sessions/<id>.jsonl` alongside it. Each instance — the CLI,
+a second CLI, the GUI — gets its own file, so concurrent runs can never interleave or
+overwrite each other's lines.
+
+The log follows the conversation: `/new` switches to a fresh file named after the new
+session, `/resume <id>` (and `--resume` / `--continue`) switches back to that session's
+file, and restarting a session appends to the file it already has. A session that is still
+going after midnight keeps logging to the same file. Files older than
+`ALTLAS_LOG_RETAIN_DAYS` (default 14) are deleted at startup; only names shaped like a
+session id are touched (plus the old `altlas-yyyyMMdd.log` files), so other files in a
+relocated log directory are left alone.
 
 ```
 2026-12-15 21:30:29.468 INF engine  Turn started (User): "read the file README.md" | history 0 message(s), ~2,333 tokens (0% of 1,024,000)

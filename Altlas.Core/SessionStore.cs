@@ -125,7 +125,7 @@ public sealed class SessionStore
         string? baseWorkspace = null,
         string? currentDirectory = null)
     {
-        var sessionId = string.IsNullOrWhiteSpace(id) ? NewId() : id!;
+        var sessionId = string.IsNullOrWhiteSpace(id) ? NewSessionId() : id!;
         var now = DateTime.UtcNow;
 
         System.IO.Directory.CreateDirectory(_directory);
@@ -665,7 +665,13 @@ public sealed class SessionStore
             : firstLine[..MaxTitleLength] + "...";
     }
 
-    private static string NewId()
+    /// <summary>
+    /// Generates a session id: <c>yyyyMMdd-HHmmss-XXXX</c>, so ids sort by creation time and
+    /// two sessions started in the same second still differ. Public because a session id is
+    /// chosen when the session <em>starts</em> (the log file is named after it), not when it
+    /// is first saved.
+    /// </summary>
+    public static string NewSessionId()
     {
         var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
         var suffix = Guid.NewGuid().ToString("N")[..4];
