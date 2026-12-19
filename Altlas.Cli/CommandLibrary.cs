@@ -88,7 +88,7 @@ public static class CommandLibrary
                 }
 
                 ctx.Renderer.Success($"Switched to {runtime.ModelRef} ({runtime.Model.DisplayName})");
-                ctx.Renderer.Info($"Thinking effort: {runtime.ThinkingEffort ?? "off"} ﾷ context {runtime.Model.EffectiveMaxContextTokens:N0} tokens");
+                ctx.Renderer.Info($"Thinking effort: {runtime.ThinkingEffort ?? "off"} · context {runtime.Model.EffectiveMaxContextTokens:N0} tokens");
 
                 if (ctx.Runtime.LastConfigWriteError is { } writeError)
                     ctx.Renderer.Warn(writeError);

@@ -137,7 +137,7 @@ While a background subagent or background command is running, the prompt line ca
 live indicator that updates on its own:
 
 ```
-❯ refactor the parser                              ⏳ sub:1 ﾷ cmd:2 ﾷ 3m12s
+❯ refactor the parser                              ⏳ sub:1 · cmd:2 · 3m12s
 ```
 
 It shows how many subagents (`sub:N`) and commands (`cmd:N`) are still running plus the
