@@ -285,6 +285,15 @@ public static class CommandLibrary
             }));
 
         registry.Register(new Command(
+            "todo", ["todos", "plan"],
+            "Show the todo list, or edit it without the model",
+            "[done <id>|start <id>|add <text>|clear]",
+            ctx => RunTodoAsync(ctx),
+            word => runtime.Session.Todos.Snapshot.Items
+                .Select(item => item.Id)
+                .Where(id => id.StartsWith(word, StringComparison.Ordinal))));
+
+        registry.Register(new Command(
             "undo", ["revert"],
             "Undo the file changes made in the last turn",
             "",
@@ -415,6 +424,149 @@ public static class CommandLibrary
             }));
 
         return registry;
+    }
+
+    /// <summary>
+    /// Handles /todo: with no arguments it prints the plan; otherwise it edits the list
+    /// the same way the model's tools do, so a user can fix a plan without a turn.
+    /// </summary>
+    private static Task<CommandOutcome> RunTodoAsync(CommandContext ctx)
+    {
+        var list = ctx.Runtime.Todos;
+
+        if (ctx.Arguments.Count == 0)
+        {
+            PrintTodos(ctx, list.Snapshot);
+            return Task.FromResult(CommandOutcome.Continue);
+        }
+
+        var action = ctx.Arguments[0].ToLowerInvariant();
+        var payload = ctx.Arguments.Count > 1 ? string.Join(' ', ctx.Arguments.Skip(1)) : string.Empty;
+
+        switch (action)
+        {
+            case "done":
+            case "complete":
+                UpdateTodo(ctx, list, payload, TodoStatus.Completed, "Marked {0} completed.");
+                return Task.FromResult(CommandOutcome.Continue);
+
+            case "start":
+            case "doing":
+                UpdateTodo(ctx, list, payload, TodoStatus.InProgress, "{0} is now in progress.");
+                return Task.FromResult(CommandOutcome.Continue);
+
+            case "reset":
+            case "pending":
+                UpdateTodo(ctx, list, payload, TodoStatus.Pending, "{0} is back in the queue.");
+                return Task.FromResult(CommandOutcome.Continue);
+
+            case "add":
+            {
+                if (string.IsNullOrWhiteSpace(payload))
+                {
+                    ctx.Renderer.Error("Usage: /todo add <task>");
+                    return Task.FromResult(CommandOutcome.Continue);
+                }
+
+                var result = list.Add([new TodoInput(payload)]);
+                if (result.Added.Count == 0)
+                {
+                    ctx.Renderer.Error($"No todo was added: {string.Join("; ", result.Skipped)}.");
+                    return Task.FromResult(CommandOutcome.Continue);
+                }
+
+                ctx.Renderer.Success($"Added {result.Added[0].Id}. {result.Added[0].Content}");
+                PrintTodos(ctx, result.Snapshot);
+                return Task.FromResult(CommandOutcome.Continue);
+            }
+
+            case "remove":
+            case "rm":
+            case "delete":
+            {
+                if (!list.TryRemove(payload, out var removed, out var error))
+                {
+                    ctx.Renderer.Error(error ?? "Nothing was removed.");
+                    return Task.FromResult(CommandOutcome.Continue);
+                }
+
+                ctx.Renderer.Success($"Removed {removed.Id}. {removed.Content}");
+                PrintTodos(ctx, list.Snapshot);
+                return Task.FromResult(CommandOutcome.Continue);
+            }
+
+            case "clear":
+            case "reset-all":
+            {
+                var before = list.Snapshot.Total;
+                list.Clear();
+                ctx.Renderer.Success(before == 0
+                    ? "The todo list was already empty."
+                    : $"Cleared {before} todo(s).");
+                return Task.FromResult(CommandOutcome.Continue);
+            }
+
+            default:
+                ctx.Renderer.Error($"Unknown action '{action}'. Use done, start, reset, add, remove, or clear.");
+                return Task.FromResult(CommandOutcome.Continue);
+        }
+    }
+
+    /// <summary>Applies a status change requested on the command line.</summary>
+    private static void UpdateTodo(
+        CommandContext ctx,
+        TodoList list,
+        string idOrContent,
+        TodoStatus status,
+        string message)
+    {
+        if (string.IsNullOrWhiteSpace(idOrContent))
+        {
+            ctx.Renderer.Error("Usage: /todo <done|start|reset> <id or exact task text>");
+            return;
+        }
+
+        if (!list.TryUpdate(idOrContent, status, content: null, activeForm: null, out var updated, out var error))
+        {
+            ctx.Renderer.Error(error ?? "The todo could not be updated.");
+            return;
+        }
+
+        ctx.Renderer.Success(string.Format(message, $"{updated.Id}. {updated.Content}"));
+        PrintTodos(ctx, list.Snapshot);
+    }
+
+    /// <summary>Prints the plan as a table; a finished plan says so explicitly.</summary>
+    private static void PrintTodos(CommandContext ctx, TodoSnapshot snapshot)
+    {
+        if (snapshot.IsEmpty)
+        {
+            ctx.Renderer.Info("The todo list is empty. The model fills it with TodoWrite when a task needs a plan.");
+            return;
+        }
+
+        var rows = snapshot.Items
+            .Select(item => new[]
+            {
+                item.Id,
+                item.Status switch
+                {
+                    TodoStatus.Completed => "completed",
+                    TodoStatus.InProgress => "in progress",
+                    _ => "pending",
+                },
+                item.Content,
+            })
+            .ToList<IReadOnlyList<string>>();
+
+        var title = snapshot.AllCompleted
+            ? $"Todo list ({TodoDisplay.Summary(snapshot)}) - all done"
+            : $"Todo list ({TodoDisplay.Summary(snapshot)})";
+
+        ctx.Renderer.Table(title, ["Id", "Status", "Task"], rows);
+
+        if (!snapshot.AllCompleted && snapshot.Current is { } current)
+            ctx.Renderer.WriteLine($"  Next: {current.Id}. {current.Content}");
     }
 
     private static void PrintHelp(IRenderer renderer, CommandRegistry registry)

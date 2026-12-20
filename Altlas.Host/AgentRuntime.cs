@@ -64,23 +64,8 @@ public sealed class AgentRuntime : IDisposable
         var subagentRunner = _subagentFactory.BuildRunner();
         Subagents = new SubagentManager(subagentRunner);
 
-        Tools = ToolRegistry.CreateTools(
-            Workspace, Background, Subagents, subagentDefinitions, config,
-            onWorkingDirectoryChanged: OnWorkingDirectoryChangedByTool,
-            questionPrompt: questionPrompt);
-        _snapshots = new FileSnapshotStore();
-        _store = store ?? new SessionStore(workspaceDirectory: Workspace.BaseWorkspace);
-
-        // Every file a mutating tool touches is snapshotted so /undo can restore it.
-        // Shell commands that the heuristic sandbox flags wait for user confirmation.
-        Guard = new ToolGuard(_snapshots, ResolvePath, Workspace, commandApproval)
-            .AddObserver(_recorder)
-            .AddObserver(_transcriptObserver);
-
-        if (toolObserver is not null)
-            Guard.AddObserver(toolObserver);
-
-        // Initialize model via ModelManager
+        // The session needs the model's context window, and the tools need the session
+        // (they edit its todo list), so the model is initialized first.
         _models = new ModelManager(config)
         {
             OnRateLimitRetry = onRateLimitRetry,
@@ -102,6 +87,27 @@ public sealed class AgentRuntime : IDisposable
             _models.Model.EffectiveMaxContextTokens,
             modelId: _models.Model.Id);
         _transcriptObserver.Session = Session;
+
+        Tools = ToolRegistry.CreateTools(
+            Workspace, Background, Subagents, subagentDefinitions, config,
+            onWorkingDirectoryChanged: OnWorkingDirectoryChangedByTool,
+            questionPrompt: questionPrompt,
+            // Resolved per call, so the tools follow the session that is open now: a
+            // resume brings its own plan and a model switch keeps the current one.
+            todos: () => Session.Todos);
+        _snapshots = new FileSnapshotStore();
+        _store = store ?? new SessionStore(workspaceDirectory: Workspace.BaseWorkspace);
+
+        // Every file a mutating tool touches is snapshotted so /undo can restore it.
+        // Shell commands that the heuristic sandbox flags wait for user confirmation.
+        Guard = new ToolGuard(_snapshots, ResolvePath, Workspace, commandApproval)
+            .AddObserver(_recorder)
+            .AddObserver(_transcriptObserver);
+
+        if (toolObserver is not null)
+            Guard.AddObserver(toolObserver);
+
+
         SessionId = string.IsNullOrWhiteSpace(sessionId) ? StartSessionId() : AdoptSessionId(sessionId);
         Instructions = ComposeInstructions();
         BuildEngine();
@@ -168,6 +174,12 @@ public sealed class AgentRuntime : IDisposable
     public SessionManager Session { get; private set; }
     public AgentEngine Engine => _engine ?? throw new InvalidOperationException("The agent engine is not initialized.");
     public string Instructions { get; private set; }
+
+    /// <summary>
+    /// The current session's todo list. It follows <see cref="Session"/>, so a new or
+    /// resumed session brings its own plan with it.
+    /// </summary>
+    public TodoList Todos => Session.Todos;
 
     /// <summary>
     /// Id of the session currently in memory. Chosen when the session starts rather than when
@@ -274,6 +286,12 @@ public sealed class AgentRuntime : IDisposable
             Session.CompactionThrough,
             Session.CompressionCount);
         session.ReplaceTranscript(Session.Transcript);
+
+        // The plan belongs to the conversation, not to the model: the new session continues
+        // the same list object, so ids stay valid and every listener (the GUI panel, the
+        // console) stays attached instead of watching an orphan.
+        session.AdoptTodosFrom(Session);
+
         Session = session;
         _transcriptObserver.Session = Session;
 

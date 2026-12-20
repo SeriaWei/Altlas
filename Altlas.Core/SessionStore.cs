@@ -44,6 +44,13 @@ public sealed record LoadedSession(
     string? BaseWorkspace,
     string? CurrentDirectory);
 
+/// <summary>A todo item as stored in a session file.</summary>
+/// <param name="Id">Item id.</param>
+/// <param name="Content">Task text.</param>
+/// <param name="Status">pending / in_progress / completed.</param>
+/// <param name="ActiveForm">Optional in-progress wording.</param>
+public sealed record SessionTodo(string Id, string Content, string Status, string? ActiveForm = null);
+
 /// <summary>
 /// Persists conversations to <c>~/.altlas/sessions/&lt;workspace&gt;/&lt;id&gt;.jsonl</c> so a session can be
 /// resumed after the process exits. Sessions are partitioned by workspace directory so
@@ -175,6 +182,25 @@ public sealed class SessionStore
                 CallId: ev.CallId))
             .ToList();
 
+        // The plan travels with the session: resuming must not silently lose the list the
+        // user was watching. Written as one entry, so a session has at most one plan.
+        var todoItems = session.Todos.Snapshot.Items;
+        var todos = todoItems.Count == 0
+            ? null
+            : new SessionEntry(
+                0,
+                null,
+                null,
+                now,
+                Kind: "todos",
+                Todos: todoItems
+                    .Select(item => new SessionTodo(
+                        item.Id,
+                        item.Content,
+                        TodoDisplay.StatusName(item.Status),
+                        item.ActiveForm))
+                    .ToList());
+
         // Write to a temporary file and replace the previous version in one step. A crash
         // mid-write then leaves the old session intact instead of a half-written file that
         // would fail to load. The temporary name is unique so concurrent saves of the same
@@ -202,6 +228,8 @@ public sealed class SessionStore
                 writer.WriteLine(JsonSerializer.Serialize(entry, JsonOptions));
             if (checkpoint is not null)
                 writer.WriteLine(JsonSerializer.Serialize(checkpoint, JsonOptions));
+            if (todos is not null)
+                writer.WriteLine(JsonSerializer.Serialize(todos, JsonOptions));
             foreach (var entry in events)
                 writer.WriteLine(JsonSerializer.Serialize(entry, JsonOptions));
         }
@@ -213,6 +241,7 @@ public sealed class SessionStore
         Log.Info("session",
             $"Saved '{sessionId}' to '{path}': {entries.Count} message(s)" +
             (checkpoint is null ? string.Empty : ", compaction checkpoint") +
+            (todoItems.Count == 0 ? string.Empty : $", {todoItems.Count} todo(s)") +
             $", {events.Count} transcript event(s)");
 
         return sessionId;
@@ -268,6 +297,7 @@ public sealed class SessionStore
         {
             var messages = new List<ChatMessage>();
             var events = new List<TranscriptEvent>();
+            var todos = new List<TodoItem>();
             string? summary = null;
             string? baseWorkspace = null;
             string? currentDirectory = null;
@@ -316,6 +346,10 @@ public sealed class SessionStore
                     compactionThrough = entry.ThroughIndex ?? 0;
                     compressionCount = entry.CompressionCount ?? 1;
                 }
+                else if (string.Equals(entry.Kind, "todos", StringComparison.OrdinalIgnoreCase))
+                {
+                    todos = RebuildTodos(entry.Todos);
+                }
                 else
                 {
                     // Skip entries that carry nothing (for example an assistant turn whose
@@ -339,10 +373,13 @@ public sealed class SessionStore
             var session = new SessionManager(compressionThreshold, maxContextTokens, modelId: modelId);
             session.Restore(messages, summary, compactionThrough, compressionCount);
             session.ReplaceTranscript(events);
+            if (todos.Count > 0)
+                session.Todos.Replace(todos);
 
             Log.Debug("session",
                 $"Loaded '{id}' from '{path}': {messages.Count} message(s), {events.Count} event(s)" +
                 (summary is null ? string.Empty : ", compaction checkpoint") +
+                (todos.Count == 0 ? string.Empty : $", {todos.Count} todo(s)") +
                 (currentDirectory is null ? string.Empty : $", cwd '{currentDirectory}'"));
 
             return new LoadedSession(session, baseWorkspace, currentDirectory);
@@ -479,6 +516,10 @@ public sealed class SessionStore
                     compacted = !string.IsNullOrWhiteSpace(entry.Summary);
                     continue;
                 }
+
+                // The plan is not a message; counting it would inflate the message total.
+                if (string.Equals(entry.Kind, "todos", StringComparison.OrdinalIgnoreCase))
+                    continue;
 
                 count++;
 
@@ -621,6 +662,30 @@ public sealed class SessionStore
         return contents.Count == 0 ? null : contents;
     }
 
+    /// <summary>
+    /// Rebuilds the todo list from its stored form. An item whose status cannot be read
+    /// is restored as pending rather than dropped: losing the text would be worse.
+    /// </summary>
+    private static List<TodoItem> RebuildTodos(List<SessionTodo>? todos)
+    {
+        var items = new List<TodoItem>(todos?.Count ?? 0);
+        if (todos is null)
+            return items;
+
+        foreach (var todo in todos)
+        {
+            if (todo is null || string.IsNullOrWhiteSpace(todo.Content))
+                continue;
+
+            if (!TodoDisplay.TryParseStatus(todo.Status, out var status))
+                status = TodoStatus.Pending;
+
+            items.Add(new TodoItem(todo.Id ?? string.Empty, todo.Content, status, todo.ActiveForm));
+        }
+
+        return items;
+    }
+
     private static TranscriptEvent RebuildEvent(SessionEntry entry)
     {
         var kind = entry.Type?.ToLowerInvariant() switch
@@ -701,6 +766,7 @@ public sealed class SessionStore
         int? CompressionCount = null,
         string? BaseWorkspace = null,
         string? CurrentDirectory = null,
+        List<SessionTodo>? Todos = null,
         int? Version = null);
 
     private sealed record ContentEntry(

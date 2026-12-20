@@ -119,6 +119,25 @@ public sealed class SessionManager
     /// </summary>
     public IReadOnlyList<TranscriptEvent> Transcript => _transcript;
 
+    /// <summary>
+    /// The plan the agent is working through. Owned by the session, not the tools, so a
+    /// model switch, a directory switch, or a resume keeps the same list.
+    /// </summary>
+    public TodoList Todos { get; private set; } = new();
+
+    /// <summary>
+    /// Continues this session's plan in another one. Used when a session is rebuilt for a
+    /// different model: the list object is shared, not copied, so ids stay valid, the tools
+    /// keep editing it, and every listener stays attached instead of watching an orphan.
+    /// </summary>
+    public void AdoptTodosFrom(SessionManager source)
+    {
+        if (source is null || ReferenceEquals(source.Todos, Todos))
+            return;
+
+        Todos = source.Todos;
+    }
+
     /// <summary>Number of compression passes performed on this session.</summary>
     public int CompressionCount { get; private set; }
 
@@ -592,6 +611,7 @@ public sealed class SessionManager
         _compressionSummary = null;
         _compactionThrough = 0;
         CompressionCount = 0;
+        Todos.Clear();
         InvalidateTokenCache();
     }
 

@@ -163,6 +163,12 @@ public sealed class AgentSessionService : IToolObserver, IDisposable
     public IReadOnlyList<BackgroundCommand> ListBackgroundCommands() => _runtime.Background.All;
     public bool CancelSubagent(string id) => _runtime.Subagents.Cancel(id);
 
+    /// <summary>The current session's todo list; follows session switches.</summary>
+    public TodoList Todos => _runtime.Todos;
+
+    /// <summary>Current plan, as an immutable snapshot.</summary>
+    public TodoSnapshot ReadTodos() => _runtime.Todos.Snapshot;
+
     /// <summary>
     /// Sends a follow-up instruction to a running subagent; delivered after its current
     /// turn. Returns false when the task is finished or the inbox is full.

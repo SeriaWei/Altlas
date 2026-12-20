@@ -505,6 +505,149 @@
     }
   },
   {
+    "Name": "TodoAdd",
+    "Description": "Append one or more tasks to the todo list without touching the existing items. Use it when new work turns up mid-task; use TodoWrite to re-plan the whole list instead. Tasks that are already on the list are ignored. Returns the assigned ids.",
+    "JsonSchema": {
+      "type": "object",
+      "properties": {
+        "todos": {
+          "description": "Tasks to append, in order.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "content": {
+                "description": "The task, in the imperative (e.g. \u0027Write the migration test\u0027).",
+                "type": "string"
+              },
+              "activeForm": {
+                "description": "Optional present-continuous wording shown while the task runs (e.g. \u0027Writing the migration test\u0027).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "required": [
+        "todos"
+      ]
+    }
+  },
+  {
+    "Name": "TodoClear",
+    "Description": "Remove every todo from the list. Use it when the plan was abandoned or the work moved somewhere else; marking items completed is the right way to finish a plan.",
+    "JsonSchema": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "Name": "TodoList",
+    "Description": "Show the todo list: every item with its id, status and text, plus what is in progress and what is still open. Use it when you need to check what is left to do.",
+    "JsonSchema": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "Name": "TodoRemove",
+    "Description": "Remove one todo from the list by its id or its exact text, for work that is no longer needed. Use TodoClear to drop the whole list.",
+    "JsonSchema": {
+      "type": "object",
+      "properties": {
+        "todo": {
+          "description": "Todo id from the list (e.g. \u00272\u0027), or the exact task text.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "todo"
+      ]
+    }
+  },
+  {
+    "Name": "TodoUpdate",
+    "Description": "Update one todo: mark it in_progress when you start it, completed when it is done, pending to put it back in the queue, and/or rewrite its text. Only one todo can be in_progress; marking one demotes the previous one to pending. Identify the item by its id or by its exact text.",
+    "JsonSchema": {
+      "type": "object",
+      "properties": {
+        "todo": {
+          "description": "Todo id from the list (e.g. \u00273\u0027), or the exact task text.",
+          "type": "string"
+        },
+        "status": {
+          "description": "New status: pending, in_progress, or completed. Omit to leave it unchanged.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "content": {
+          "description": "Replacement task text. Omit to leave it unchanged.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "activeForm": {
+          "description": "Replacement present-continuous wording for the in-progress line. Omit to leave it unchanged.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "todo"
+      ]
+    }
+  },
+  {
+    "Name": "TodoWrite",
+    "Description": "Create or replace the todo list for the work in progress. Send the complete list on every call: items you leave out are removed, and items that are unchanged keep their id. Use it for multi-step tasks so progress stays visible; keep exactly one item in_progress while you work on it and mark it completed the moment it is done. Skip it for a single, trivial step.",
+    "JsonSchema": {
+      "type": "object",
+      "properties": {
+        "todos": {
+          "description": "The todo list, in the order it should be worked through.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "content": {
+                "description": "The task, in the imperative (e.g. \u0027Add the parser test\u0027).",
+                "type": "string"
+              },
+              "status": {
+                "description": "One of pending, in_progress, completed. Default: pending.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "activeForm": {
+                "description": "Optional present-continuous wording shown while the task runs (e.g. \u0027Adding the parser test\u0027).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "required": [
+        "todos"
+      ]
+    }
+  },
+  {
     "Name": "WebFetch",
     "Description": "Fetch a web page or HTTP resource with browser-like headers (User-Agent, Accept, Sec-Fetch-*, cookies) so ordinary anti-bot checks accept the request. HTML is converted to readable plain text by default; set raw=true for the original body. Follows redirects and decompresses gzip/br. Use startChar to page through long pages.",
     "JsonSchema": {

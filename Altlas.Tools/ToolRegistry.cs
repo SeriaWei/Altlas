@@ -35,6 +35,11 @@ public static class ToolRegistry
     /// Optional configuration used to validate per-run model overrides. When null,
     /// an unknown model is reported by the factory at run time instead.
     /// </param>
+    /// <param name="todos">
+    /// Resolves the session's todo list the todo tools edit. A provider (not a list) so a
+    /// tool keeps following the session that is open now, through resumes and /clear.
+    /// When null the todo tools get a private, unshared list.
+    /// </param>
     public static IList<ITool> CreateTools(
         string workingDirectory,
         BackgroundCommandManager? backgroundManager = null,
@@ -42,9 +47,10 @@ public static class ToolRegistry
         IReadOnlyDictionary<string, SubagentDefinition>? subagentDefinitions = null,
         AppConfig? config = null,
         Action<string>? onWorkingDirectoryChanged = null,
-        IQuestionPrompt? questionPrompt = null)
+        IQuestionPrompt? questionPrompt = null,
+        Func<TodoList>? todos = null)
         => CreateTools(new WorkspaceContext(workingDirectory), backgroundManager, subagentManager,
-            subagentDefinitions, config, onWorkingDirectoryChanged, questionPrompt);
+            subagentDefinitions, config, onWorkingDirectoryChanged, questionPrompt, todos);
 
     /// <summary>
     /// Creates all built-in tools bound to a shared <see cref="WorkspaceContext"/>, so a
@@ -57,9 +63,18 @@ public static class ToolRegistry
         IReadOnlyDictionary<string, SubagentDefinition>? subagentDefinitions = null,
         AppConfig? config = null,
         Action<string>? onWorkingDirectoryChanged = null,
-        IQuestionPrompt? questionPrompt = null)
+        IQuestionPrompt? questionPrompt = null,
+        Func<TodoList>? todos = null)
     {
         var background = backgroundManager ?? new BackgroundCommandManager(workspace);
+
+        // The todo tools all edit one list, so the plan the model writes is the plan the
+        // user sees in the UI and the one later turns keep updating.
+        if (todos is null)
+        {
+            var own = new TodoList();
+            todos = () => own;
+        }
 
         var tools = new List<ITool>
         {
@@ -79,6 +94,12 @@ public static class ToolRegistry
             new SwitchWorkingDirectoryTool(workspace, onWorkingDirectoryChanged),
             new WebFetchTool(),
             new AskQuestionTool(questionPrompt),
+            new TodoWriteTool(todos),
+            new TodoAddTool(todos),
+            new TodoUpdateTool(todos),
+            new TodoListTool(todos),
+            new TodoRemoveTool(todos),
+            new TodoClearTool(todos),
         };
 
         // Register subagent tools when a manager is provided.

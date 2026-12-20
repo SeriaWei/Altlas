@@ -94,6 +94,15 @@ public interface IRenderer : IDisposable
     void ToolResult(string toolName, string summary, TimeSpan elapsed, ToolOutcome outcome);
 
     /// <summary>
+    /// Reports the session's todo list after it changed. Called for every change, whether
+    /// the model made it through a tool or the list was restored from a session; the
+    /// renderer decides how much to draw (<paramref name="detailed"/> is true when the
+    /// model just changed the plan through a todo tool and the user should see the items,
+    /// false for a quiet status refresh).
+    /// </summary>
+    void TodoList(TodoSnapshot todos, bool detailed);
+
+    /// <summary>
     /// Announces a rate-limit retry. An ANSI terminal gets a live countdown on one line
     /// ("retry 1/5 in 5s" redrawn every tick until the wait elapses); anything else gets
     /// the static one-line notice.

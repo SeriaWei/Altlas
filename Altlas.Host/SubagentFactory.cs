@@ -44,6 +44,14 @@ public sealed class SubagentFactory
         // Interactive questions are for the main agent; a subagent reports to its parent
         // through NotifyParent instead of prompting the user directly.
         "AskQuestion",
+        // The plan belongs to the user-facing conversation. A subagent has no panel to fill,
+        // so its todo edits would only add noise to the transcript.
+        "TodoWrite",
+        "TodoAdd",
+        "TodoUpdate",
+        "TodoList",
+        "TodoRemove",
+        "TodoClear",
     };
 
     private readonly AppConfig _config;

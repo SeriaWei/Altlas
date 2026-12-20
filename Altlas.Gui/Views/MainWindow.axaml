@@ -23,6 +23,7 @@
     <conv:StringToVisibilityConverter x:Key="StrVis" />
     <conv:BoolToFontWeightConverter x:Key="BoolWeight" />
     <conv:BoolToBrushConverter x:Key="BoolBrush" />
+    <conv:BoolToOpacityConverter x:Key="BoolOpacity" />
     <conv:FocusRingBrushConverter x:Key="FocusRing" />
   </Window.Resources>
 
@@ -216,6 +217,71 @@
                   </DataTemplate>
                 </ItemsControl.ItemTemplate>
               </ItemsControl>
+            </StackPanel>
+
+            <!-- Todos: the plan the agent is working through -->
+            <StackPanel Spacing="6" IsVisible="{Binding HasTodos}">
+              <Grid ColumnDefinitions="*,Auto">
+                <TextBlock Grid.Column="0" Classes="section" Text="TODOS" Margin="10,0,0,0" />
+                <TextBlock Grid.Column="1" Text="{Binding TodoSummary}" FontSize="10.5"
+                           Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center"
+                           Margin="0,0,6,0" />
+              </Grid>
+
+              <ProgressBar Height="4" MinHeight="4" Minimum="0" Maximum="100"
+                           Value="{Binding TodoPercent}" Margin="10,0,10,2"
+                           Background="{DynamicResource Brush.Track}"
+                           Foreground="{DynamicResource Brush.Accent}" />
+
+              <ItemsControl ItemsSource="{Binding Todos}" Margin="0,2">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate x:DataType="vm:TodoRow">
+                    <Border Classes="card" Padding="8,6" Margin="0,1">
+                      <Grid ColumnDefinitions="Auto,*,Auto">
+                        <!-- Clicking the marker flips done/not done -->
+                        <Button Grid.Column="0" Classes="ghost" Padding="2,0" FontSize="13"
+                                Content="{Binding Icon}" VerticalAlignment="Top"
+                                Foreground="{DynamicResource Brush.Accent}"
+                                Command="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).ToggleTodoCommand}"
+                                CommandParameter="{Binding}"
+                                ToolTip.Tip="Mark done / not done" />
+
+                        <StackPanel Grid.Column="1" Spacing="2" Margin="4,0,0,0">
+                          <TextBlock Text="{Binding Display}" FontSize="12" TextWrapping="Wrap"
+                                     Opacity="{Binding IsCompleted, Converter={StaticResource BoolOpacity}}" />
+                          <TextBlock Text="{Binding StatusText}" FontSize="10"
+                                     Foreground="{DynamicResource Brush.AccentCyan}"
+                                     IsVisible="{Binding IsInProgress}" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2"
+                                    VerticalAlignment="Top">
+                          <Button Classes="ghost" Padding="4,2" FontSize="11" Content="▶"
+                                  IsVisible="{Binding IsInProgress, Converter={StaticResource BoolVis}, ConverterParameter=invert}"
+                                  Command="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).StartTodoCommand}"
+                                  CommandParameter="{Binding}" ToolTip.Tip="Mark as in progress" />
+                          <Button Classes="ghost" Padding="4,2" FontSize="11" Content="✕"
+                                  Command="{Binding $parent[ItemsControl].((vm:MainViewModel)DataContext).RemoveTodoCommand}"
+                                  CommandParameter="{Binding}" ToolTip.Tip="Remove from the plan" />
+                        </StackPanel>
+                      </Grid>
+                    </Border>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+
+              <StackPanel Spacing="2" Margin="10,0,10,0">
+                <TextBlock Text="{Binding TodoCurrent}" FontSize="11"
+                           Foreground="{DynamicResource Brush.AccentCyan}"
+                           IsVisible="{Binding TodoCurrent, Converter={StaticResource StrVis}}"
+                           MaxLines="2" TextTrimming="CharacterEllipsis" />
+                <TextBlock Text="✓ All todos completed." FontSize="11"
+                           Foreground="{DynamicResource Brush.Success}"
+                           IsVisible="{Binding TodosAllCompleted}" />
+              </StackPanel>
+
+              <Button Classes="ghost" Content="Clear plan" HorizontalAlignment="Left" Padding="8,4"
+                      FontSize="11" Command="{Binding ClearTodosCommand}" />
             </StackPanel>
 
             <!-- Changed files -->
@@ -494,7 +560,7 @@
     <!-- ============================ Status bar ============================ -->
     <Border Grid.Row="2" Background="{DynamicResource Brush.Surface}"
             BorderBrush="{DynamicResource Brush.BorderSoft}" BorderThickness="0,1,0,0" Padding="16,7">
-      <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto">
+      <Grid ColumnDefinitions="Auto,Auto,Auto,Auto,*,Auto">
         <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6">
           <TextBlock Text="⚡" Foreground="{DynamicResource Brush.Accent}" FontSize="12" />
           <TextBlock Text="{Binding ModelLabel}" FontSize="12" FontWeight="Medium" />
@@ -511,9 +577,23 @@
                        Foreground="{DynamicResource Brush.Accent}" VerticalAlignment="Center" />
           <TextBlock Text="{Binding ContextLabel}" FontSize="12" Foreground="{DynamicResource Brush.TextSecondary}" />
         </StackPanel>
-        <TextBlock Grid.Column="3" Text="{Binding BackgroundLabel}" FontSize="12"
+
+        <!-- Plan progress: what the turn is working through -->
+        <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="8" Margin="16,0,0,0"
+                    IsVisible="{Binding HasTodos}" VerticalAlignment="Center">
+          <ProgressBar Width="48" Height="4" MinWidth="0" MinHeight="4" Minimum="0" Maximum="100"
+                       Value="{Binding TodoPercent}"
+                       Background="{DynamicResource Brush.Track}"
+                       Foreground="{DynamicResource Brush.Success}" VerticalAlignment="Center" />
+          <TextBlock FontSize="12" VerticalAlignment="Center">
+            <Run Text="todo " Foreground="{DynamicResource Brush.TextMuted}" />
+            <Run Text="{Binding TodoSummary}" Foreground="{DynamicResource Brush.TextSecondary}" />
+          </TextBlock>
+        </StackPanel>
+
+        <TextBlock Grid.Column="4" Text="{Binding BackgroundLabel}" FontSize="12"
                    Foreground="{DynamicResource Brush.AccentCyan}" Margin="16,0,0,0" VerticalAlignment="Center" />
-        <TextBlock Grid.Column="4" Text="{Binding WorkingDirectory}" FontSize="12"
+        <TextBlock Grid.Column="5" Text="{Binding WorkingDirectory}" FontSize="12"
                    Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center"
                    TextTrimming="CharacterEllipsis" MaxWidth="360" />
       </Grid>

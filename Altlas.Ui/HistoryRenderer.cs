@@ -20,6 +20,14 @@ public static class HistoryRenderer
             renderer.RenderTranscript(session.Transcript);
         else
             renderer.RenderHistory(session.OriginalHistory);
+
+        // The plan survives a resume, so show it up front instead of making the user ask.
+        var todos = session.Todos.Snapshot;
+        if (!todos.IsEmpty)
+        {
+            renderer.WriteLine();
+            renderer.TodoList(todos, detailed: true);
+        }
     }
 
     /// <summary>Replays structured display events in the order they appeared live.</summary>

@@ -15,6 +15,22 @@ public static class AgentInstructions
         "Please try to complete the task within the workspace directory, and do not access external directories unless necessary.";
 
     /// <summary>
+    /// Tells the model when the plan is worth writing down. Without this the tools exist but
+    /// are never used, and a long task runs with no visible progress.
+    /// </summary>
+    private const string TodoInstructions =
+        "## Task planning\n" +
+        "For any task that takes more than a couple of steps, keep a todo list with the todo tools:\n" +
+        "- TodoWrite once, up front, with the whole plan (3-7 items, each a concrete action). Re-send the " +
+        "complete list to re-plan; unchanged items keep their id.\n" +
+        "- Keep exactly one item in_progress while you work on it, and mark it completed as soon as the " +
+        "work is really done (tests run, file saved) - not before, and not in a batch at the end.\n" +
+        "- Use TodoAdd for work that turns up mid-task, TodoUpdate to change an item's status, TodoRemove " +
+        "to drop one, and TodoList to check what is left.\n" +
+        "- The user sees this list live, so it is the cheapest way to show what you are doing and what remains.\n" +
+        "Skip the list for a single trivial step: one file read or one quick answer needs no plan.";
+
+    /// <summary>
     /// Builds the instruction text for a working directory. Never throws; missing
     /// AGENTS.md files simply contribute nothing.
     /// </summary>
@@ -24,6 +40,7 @@ public static class AgentInstructions
     {
         var parts = new List<string>();
         parts.Add(DefaultRoleInstructions);
+        parts.Add(TodoInstructions);
         var agentsMd = AgentsMdLoader.LoadInstructions(workingDirectory);
         if (!string.IsNullOrWhiteSpace(agentsMd))
             parts.Add(agentsMd);

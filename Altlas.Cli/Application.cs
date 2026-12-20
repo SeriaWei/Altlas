@@ -149,6 +149,11 @@ public static class Application
         var history = new HistoryStore();
         using var editor = new LineEditor(capabilities, renderer.Theme, history: history);
 
+        // The observer needs the todo list, which only exists once the runtime (and with
+        // it the session) does: relay through a holder wired up right after construction.
+        AgentRuntime? todoHolder = null;
+        var toolObserver = new RendererToolObserver(renderer, () => todoHolder?.Todos);
+
         AgentRuntime runtime;
         try
         {
@@ -157,7 +162,7 @@ public static class Application
                 location,
                 credentials,
                 workingDirectory,
-                toolObserver: new RendererToolObserver(renderer),
+                toolObserver: toolObserver,
                 // A 429 backoff can take tens of seconds; announce it and tick the
                 // remaining seconds on one live line instead of letting the turn look
                 // frozen until the provider finally answers (or gives up).
@@ -178,6 +183,9 @@ public static class Application
         // Disposing the runtime terminates every background command it started, so a
         // detached dev server cannot outlive the CLI.
         using var runtimeLease = runtime;
+
+        // The observer can now read the plan; from here on a todo tool prints the list.
+        todoHolder = runtime;
 
         if (options.NoThinking)
         {

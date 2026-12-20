@@ -15,7 +15,7 @@ public class ToolRegistryTests
     {
         var tools = ToolRegistry.CreateTools("/tmp");
 
-        Assert.Equal(16, tools.Count);
+        Assert.Equal(22, tools.Count);
         var names = tools.Select(t => t.Name).ToList();
         Assert.Contains("ReadFile", names);
         Assert.Contains("WriteFile", names);
@@ -33,6 +33,28 @@ public class ToolRegistryTests
         Assert.Contains("SwitchWorkingDirectory", names);
         Assert.Contains("WebFetch", names);
         Assert.Contains("AskQuestion", names);
+        Assert.Contains("TodoWrite", names);
+        Assert.Contains("TodoAdd", names);
+        Assert.Contains("TodoUpdate", names);
+        Assert.Contains("TodoList", names);
+        Assert.Contains("TodoRemove", names);
+        Assert.Contains("TodoClear", names);
+    }
+
+    [Fact]
+    public void CreateTools_TodoToolsShareOneList()
+    {
+        var todos = new TodoList();
+
+        var tools = ToolRegistry.CreateTools("/tmp", todos: () => todos);
+
+        var write = (TodoWriteTool)tools.Single(t => t.Name == "TodoWrite");
+        write.Write([new TodoWriteItem { Content = "Only the registry list" }]);
+
+        Assert.Equal("Only the registry list", todos.Snapshot.Items.Single().Content);
+
+        var list = (TodoListTool)tools.Single(t => t.Name == "TodoList");
+        Assert.Contains("Only the registry list", list.ListTodos());
     }
 
     [Fact]

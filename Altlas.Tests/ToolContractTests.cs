@@ -113,6 +113,10 @@ public class ToolContractTests
             ["model"] = null,
             ["message"] = null,
             ["instructions"] = null,
+            ["todos"] = null,
+            ["todo"] = null,
+            ["status"] = null,
+            ["activeForm"] = null,
         };
 
         var malformed = new Dictionary<string, object?>
@@ -145,6 +149,10 @@ public class ToolContractTests
             ["model"] = "openai:gpt-4o\nother",
             ["message"] = "first\nsecond\nthird",
             ["instructions"] = "continue\nplease",
+            ["todos"] = "[{\"content\":\"a\",\"status\":\"in_progress\"}]",
+            ["todo"] = "1\ntwo",
+            ["status"] = "completed\nin_progress",
+            ["activeForm"] = "Doing\nit",
             ["unexpectedKey"] = new string('x', 500),
         };
 

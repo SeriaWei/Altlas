@@ -121,6 +121,7 @@ Every command works with or without a leading slash (`/model` and `model` are th
 | `/context` | `ctx` | Token usage, budget, compression state |
 | `/compact [focus]` | `compress` | Compress the conversation now (optional focus for the summary); the checkpoint is saved immediately |
 | `/tools` | `tool` | List the tools available to the agent |
+| `/todo [action]` | `todos`, `plan` | Show the plan, or edit it without the model: `done <id>`, `start <id>`, `reset <id>`, `add <text>`, `remove <id>`, `clear` |
 | `/undo` | `revert` | Restore the files changed in the last turn |
 | `/save [id]` | `persist` | Save the session |
 | `/resume [id]` | `load`, `open` | List saved sessions or resume one |
@@ -144,6 +145,26 @@ It shows how many subagents (`sub:N`) and commands (`cmd:N`) are still running p
 longest elapsed time, so it is clear at a glance that work is in progress and how long
 it has been going. The indicator disappears when everything finishes. `/subagents` and
 `/commands` list the details (state, elapsed, task text) of everything tracked.
+
+### The todo list
+
+For multi-step work the agent keeps a plan, shown live in both front ends.
+
+```text
+  Todo list (1/3 completed, 1 in progress, 1 pending):
+  [x] 1. Add the parser test
+  [~] 2. Fix the parser
+  [ ] 3. Run the suite
+```
+
+- **CLI** — the list is printed whenever a todo tool runs, the prompt line carries the
+  progress (`⏳ todo 1/3 · Fix the parser`) while anything is unfinished, the status line
+  includes `todo:1/3`, and `/todo` shows or edits the plan by hand.
+- **GUI** — a `TODOS` panel in the sidebar lists every item with a click-to-toggle marker,
+  a start button and a remove button; the status bar shows a progress bar and the counts.
+
+The plan belongs to the session: it survives a model switch, a working-directory switch,
+`/clear` saves it with the conversation, and `/resume` restores it.
 
 ### Keyboard
 
@@ -343,6 +364,12 @@ Resume with `/resume <id>` inside Altlas, `--resume <id>`, or `--continue` for t
 | `Grep` | Search file contents by regex; supports `include`/`exclude` globs, `-i`, `-C`, `-l`; skips `bin`/`obj`/`node_modules`/`.git` by default |
 | `Glob` | Find files by glob pattern (`**`, `*`, `?`, `{a,b}`); `exclude` list, case-insensitive by default; skips `bin`/`obj`/`node_modules`/`.git` by default |
 | `WebFetch` | Fetch an http(s) resource with browser-like headers (User-Agent, Accept, Sec-Fetch-*, cookies) so ordinary anti-bot checks accept it; HTML is converted to readable text (raw=true for the original body), follows redirects, decompresses gzip/br, and pages long pages with `startChar` |
+| `TodoWrite` | Declare or replace the whole plan (`todos` with `content`, `status`, optional `activeForm`); unchanged items keep their id, and only one item may be `in_progress` |
+| `TodoAdd` | Append tasks without touching the existing ones; duplicates and blanks are skipped and reported |
+| `TodoUpdate` | Mark one item `pending` / `in_progress` / `completed` (by id or exact text) and/or rewrite its text |
+| `TodoList` | Show the plan with ids and statuses, plus what is still open |
+| `TodoRemove` | Drop one item from the plan |
+| `TodoClear` | Empty the plan |
 
 ## Running Tests
 

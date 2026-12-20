@@ -571,12 +571,14 @@ public sealed class Repl : IDisposable
         var session = _runtime.Session;
 
         // Background work counts toward the key so the line is reprinted when a task
-        // starts or finishes even though model and context did not change.
+        // starts or finishes even though model and context did not change. The todo
+        // progress is part of it for the same reason.
         var runningSubs = _runtime.Subagents.List().Count(t => t.State is SubagentState.Queued or SubagentState.Running);
         var doneSubs = _runtime.Subagents.List().Count(t => t.State is not (SubagentState.Queued or SubagentState.Running));
         var runningCmds = _runtime.Background.Running.Count;
+        var todos = session.Todos.Snapshot;
 
-        var key = $"{_runtime.ModelRef}|{_runtime.ThinkingEffort}|{session.EstimatedTokens / 1000}|{session.IsCompressed}|{runningSubs}|{doneSubs}|{runningCmds}";
+        var key = $"{_runtime.ModelRef}|{_runtime.ThinkingEffort}|{session.EstimatedTokens / 1000}|{session.IsCompressed}|{runningSubs}|{doneSubs}|{runningCmds}|{todos.Progress}|{todos.AllCompleted}";
 
         if (key == _lastStatusKey)
             return;
@@ -594,6 +596,10 @@ public sealed class Repl : IDisposable
         if (session.IsCompressed)
             parts.Add("compacted");
 
+        // The plan's progress belongs on the status line: it is what the turn is working on.
+        if (TodoDisplay.Live(todos) is { } todoStatus)
+            parts.Add($"todo:{todoStatus}");
+
         // Background subagent indicator: how many are still running.
         if (runningSubs > 0) parts.Add($"sub:{runningSubs} running");
         else if (doneSubs > 0) parts.Add($"sub:{doneSubs} done");
@@ -608,8 +614,9 @@ public sealed class Repl : IDisposable
 
     /// <summary>
     /// Live indicator appended to the prompt line: how many background subagents and
-    /// commands are still running plus the longest elapsed time, so time visibly passes
-    /// while long work runs. Empty when nothing is running.
+    /// commands are still running plus the longest elapsed time, and the todo progress
+    /// with the task being worked on. The editor repaints the row several times a second,
+    /// so it updates on its own.
     /// </summary>
     private string BuildRunningSuffix()
     {
@@ -617,17 +624,21 @@ public sealed class Repl : IDisposable
             .Where(t => t.State is SubagentState.Queued or SubagentState.Running)
             .ToList();
         var runningCmds = _runtime.Background.Running;
+        var todos = TodoDisplay.Live(_runtime.Session.Todos.Snapshot);
 
-        if (runningSubs.Count == 0 && runningCmds.Count == 0)
+        if (runningSubs.Count == 0 && runningCmds.Count == 0 && todos is null)
             return string.Empty;
 
-        var parts = new List<string>(2);
+        var parts = new List<string>(3);
         if (runningSubs.Count > 0) parts.Add($"sub:{runningSubs.Count}");
         if (runningCmds.Count > 0) parts.Add($"cmd:{runningCmds.Count}");
 
         var longest = LongestElapsed(runningSubs, runningCmds);
         if (longest is { } elapsed)
             parts.Add(FormatElapsed(elapsed));
+
+        if (todos is not null)
+            parts.Add($"todo {todos}");
 
         return $"{_renderer.Theme.BusyIcon}{string.Join(_renderer.Theme.StatusSeparator, parts)}";
     }

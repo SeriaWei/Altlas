@@ -70,6 +70,12 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
     public ObservableCollection<CommandRow> Commands { get; } = new();
     public ObservableCollection<string> ChangedFiles { get; } = new();
 
+    // The plan the agent is working through. Rebuilt from a snapshot on every change, so
+    // the view never sees the list mid-mutation; the source list is re-bound whenever the
+    // session (and with it the list) is replaced.
+    public ObservableCollection<TodoRow> Todos { get; } = new();
+    private TodoList? _todos;
+
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanSendAsync))]
     private string _inputText = string.Empty;
@@ -121,6 +127,7 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
         new("thinking", "[level]", "Show or set reasoning effort (alias: think)"),
         new("compact", "[focus]", "Compress the conversation now (alias: compress)"),
         new("undo", "", "Undo the file changes of the last turn (alias: revert)"),
+        new("todos", "", "Show the plan and progress of the current session"),
         new("agents", "", "Reload instructions from AGENTS.md"),
         new("cwd", "[path]", "Show or switch the working directory (alias: cd)"),
         new("config", "", "Show the active configuration"),
@@ -150,6 +157,19 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
     [ObservableProperty] private string _workingDirectory = "";
     [ObservableProperty] private string _backgroundLabel = "";
     [ObservableProperty] private bool _hasBackground;
+
+    // todo panel / status bar
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasTodos))]
+    private int _todoCount;
+
+    [ObservableProperty] private string _todoSummary = "";
+    [ObservableProperty] private string _todoCurrent = "";
+    [ObservableProperty] private int _todoPercent;
+    [ObservableProperty] private bool _todosAllCompleted;
+
+    /// <summary>True when there is a plan worth showing.</summary>
+    public bool HasTodos => TodoCount > 0;
 
     public bool CanSendAsync => !IsBusy && !string.IsNullOrWhiteSpace(InputText);
     public bool IsIdle => !IsBusy;
@@ -252,6 +272,7 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
         RefreshModelList();
         RefreshSessionList();
         RefreshStatus();
+        BindTodos();
 
         var report = AgentsMdLoader.LoadReport(s.WorkingDirectory);
         ReadySummary = $"{s.ModelDisplayName} · {s.ModelRef} · " +
@@ -823,6 +844,9 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
             : $"Started a new session. Previous conversation saved as {savedId}.",
             SystemNoticeKind.Success));
         RefreshSessionList();
+
+        // The new session starts with its own (empty) plan.
+        BindTodos();
     }
 
     [RelayCommand]
@@ -857,6 +881,9 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
             LoadTranscript(session.Transcript);
         else
             LoadHistory(session.OriginalHistory);
+
+        // A resumed session brings its own plan, so the panel follows the new list.
+        BindTodos();
     }
 
     private void LoadTranscript(IReadOnlyList<TranscriptEvent> events)
@@ -1297,6 +1324,11 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
             case "revert":
                 Undo();
                 break;
+            case "todo":
+            case "todos":
+            case "plan":
+                ShowTodoStatus();
+                break;
             case "agents":
             case "instructions":
                 ReloadInstructions();
@@ -1324,7 +1356,7 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
     }
 
     private string HelpText() =>
-        "Commands: /help /clear /model [ref] /thinking [level] /compact [focus] /undo /agents /cwd [path] /config /exit\n" +
+        "Commands: /help /clear /model [ref] /thinking [level] /compact [focus] /undo /todos /agents /cwd [path] /config /exit\n" +
         "Anything else is sent to the model.";
 
     private void SwitchWorkingDirectory(string? path)
@@ -1358,6 +1390,35 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
             $"Working directory: {_service.WorkingDirectory}" +
             (outside ? " (outside the base workspace - sessions still save under the base)" : ""),
             SystemNoticeKind.Success));
+    }
+
+    /// <summary>
+    /// Prints the plan into the transcript. The sidebar panel already shows it, but a
+    /// written-out checklist reads better in a long conversation and survives scrolling.
+    /// </summary>
+    private void ShowTodoStatus()
+    {
+        var snapshot = _service?.ReadTodos() ?? TodoSnapshot.Empty;
+
+        if (snapshot.IsEmpty)
+        {
+            Items.Add(new SystemMessageItem(
+                "The todo list is empty. The model fills it with TodoWrite when a task needs a plan.",
+                SystemNoticeKind.Info));
+            return;
+        }
+
+        var sb = new StringBuilder();
+        sb.Append($"Todo list ({TodoDisplay.Summary(snapshot)}):\n");
+        foreach (var item in snapshot.Items)
+            sb.Append("  ").Append(TodoDisplay.Line(item)).Append('\n');
+
+        if (snapshot.AllCompleted)
+            sb.Append("All todos are completed.");
+        else if (snapshot.Current is { } current)
+            sb.Append($"Next: {current.Id}. {current.Content}");
+
+        Items.Add(new SystemMessageItem(sb.ToString().TrimEnd(), SystemNoticeKind.Info));
     }
 
     private string ConfigText()
@@ -1463,6 +1524,176 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
         if (runningCmds > 0) parts.Add($"cmd {runningCmds}");
         HasBackground = parts.Count > 0;
         BackgroundLabel = parts.Count > 0 ? "⏳ " + string.Join(" · ", parts) : "";
+
+        // The status timer only re-reads the plan; the panel itself is driven by the list's
+        // change event, so a plan edited from /todo or a tool shows up immediately.
+        var todos = s.ReadTodos();
+        if (todos.Total != TodoCount || todos.AllCompleted != TodosAllCompleted)
+            RenderTodos(todos);
+    }
+
+    // ------------------------------------------------------------------ todos
+
+    /// <summary>
+    /// Points the view at the current session's todo list and renders it once. Called at
+    /// startup and again whenever the session is replaced (/clear, resume), because each
+    /// session owns its own plan.
+    /// </summary>
+    private void BindTodos()
+    {
+        var list = _service?.Todos;
+
+        if (!ReferenceEquals(list, _todos))
+        {
+            if (_todos is not null)
+                _todos.Changed -= OnTodosChanged;
+
+            _todos = list;
+
+            if (_todos is not null)
+                _todos.Changed += OnTodosChanged;
+        }
+
+        RenderTodos(list?.Snapshot ?? TodoSnapshot.Empty);
+    }
+
+    /// <summary>
+    /// A todo tool (or the user, through /todo) changed the plan. The event may fire on the
+    /// turn's thread, so it is marshalled like every other stream callback.
+    /// </summary>
+    private void OnTodosChanged(TodoSnapshot snapshot) => OnUi(() => RenderTodos(snapshot));
+
+    /// <summary>Rebuilds the plan panel and its status-bar summary from a snapshot.</summary>
+    private void RenderTodos(TodoSnapshot snapshot)
+    {
+        var sameShape = Todos.Count == snapshot.Items.Count;
+        if (sameShape)
+        {
+            for (var i = 0; i < snapshot.Items.Count; i++)
+            {
+                if (!string.Equals(Todos[i].Id, snapshot.Items[i].Id, StringComparison.Ordinal))
+                {
+                    sameShape = false;
+                    break;
+                }
+            }
+        }
+
+        // A status flip is the common case; updating in place keeps the panel from
+        // flickering (and losing scroll position) on every change.
+        if (sameShape)
+        {
+            for (var i = 0; i < snapshot.Items.Count; i++)
+                Todos[i].Update(snapshot.Items[i]);
+        }
+        else
+        {
+            Todos.Clear();
+            foreach (var item in snapshot.Items)
+                Todos.Add(new TodoRow(item));
+        }
+
+        TodoCount = snapshot.Total;
+        TodoSummary = TodoDisplay.Summary(snapshot);
+        TodoPercent = snapshot.Total == 0
+            ? 0
+            : (int)Math.Round(100.0 * snapshot.Completed / snapshot.Total);
+        TodosAllCompleted = snapshot.AllCompleted;
+        TodoCurrent = snapshot.IsEmpty || snapshot.AllCompleted
+            ? string.Empty
+            : snapshot.Current is { } current
+                ? $"Next: {current.Display}"
+                : string.Empty;
+    }
+
+    // ------------------------------------------------------------------ todos
+
+    /// <summary>
+    /// Flips a row's completed state from the panel's checkbox. The change goes through the
+    /// session's list, so the next turn's model sees it, and it is persisted with the
+    /// session like any other plan edit.
+    /// </summary>
+    [RelayCommand]
+    private void ToggleTodo(TodoRow? row)
+    {
+        if (_service is null || row is null)
+            return;
+
+        var status = row.IsCompleted ? TodoStatus.Pending : TodoStatus.Completed;
+
+        if (!_service.Todos.TryUpdate(row.Id, status, content: null, activeForm: null, out _, out var error))
+        {
+            Items.Add(new SystemMessageItem(error ?? "The todo could not be updated.", SystemNoticeKind.Error));
+            return;
+        }
+
+        TrySaveSessionQuietly();
+    }
+
+    /// <summary>Marks a row as the task being worked on (or back to pending).</summary>
+    [RelayCommand]
+    private void StartTodo(TodoRow? row)
+    {
+        if (_service is null || row is null)
+            return;
+
+        var status = row.IsInProgress ? TodoStatus.Pending : TodoStatus.InProgress;
+
+        if (!_service.Todos.TryUpdate(row.Id, status, content: null, activeForm: null, out _, out var error))
+        {
+            Items.Add(new SystemMessageItem(error ?? "The todo could not be updated.", SystemNoticeKind.Error));
+            return;
+        }
+
+        TrySaveSessionQuietly();
+    }
+
+    /// <summary>Drops a row from the plan.</summary>
+    [RelayCommand]
+    private void RemoveTodo(TodoRow? row)
+    {
+        if (_service is null || row is null)
+            return;
+
+        if (!_service.Todos.TryRemove(row.Id, out _, out var error))
+        {
+            Items.Add(new SystemMessageItem(error ?? "The todo could not be removed.", SystemNoticeKind.Error));
+            return;
+        }
+
+        TrySaveSessionQuietly();
+    }
+
+    /// <summary>Empties the plan.</summary>
+    [RelayCommand]
+    private void ClearTodos()
+    {
+        if (_service is null || _service.Todos.Snapshot.IsEmpty)
+            return;
+
+        var before = _service.Todos.Snapshot.Total;
+        _service.Todos.Clear();
+        Items.Add(new SystemMessageItem($"Cleared {before} todo(s).", SystemNoticeKind.Info));
+        TrySaveSessionQuietly();
+    }
+
+    /// <summary>
+    /// Saves after a plan edit, so a user change is not lost if the app closes before the
+    /// next turn. A failure here is only worth a log line: the change is already applied.
+    /// </summary>
+    private void TrySaveSessionQuietly()
+    {
+        if (_service is null || _service.Runtime.Session.OriginalHistory.Count == 0)
+            return;
+
+        try
+        {
+            _service.SaveSession();
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or System.UnauthorizedAccessException)
+        {
+            Log.Warning("gui", $"Could not save the session after a todo change: {ex.Message}");
+        }
     }
 
     /// <summary>
@@ -1569,6 +1800,12 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
 
         foreach (var id in _subagentLiveHandlers.Keys.ToList())
             UnsubscribeSubagentLive(id);
+
+        if (_todos is not null)
+        {
+            _todos.Changed -= OnTodosChanged;
+            _todos = null;
+        }
 
         _service?.Dispose();
     }
@@ -1703,4 +1940,75 @@ public sealed record SubagentLine(string Kind, string Text);
 public sealed record CommandRow(string Id, string State, string Elapsed, string Command)
 {
     public override string ToString() => $"{Command} · {State} · {Elapsed}";
+}
+
+/// <summary>
+/// One row of the plan panel. Kept mutable so a status change updates the existing row
+/// instead of rebuilding the list, and so the checkbox in the view has something to set.
+/// </summary>
+public sealed partial class TodoRow : ObservableObject
+{
+    public TodoRow(TodoItem item)
+    {
+        Id = item.Id;
+        _content = item.Content;
+        Update(item);
+    }
+
+    public string Id { get; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsCompleted))]
+    [NotifyPropertyChangedFor(nameof(IsInProgress))]
+    [NotifyPropertyChangedFor(nameof(IsPending))]
+    [NotifyPropertyChangedFor(nameof(StatusText))]
+    [NotifyPropertyChangedFor(nameof(Glyph))]
+    [NotifyPropertyChangedFor(nameof(Icon))]
+    [NotifyPropertyChangedFor(nameof(Display))]
+    private TodoStatus _status;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Display))]
+    private string _content;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Display))]
+    private string? _activeForm;
+
+    /// <summary>Present-continuous wording, falling back to the task itself.</summary>
+    public string Display => Status == TodoStatus.InProgress && !string.IsNullOrWhiteSpace(ActiveForm)
+        ? ActiveForm!
+        : Content;
+
+    public bool IsCompleted => Status == TodoStatus.Completed;
+
+    public bool IsInProgress => Status == TodoStatus.InProgress;
+
+    public bool IsPending => Status == TodoStatus.Pending;
+
+    /// <summary>Marker matching the console transcript.</summary>
+    public string Glyph => TodoDisplay.Glyph(Status);
+
+    /// <summary>Friendly marker for the panel (the console keeps the ASCII one).</summary>
+    public string Icon => Status switch
+    {
+        TodoStatus.Completed => "☑",
+        TodoStatus.InProgress => "◐",
+        _ => "☐",
+    };
+
+    public string StatusText => Status switch
+    {
+        TodoStatus.Completed => "completed",
+        TodoStatus.InProgress => "in progress",
+        _ => "pending",
+    };
+
+    /// <summary>Pulls a new state into the bound properties.</summary>
+    public void Update(TodoItem item)
+    {
+        Content = item.Content;
+        ActiveForm = item.ActiveForm;
+        Status = item.Status;
+    }
 }

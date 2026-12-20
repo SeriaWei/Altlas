@@ -449,6 +449,47 @@ public sealed class SpectreRenderer : IRenderer
 
     // --------------------------------------------------------------- messages
 
+    public void TodoList(TodoSnapshot todos, bool detailed)
+    {
+        // A quiet refresh only speaks when the plan is finished; the per-prompt indicator
+        // already shows the progress of everything else.
+        if (!detailed && !todos.AllCompleted)
+            return;
+
+        ThinkingEnded();
+        Activity();
+        WriteIndent();
+
+        WriteSpinnerSafe(() =>
+        {
+            _spinnerLabel = null;
+
+            Func<string, string> title = Capabilities.Ansi ? Ansi.BoldCyan : PlainText;
+
+            if (todos.IsEmpty)
+            {
+                _out.WriteLine($"{title("Todo list cleared")}");
+                return;
+            }
+
+            _out.WriteLine($"{title($"Todo list ({TodoDisplay.Summary(todos)})")}");
+
+            // The same markers the model sees in the tool result, so the transcript and the
+            // checklist it reasons about cannot drift apart on an ASCII console.
+            foreach (var item in todos.Items)
+            {
+                var line = $"  {TodoDisplay.Line(item)}";
+
+                _out.WriteLine(item.Status switch
+                {
+                    TodoStatus.Completed => Capabilities.Ansi ? Ansi.Dim(line) : line,
+                    TodoStatus.InProgress => Capabilities.Ansi ? Ansi.BoldYellow(line) : line,
+                    _ => Capabilities.Ansi ? Ansi.Gray(line) : line,
+                });
+            }
+        });
+    }
+
     public void Info(string message) => Emit(message, Theme.Accent.TrimEnd(), Capabilities.Ansi ? Ansi.Cyan : PlainText);
 
     public void Success(string message) => Emit(message, Theme.ResultOk.TrimEnd(), Capabilities.Ansi ? Ansi.BoldGreen : PlainText);
