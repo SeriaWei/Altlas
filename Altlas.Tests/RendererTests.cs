@@ -61,6 +61,47 @@ public class RendererTests
     }
 
     [Fact]
+    public void ThinkingBlock_RendersMarkdownInside()
+    {
+        var (renderer, writer) = Create();
+
+        var text = Output(renderer, writer, r =>
+        {
+            r.ThinkingStarted();
+            r.ThinkingChunk("## Sub heading\n\n- a point\n- another **one**\n");
+            r.ThinkingEnded();
+        });
+
+        // Reasoning is Markdown too: the heading markers are consumed rather than printed, and
+        // its bullets are converted to the ASCII marker of a plain console.
+        Assert.Contains("Sub heading", text);
+        Assert.DoesNotContain("##", text);
+        Assert.Contains("* a point", text);
+        Assert.Contains("**one**", text);
+    }
+
+    [Fact]
+    public void ThinkingBlock_FlushesBufferedBlocksBeforeTheClosingMarker()
+    {
+        var (renderer, writer) = Create();
+
+        var text = Output(renderer, writer, r =>
+        {
+            r.ThinkingStarted();
+            // A table only renders when its block ends; without a flush at ThinkingEnded the
+            // rows would appear below the closing marker (or never, if no row follows).
+            r.ThinkingChunk("| a | b |\n|---|---|\n| 1 | 2 |\n");
+            r.ThinkingEnded();
+        });
+
+        var cell = text.IndexOf("1", StringComparison.Ordinal);
+        var close = text.IndexOf("-- end thinking --", StringComparison.Ordinal);
+
+        Assert.True(cell >= 0, "the table row was not rendered");
+        Assert.True(close > cell, "the table rendered below the closing marker");
+    }
+
+    [Fact]
     public void AnswerEnded_FlushesPartialLine()
     {
         var (renderer, writer) = Create();

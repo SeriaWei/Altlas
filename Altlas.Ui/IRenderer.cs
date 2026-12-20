@@ -66,7 +66,7 @@ public interface IRenderer : IDisposable
     /// <summary>Opens the reasoning block.</summary>
     void ThinkingStarted();
 
-    /// <summary>Streams one chunk of reasoning text.</summary>
+    /// <summary>Streams one chunk of reasoning text (rendered as Markdown, dimmed).</summary>
     void ThinkingChunk(string chunk);
 
     /// <summary>Closes the reasoning block.</summary>

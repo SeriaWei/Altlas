@@ -33,6 +33,30 @@ public sealed class Theme
     public string Separator => Unicode ? "│ " : "| ";
     public char Horizontal => Unicode ? '─' : '-';
 
+    // --- Markdown blocks (code boxes and tables) ---
+
+    public string BoxHorizontal => Unicode ? "─" : "-";
+    public string BoxVertical => Unicode ? "│" : "|";
+    public string BoxTopLeft => Unicode ? "┌" : "+";
+    public string BoxTopRight => Unicode ? "┐" : "+";
+    public string BoxBottomLeft => Unicode ? "└" : "+";
+    public string BoxBottomRight => Unicode ? "┘" : "+";
+    public string BoxCross => Unicode ? "┼" : "+";
+
+    /// <summary>Bullet glyph for the given list nesting level (0 is the outermost).</summary>
+    public string BulletAt(int depth) => depth switch
+    {
+        0 => Bullet,
+        1 => Unicode ? "◦ " : "- ",
+        _ => Unicode ? "▪ " : "> ",
+    };
+
+    /// <summary>Marker of an unchecked task-list item.</summary>
+    public string TaskOpen => Unicode ? "☐ " : "[ ] ";
+
+    /// <summary>Marker of a checked task-list item.</summary>
+    public string TaskDone => Unicode ? "☑ " : "[x] ";
+
     /// <summary>
     /// Clips <paramref name="value"/> to at most <paramref name="max"/> terminal columns.
     /// Measured in display cells rather than characters: a CJK glyph or an emoji occupies two

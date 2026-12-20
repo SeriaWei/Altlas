@@ -13,7 +13,7 @@ A general-purpose AI Agent CLI built on .NET 10, C#, and Microsoft Agent Framewo
 - **OpenAI-Compatible** — Works with any OpenAI-compatible API (OpenAI, DeepSeek, local models, etc.)
 - **Custom Headers** — Inject arbitrary HTTP headers per model (for proxies, auth, etc.)
 - **Streaming Answer + Thinking** — Both reasoning and the final answer stream to the console as they arrive
-- **Formatted Console UI** — Spectre.Console panels and tables, incremental Markdown rendering, colored tool lines, idle spinner
+- **Formatted Console UI** — Spectre.Console panels and tables, incremental Markdown rendering for both the answer and the reasoning block (headings, lists, task lists, quotes, tables aligned by display width, syntax-highlighted code blocks in a bordered box with line numbers, word wrap that measures CJK cells), colored tool lines, idle spinner
 - **Command Confirmation** — Shell commands that may touch files outside the working directory are checked heuristically and ask for confirmation; file tools still run straight away and `/undo` makes a turn reversible
 - **Undo** — `/undo` restores the files a turn touched
 - **Session Persistence** — Sessions are saved per workspace under `~/.altlas/sessions/<workspace>`; resume with `/resume` or `--continue`

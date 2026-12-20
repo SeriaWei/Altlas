@@ -30,6 +30,7 @@ public sealed class SpectreRenderer : IRenderer
     private readonly TrackingWriter _out;
     private readonly IAnsiConsole _console;
     private readonly MarkdownStreamRenderer _markdown;
+    private readonly MarkdownStreamRenderer _thinkingMarkdown;
     private readonly string[] _frames;
     private readonly TimeProvider _time;
 
@@ -78,7 +79,11 @@ public sealed class SpectreRenderer : IRenderer
             Out = new AnsiConsoleOutput(_out),
         });
 
-        _markdown = new MarkdownStreamRenderer(_out, Theme, Capabilities.Ansi);
+        // Answer text renders in full colour; reasoning renders the same Markdown dimmed, so
+        // the block still reads as an aside while lists and code inside it stay legible.
+        var markdownWidth = Capabilities.Width;
+        _markdown = new MarkdownStreamRenderer(_out, Theme, Capabilities.Ansi, markdownWidth);
+        _thinkingMarkdown = new MarkdownStreamRenderer(_out, Theme, Capabilities.Ansi, markdownWidth, dim: true);
     }
 
     public ConsoleCapabilities Capabilities { get; }
@@ -238,10 +243,9 @@ public sealed class SpectreRenderer : IRenderer
         if (!_thinkingActive)
             ThinkingStarted();
 
-        // Reasoning arrives in small deltas; normalize newlines so the block stays
-        // readable and never collides with the next tool line.
-        var normalized = chunk.Replace("\r\n", "\n");
-        WriteSpinnerSafe(Capabilities.Ansi ? Ansi.Dim(normalized) : normalized);
+        // Reasoning arrives in small deltas and is Markdown like the answer; it renders
+        // through a dimmed renderer so the block still reads as an aside.
+        WriteSpinnerSafe(() => _thinkingMarkdown.Write(chunk));
         _out.Flush();
     }
 
@@ -251,6 +255,10 @@ public sealed class SpectreRenderer : IRenderer
             return;
 
         _thinkingActive = false;
+
+        // Flush before the closing line so a buffered table or an unterminated code block
+        // cannot land below the "end thinking" marker.
+        WriteSpinnerSafe(() => _thinkingMarkdown.Flush());
         WriteLineSpinnerSafe(string.Empty);
         WriteIndent();
         WriteLineSpinnerSafe(Capabilities.Ansi ? Ansi.Cyan(Theme.ThinkingClose) : Theme.ThinkingClose);
