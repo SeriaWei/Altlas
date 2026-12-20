@@ -41,9 +41,10 @@ public static class ToolRegistry
         SubagentManager? subagentManager = null,
         IReadOnlyDictionary<string, SubagentDefinition>? subagentDefinitions = null,
         AppConfig? config = null,
-        Action<string>? onWorkingDirectoryChanged = null)
+        Action<string>? onWorkingDirectoryChanged = null,
+        IQuestionPrompt? questionPrompt = null)
         => CreateTools(new WorkspaceContext(workingDirectory), backgroundManager, subagentManager,
-            subagentDefinitions, config, onWorkingDirectoryChanged);
+            subagentDefinitions, config, onWorkingDirectoryChanged, questionPrompt);
 
     /// <summary>
     /// Creates all built-in tools bound to a shared <see cref="WorkspaceContext"/>, so a
@@ -55,7 +56,8 @@ public static class ToolRegistry
         SubagentManager? subagentManager = null,
         IReadOnlyDictionary<string, SubagentDefinition>? subagentDefinitions = null,
         AppConfig? config = null,
-        Action<string>? onWorkingDirectoryChanged = null)
+        Action<string>? onWorkingDirectoryChanged = null,
+        IQuestionPrompt? questionPrompt = null)
     {
         var background = backgroundManager ?? new BackgroundCommandManager(workspace);
 
@@ -76,6 +78,7 @@ public static class ToolRegistry
             new ListDirectoryTool(workspace),
             new SwitchWorkingDirectoryTool(workspace, onWorkingDirectoryChanged),
             new WebFetchTool(),
+            new AskQuestionTool(questionPrompt),
         };
 
         // Register subagent tools when a manager is provided.

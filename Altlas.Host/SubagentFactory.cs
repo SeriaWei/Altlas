@@ -41,6 +41,9 @@ public sealed class SubagentFactory
         // A subagent shares the workspace context; letting it move the directory would
         // silently relocate the main agent's tools too.
         "SwitchWorkingDirectory",
+        // Interactive questions are for the main agent; a subagent reports to its parent
+        // through NotifyParent instead of prompting the user directly.
+        "AskQuestion",
     };
 
     private readonly AppConfig _config;

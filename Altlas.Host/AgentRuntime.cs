@@ -42,7 +42,8 @@ public sealed class AgentRuntime : IDisposable
         Action<RateLimitRetryInfo>? onRateLimitRetry = null,
         string? sessionId = null,
         SessionStore? store = null,
-        ICommandApproval? commandApproval = null)
+        ICommandApproval? commandApproval = null,
+        IQuestionPrompt? questionPrompt = null)
     {
         Config = config;
         ConfigLocation = configLocation;
@@ -64,7 +65,8 @@ public sealed class AgentRuntime : IDisposable
 
         Tools = ToolRegistry.CreateTools(
             Workspace, Background, Subagents, subagentDefinitions, config,
-            onWorkingDirectoryChanged: OnWorkingDirectoryChangedByTool);
+            onWorkingDirectoryChanged: OnWorkingDirectoryChangedByTool,
+            questionPrompt: questionPrompt);
         _snapshots = new FileSnapshotStore();
         _store = store ?? new SessionStore(workspaceDirectory: Workspace.BaseWorkspace);
 
@@ -126,6 +128,16 @@ public sealed class AgentRuntime : IDisposable
 
     /// <summary>Sets the approval prompt used for sandbox-flagged shell commands.</summary>
     public void SetCommandApproval(ICommandApproval? approval) => Guard.CommandApproval = approval;
+
+    /// <summary>
+    /// Sets the front-end prompt used by the AskQuestion tool. The GUI wires this after
+    /// construction because its view model owns the dialog.
+    /// </summary>
+    public void SetQuestionPrompt(IQuestionPrompt? prompt)
+    {
+        foreach (var tool in Tools.OfType<AskQuestionTool>())
+            tool.Prompt = prompt;
+    }
 
     /// <summary>Tracks commands started with StartBackgroundCommand; killed on dispose.</summary>
     public BackgroundCommandManager Background { get; }

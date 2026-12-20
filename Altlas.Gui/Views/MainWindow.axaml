@@ -544,5 +544,74 @@
         </StackPanel>
       </Border>
     </Border>
+
+    <!-- Structured question overlay: shown while AskQuestion waits for the user -->
+    <Border Grid.Row="0" Grid.RowSpan="3" Background="#99000000"
+            IsVisible="{Binding IsQuestionPending}" ZIndex="110">
+      <Border Background="{DynamicResource Brush.Surface}"
+              BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
+              CornerRadius="14" Padding="20" MaxWidth="680" MaxHeight="640"
+              HorizontalAlignment="Center" VerticalAlignment="Center"
+              BoxShadow="0 12 32 0 #55000000">
+        <StackPanel Spacing="12">
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <TextBlock Text="?" FontSize="16" Foreground="{DynamicResource Brush.Accent}"
+                       VerticalAlignment="Center" />
+            <TextBlock Text="Questions from Altlas" FontSize="16" FontWeight="SemiBold"
+                       VerticalAlignment="Center" />
+          </StackPanel>
+          <TextBlock Text="The agent is waiting for your answer before continuing."
+                     FontSize="12.5" Foreground="{DynamicResource Brush.TextSecondary}"
+                     TextWrapping="Wrap" />
+          <ScrollViewer MaxHeight="460" HorizontalScrollBarVisibility="Disabled">
+            <ItemsControl ItemsSource="{Binding PendingQuestions}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:QuestionPromptVm">
+                  <Border Background="{DynamicResource Brush.SurfaceAlt}" CornerRadius="10"
+                          Padding="12" Margin="0,0,0,10">
+                    <StackPanel Spacing="8">
+                      <StackPanel Spacing="2">
+                        <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" />
+                        <TextBlock Text="{Binding Question}" FontSize="12.5"
+                                   Foreground="{DynamicResource Brush.TextSecondary}"
+                                   TextWrapping="Wrap" />
+                      </StackPanel>
+                      <ItemsControl ItemsSource="{Binding Options}">
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="vm:QuestionOptionVm">
+                            <Grid ColumnDefinitions="Auto,*" Margin="0,2">
+                              <RadioButton Grid.Column="0"
+                                           IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                           IsVisible="{Binding IsSingleSelect, Converter={StaticResource BoolVis}}"
+                                           Content="{Binding Label}" FontSize="12.5" />
+                              <CheckBox Grid.Column="0"
+                                        IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                        IsVisible="{Binding IsMultiSelect, Converter={StaticResource BoolVis}}"
+                                        Content="{Binding Label}" FontSize="12.5" />
+                              <TextBlock Grid.Column="1" Text="{Binding Description}"
+                                         IsVisible="{Binding Description, Converter={StaticResource StrVis}}"
+                                         FontSize="11.5" Foreground="{DynamicResource Brush.TextMuted}"
+                                         VerticalAlignment="Center" Margin="8,0,0,0"
+                                         TextWrapping="Wrap" />
+                            </Grid>
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                      <TextBox Text="{Binding CustomText, Mode=TwoWay}"
+                               IsVisible="{Binding AllowCustom, Converter={StaticResource BoolVis}}"
+                               PlaceholderText="Type your own answer…" FontSize="12" />
+                    </StackPanel>
+                  </Border>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+          <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" Margin="0,4,0,0">
+            <Button Classes="ghost" Content="Cancel" Command="{Binding CancelQuestionsCommand}" />
+            <Button Classes="accent" Content="Submit answers" Command="{Binding SubmitQuestionsCommand}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
+    </Border>
   </Grid>
 </Window>

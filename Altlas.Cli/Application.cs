@@ -163,7 +163,8 @@ public static class Application
                 // frozen until the provider finally answers (or gives up).
                 onRateLimitRetry: info => renderer.RateLimitRetry(info),
                 sessionId: sessionId,
-                commandApproval: new CliCommandApproval(renderer, editor));
+                commandApproval: new CliCommandApproval(renderer, editor),
+                questionPrompt: new CliQuestionPrompt(renderer, editor));
         }
         catch (Exception ex) when (ex is InvalidOperationException or System.Net.Http.HttpRequestException)
         {

@@ -12,7 +12,7 @@ using Microsoft.Extensions.AI;
 
 namespace Altlas.Gui.ViewModels;
 
-public partial class MainViewModel : ObservableObject, ICommandApproval, IDisposable
+public partial class MainViewModel : ObservableObject, ICommandApproval, IQuestionPrompt, IDisposable
 {
     private readonly AgentSessionService? _service;
 
@@ -29,6 +29,7 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IDispos
     private RateLimitRetryInfo? _retryCountdownInfo;
     private bool _disposed;
     private TaskCompletionSource<CommandApprovalResult>? _approvalTcs;
+    private TaskCompletionSource<QuestionResult>? _questionTcs;
 
     // Command-approval dialog state. Raised from a worker thread while a turn is running;
     // the UI shows the overlay until the user clicks Approve or Deny.
@@ -40,6 +41,13 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IDispos
 
     [ObservableProperty]
     private string _approvalReasons = string.Empty;
+
+    // Structured-question dialog state. The AskQuestion tool pauses on a worker thread until
+    // the user submits or cancels the overlay.
+    [ObservableProperty]
+    private bool _isQuestionPending;
+
+    public ObservableCollection<QuestionPromptVm> PendingQuestions { get; } = new();
 
     // Completed subagent results and mid-run help requests waiting to be injected into
     // the main conversation. Delivery starts a new turn, so it is deferred while a turn
@@ -229,6 +237,7 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IDispos
 
         // Risky shell commands pause here until the user approves or denies them.
         s.Runtime.SetCommandApproval(this);
+        s.Runtime.SetQuestionPrompt(this);
 
         // Streaming commit: batch draft -> bound property ~25x/s so long answers stay smooth.
         _flushTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
@@ -723,6 +732,79 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IDispos
         IsApprovalPending = false;
         ApprovalCommand = string.Empty;
         ApprovalReasons = string.Empty;
+        tcs?.TrySetResult(result);
+    }
+
+    // ------------------------------------------------------- structured questions
+
+    /// <summary>
+    /// Called by the AskQuestion tool from a worker thread. Posts the question overlay to
+    /// the UI thread and waits for the user's answer, cancellation, or turn cancellation.
+    /// </summary>
+    public Task<QuestionResult> AskAsync(QuestionRequest request, CancellationToken ct = default)
+    {
+        if (_disposed)
+            return Task.FromResult(FailedQuestion("The application is closing."));
+
+        var tcs = new TaskCompletionSource<QuestionResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_disposed)
+            {
+                tcs.TrySetResult(FailedQuestion("The application is closing."));
+                return;
+            }
+
+            _questionTcs?.TrySetResult(FailedQuestion("Superseded by another question prompt."));
+            _questionTcs = tcs;
+            PendingQuestions.Clear();
+            for (var i = 0; i < request.Questions.Count; i++)
+                PendingQuestions.Add(new QuestionPromptVm(i, request.Questions[i]));
+            IsQuestionPending = true;
+        });
+
+        if (ct.CanBeCanceled)
+        {
+            var registration = ct.Register(() => Dispatcher.UIThread.Post(() =>
+            {
+                if (!ReferenceEquals(_questionTcs, tcs))
+                    return;
+
+                CloseQuestions(FailedQuestion("The question was cancelled."));
+            }));
+
+            _ = tcs.Task.ContinueWith(_ => registration.Dispose(), TaskScheduler.Default);
+        }
+
+        return tcs.Task;
+    }
+
+    [RelayCommand]
+    private void SubmitQuestions()
+    {
+        if (_questionTcs is null)
+            return;
+
+        var answers = PendingQuestions
+            .Select(q => new QuestionAnswer(q.Header, q.Question, q.SelectedLabels, q.CustomAnswer))
+            .ToList();
+
+        CloseQuestions(new QuestionResult(true, answers));
+    }
+
+    [RelayCommand]
+    private void CancelQuestions() => CloseQuestions(FailedQuestion("The user cancelled the question."));
+
+    private static QuestionResult FailedQuestion(string reason) =>
+        new(false, Array.Empty<QuestionAnswer>(), reason);
+
+    private void CloseQuestions(QuestionResult result)
+    {
+        var tcs = _questionTcs;
+        _questionTcs = null;
+        IsQuestionPending = false;
+        PendingQuestions.Clear();
         tcs?.TrySetResult(result);
     }
 
@@ -1472,6 +1554,7 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IDispos
     {
         _disposed = true;
         CloseApproval(CommandApprovalResult.Deny("The application is closing."));
+        CloseQuestions(FailedQuestion("The application is closing."));
         _flushTimer?.Stop();
         _statusTimer?.Stop();
         FinishRetryCountdown();

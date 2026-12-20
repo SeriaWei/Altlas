@@ -1,5 +1,65 @@
 [
   {
+    "Name": "AskQuestion",
+    "Description": "Ask the user one or more structured questions and wait for their answer before continuing. Use when you need a decision, preference, or missing information that only the user can provide. Each question can offer options, allow multiple selections, and/or accept a custom free-text answer.",
+    "JsonSchema": {
+      "type": "object",
+      "properties": {
+        "questions": {
+          "description": "Questions to ask, in order.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "header": {
+                "description": "Short heading for the question, e.g. \u0027Database\u0027 or \u0027Approach\u0027.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "question": {
+                "description": "The question to ask the user.",
+                "type": "string"
+              },
+              "options": {
+                "description": "Selectable options. May be empty for a free-text question.",
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "label": {
+                      "description": "Option label.",
+                      "type": "string"
+                    },
+                    "description": {
+                      "description": "Optional short explanation of the option.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  }
+                }
+              },
+              "multiSelect": {
+                "description": "Allow selecting more than one option. Default: false.",
+                "type": "boolean"
+              },
+              "allowCustom": {
+                "description": "Allow a custom free-text answer in addition to the options. Default: true.",
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      },
+      "required": [
+        "questions"
+      ]
+    }
+  },
+  {
     "Name": "CancelSubagent",
     "Description": "Cancel a running subagent task by id.",
     "JsonSchema": {
