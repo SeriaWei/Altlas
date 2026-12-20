@@ -1,3 +1,5 @@
+using System.Collections.ObjectModel;
+using Altlas.Markdown;
 using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace Altlas.Gui.Models;
@@ -24,51 +26,98 @@ public sealed partial class UserMessageItem : ChatItem
     public string Text { get; }
 }
 
-/// <summary>An assistant answer rendered as Markdown. Streams by growing <see cref="Markdown"/>.</summary>
-public sealed partial class AssistantMessageItem : ChatItem
+/// <summary>
+/// Base for streamed Markdown content (assistant answers and reasoning). The shared parser
+/// turns chunks into completed blocks that are rendered once and kept frozen, while
+/// <see cref="TailBlock"/> carries only the open tail that still changes.
+/// </summary>
+public abstract partial class MarkdownChatItem : ChatItem
 {
-    private readonly System.Text.StringBuilder _draft = new();
+    private readonly IncrementalMarkdownParser _parser = new();
+    private readonly List<MarkdownBlock> _completed = new();
+    private bool _dirty;
 
-    public AssistantMessageItem() => Id = NextId();
+    protected MarkdownChatItem() => Id = NextId();
 
+    /// <summary>Completed blocks, appended in order and never updated again.</summary>
+    public ObservableCollection<MarkdownBlockItem> Blocks { get; } = new();
+
+    /// <summary>The open tail block (including an unterminated line), or null when idle.</summary>
     [ObservableProperty]
-    private string _markdown = string.Empty;
+    private MarkdownBlock? _tailBlock;
 
+    /// <summary>Appends a streamed chunk to the parser (cheap; UI commit is throttled).</summary>
+    public void Append(string chunk)
+    {
+        if (string.IsNullOrEmpty(chunk))
+            return;
+
+        foreach (var ev in _parser.Write(chunk))
+        {
+            if (ev.Kind == MarkdownEventKind.Completed && ev.Block.Kind != MarkdownBlockKind.Blank)
+                _completed.Add(ev.Block);
+        }
+
+        _dirty = true;
+    }
+
+    /// <summary>Moves completed blocks into the transcript and refreshes the tail preview.</summary>
+    public void Commit()
+    {
+        if (!_dirty)
+            return;
+
+        _dirty = false;
+
+        foreach (var block in _completed)
+            Blocks.Add(new MarkdownBlockItem(block));
+        _completed.Clear();
+
+        TailBlock = _parser.Preview;
+    }
+
+    /// <summary>Flushes the parser and freezes the final block.</summary>
+    public virtual void Finish()
+    {
+        foreach (var ev in _parser.Flush())
+        {
+            if (ev.Kind == MarkdownEventKind.Completed && ev.Block.Kind != MarkdownBlockKind.Blank)
+                _completed.Add(ev.Block);
+        }
+
+        _dirty = true;
+        Commit();
+        TailBlock = null;
+    }
+
+    /// <summary>Loads a complete Markdown document (session replay) in one go.</summary>
+    public void SetMarkdown(string markdown)
+    {
+        Append(markdown);
+        Finish();
+    }
+}
+
+/// <summary>An assistant answer rendered as Markdown, streamed block by block.</summary>
+public sealed partial class AssistantMessageItem : MarkdownChatItem
+{
     [ObservableProperty]
     private bool _isStreaming;
 
-    /// <summary>Appends a streamed chunk to the draft (does not notify).</summary>
-    public void Append(string chunk) => _draft.Append(chunk);
-
-    /// <summary>Commits the draft to the bound <see cref="Markdown"/> property.</summary>
-    public void Commit()
+    public override void Finish()
     {
-        if (_draft.Length == 0)
-            return;
-        Markdown = _draft.ToString();
-    }
-
-    /// <summary>Marks streaming finished and flushes any remaining text.</summary>
-    public void Finish()
-    {
-        Commit();
+        base.Finish();
         IsStreaming = false;
     }
 }
 
-/// <summary>A collapsed reasoning ("thinking") block that streams.</summary>
-public sealed partial class ThinkingItem : ChatItem
+/// <summary>A collapsed reasoning ("thinking") block that streams as Markdown.</summary>
+public sealed partial class ThinkingItem : MarkdownChatItem
 {
-    private readonly System.Text.StringBuilder _draft = new();
-
     public ThinkingItem()
     {
-        Id = NextId();
         IsStreaming = true;
     }
-
-    [ObservableProperty]
-    private string _text = string.Empty;
 
     [ObservableProperty]
     private bool _isStreaming;
@@ -76,18 +125,9 @@ public sealed partial class ThinkingItem : ChatItem
     [ObservableProperty]
     private bool _isExpanded;
 
-    public void Append(string chunk) => _draft.Append(chunk);
-
-    public void Commit()
+    public override void Finish()
     {
-        if (_draft.Length == 0)
-            return;
-        Text = _draft.ToString();
-    }
-
-    public void Finish()
-    {
-        Commit();
+        base.Finish();
         IsStreaming = false;
     }
 }

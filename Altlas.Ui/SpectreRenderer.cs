@@ -55,8 +55,8 @@ public sealed class SpectreRenderer : IRenderer
     /// <summary>True while the live tool-progress line is open (no newline yet).</summary>
     private bool _toolProgressOpen;
 
-    /// <summary>Visible width of the tool-progress line, in physical terminal cells.</summary>
-    private int _toolProgressColumn;
+    /// <summary>Last text drawn on the live tool-progress line, to skip identical redraws.</summary>
+    private string? _toolProgressText;
 
     private bool _thinkingActive;
     private bool _answerActive;
@@ -88,9 +88,11 @@ public sealed class SpectreRenderer : IRenderer
         // Answer text renders in full colour; reasoning renders the same Markdown dimmed, so
         // the block still reads as an aside while lists and code inside it stay legible.
         var markdownWidth = Capabilities.Width;
-        _markdown = new MarkdownStreamRenderer(_out, Theme, Capabilities.Ansi, markdownWidth);
+        _markdown = new MarkdownStreamRenderer(
+            _out, Theme, Capabilities.Ansi, markdownWidth, live: true, height: Capabilities.Height);
         _thinkingMarkdown = new MarkdownStreamRenderer(
-            _out, Theme, Capabilities.Ansi, markdownWidth, dim: true, live: true);
+            _out, Theme, Capabilities.Ansi, markdownWidth, dim: true, live: true,
+            height: Capabilities.Height);
     }
 
     public ConsoleCapabilities Capabilities { get; }
@@ -335,23 +337,23 @@ public sealed class SpectreRenderer : IRenderer
                     _out.WriteLine();
 
                 _toolProgressOpen = true;
-                _toolProgressColumn = 0;
+                _toolProgressText = null;
             }
 
             var (plain, styled) = BuildToolProgress(progress);
-            var cells = DisplayWidth.Of(plain);
+            if (string.Equals(plain, _toolProgressText, StringComparison.Ordinal))
+                return;
 
-            var line = new StringBuilder(styled.Length + 24);
-            line.Append('\r').Append(Ansi.ClearToEndOfLine).Append(styled);
-
-            // Pad a shrinking line so trailing digits from a larger count cannot remain
-            // on a console that ignores ESC[K.
-            if (cells < _toolProgressColumn)
-                line.Append(new string(' ', _toolProgressColumn - cells));
+            var line = new StringBuilder(styled.Length + 40);
+            line.Append(Ansi.SynchronizedUpdateBegin)
+                .Append('\r')
+                .Append(styled)
+                .Append(Ansi.ClearToEndOfLine)
+                .Append(Ansi.SynchronizedUpdateEnd);
 
             _out.Write(line.ToString());
             _out.Flush();
-            _toolProgressColumn = cells;
+            _toolProgressText = plain;
         }
     }
 
@@ -677,7 +679,7 @@ public sealed class SpectreRenderer : IRenderer
             return;
 
         _toolProgressOpen = false;
-        _toolProgressColumn = 0;
+        _toolProgressText = null;
         _out.WriteLine();
         _out.Flush();
     }

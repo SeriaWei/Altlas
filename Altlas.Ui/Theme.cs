@@ -108,6 +108,14 @@ public static class Ansi
     public const string Reset = "\x1b[0m";
     public const string ClearToEndOfLine = "\x1b[K";
 
+    /// <summary>
+    /// DEC private mode 2026: the terminal applies everything between begin and end as one
+    /// frame. Supported terminals stop showing a half-erased preview during an in-place
+    /// redraw; terminals that do not know the mode ignore it.
+    /// </summary>
+    public const string SynchronizedUpdateBegin = "\x1b[?2026h";
+    public const string SynchronizedUpdateEnd = "\x1b[?2026l";
+
     public static string Dim(string text) => Wrap(text, "2");
     public static string Bold(string text) => Wrap(text, "1");
     public static string Italic(string text) => Wrap(text, "3");

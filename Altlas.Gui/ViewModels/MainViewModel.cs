@@ -239,8 +239,8 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
         s.Runtime.SetCommandApproval(this);
         s.Runtime.SetQuestionPrompt(this);
 
-        // Streaming commit: batch draft -> bound property ~25x/s so long answers stay smooth.
-        _flushTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
+        // Streaming commit: fold chunks into blocks and refresh only the tail block ~16x/s.
+        _flushTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(60) };
         _flushTimer.Tick += (_, _) => FlushStreaming();
         _flushTimer.Start();
 
@@ -872,13 +872,17 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
                     break;
 
                 case TranscriptEventKind.Assistant:
-                    Items.Add(new AssistantMessageItem { Markdown = ev.Text });
+                {
+                    var assistant = new AssistantMessageItem();
+                    assistant.SetMarkdown(ev.Text);
+                    Items.Add(assistant);
                     break;
+                }
 
                 case TranscriptEventKind.Thinking:
                 {
-                    var thinking = new ThinkingItem { Text = ev.Text };
-                    thinking.Finish();
+                    var thinking = new ThinkingItem();
+                    thinking.SetMarkdown(ev.Text);
                     Items.Add(thinking);
                     break;
                 }
@@ -937,7 +941,11 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
             if (role.Equals("user", StringComparison.OrdinalIgnoreCase))
                 Items.Add(new UserMessageItem(text));
             else if (role.Equals("assistant", StringComparison.OrdinalIgnoreCase))
-                Items.Add(new AssistantMessageItem { Markdown = text });
+            {
+                var assistant = new AssistantMessageItem();
+                assistant.SetMarkdown(text);
+                Items.Add(assistant);
+            }
             else if (role.Equals("tool", StringComparison.OrdinalIgnoreCase))
             {
                 var card = new ToolCallItem("tool", string.Empty);

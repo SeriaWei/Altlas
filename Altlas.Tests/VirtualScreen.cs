@@ -81,6 +81,16 @@ internal static class VirtualScreen
         var i = start + 2;
         var digits = new StringBuilder();
 
+        // Private-mode sequences (for example DEC 2026 synchronized output) do not move the
+        // cursor or change cells; skip them instead of printing their payload as text.
+        if (i < stream.Length && stream[i] == '?')
+        {
+            while (i < stream.Length && !char.IsLetter(stream[i]))
+                i++;
+
+            return i;
+        }
+
         while (i < stream.Length && (char.IsAsciiDigit(stream[i]) || stream[i] == ';'))
             digits.Append(stream[i++]);
 
@@ -117,11 +127,11 @@ internal static class VirtualScreen
                 break;
 
             case 'J':
-                // Clear screen; the tests never rely on anything above the notice.
-                rows.Clear();
-                rows.Add(new StringBuilder());
-                row = 0;
-                column = 0;
+                // ED 0: erase from the cursor to the end of the screen, keeping earlier rows.
+                if (current.Length > column)
+                    current.Length = column;
+                if (row + 1 < rows.Count)
+                    rows.RemoveRange(row + 1, rows.Count - row - 1);
                 break;
 
             case 'H':

@@ -11,10 +11,15 @@ namespace Altlas.Gui.Views;
 public partial class MainWindow : Window
 {
     private MainViewModel? _hooked;
+    private ScrollViewer? _chatScroll;
+    private bool _stickToBottom = true;
 
     public MainWindow()
     {
         InitializeComponent();
+        _chatScroll = this.FindControl<ScrollViewer>("ChatScroll");
+        if (_chatScroll is not null)
+            _chatScroll.ScrollChanged += OnChatScrollChanged;
         if (DataContext is MainViewModel vm)
             Hook(vm);
         DataContextChanged += (_, _) =>
@@ -119,10 +124,32 @@ public partial class MainWindow : Window
 
     private void ScrollToEnd()
     {
+        _stickToBottom = true;
         Dispatcher.UIThread.Post(() =>
         {
             var scroll = this.FindControl<ScrollViewer>("ChatScroll");
             scroll?.ScrollToEnd();
         }, DispatcherPriority.Background);
+    }
+
+    /// <summary>
+    /// Follows streaming output while the user is at the bottom of the transcript. Scrolling
+    /// up turns following off until the user returns to the bottom (or sends a new message).
+    /// </summary>
+    private void OnChatScrollChanged(object? sender, ScrollChangedEventArgs e)
+    {
+        var scroll = _chatScroll;
+        if (scroll is null)
+            return;
+
+        var atBottom = scroll.Offset.Y + scroll.Viewport.Height >= scroll.Extent.Height - 12;
+
+        if (e.OffsetDelta.Y != 0)
+            _stickToBottom = atBottom;
+        else if (atBottom)
+            _stickToBottom = true;
+
+        if (_stickToBottom && (e.ExtentDelta.Y != 0 || e.ViewportDelta.Y != 0))
+            scroll.ScrollToEnd();
     }
 }

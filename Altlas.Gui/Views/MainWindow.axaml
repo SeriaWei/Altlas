@@ -4,7 +4,7 @@
         xmlns:models="using:Altlas.Gui.Models"
         xmlns:conv="using:Altlas.Gui.Converters"
         xmlns:beh="using:Altlas.Gui.Behaviors"
-        xmlns:md="https://github.com/whistyun/Markdown.Avalonia.Tight"
+        xmlns:controls="using:Altlas.Gui.Controls"
         x:Class="Altlas.Gui.Views.MainWindow"
         x:DataType="vm:MainViewModel"
         Title="Altlas"
@@ -266,7 +266,14 @@
               <DataTemplate DataType="{x:Type models:AssistantMessageItem}">
                 <Border HorizontalAlignment="Left" Margin="0,6" MaxWidth="820" Classes="card" Padding="16,12">
                   <StackPanel Spacing="4">
-                    <md:MarkdownScrollViewer Markdown="{Binding Markdown}" MarkdownStyleName="FluentTheme" Padding="0" />
+                    <ItemsControl ItemsSource="{Binding Blocks}">
+                      <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="models:MarkdownBlockItem">
+                          <controls:MarkdownBlockView Block="{Binding Block}" />
+                        </DataTemplate>
+                      </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <controls:MarkdownBlockView Block="{Binding TailBlock}" />
                     <TextBlock Text="▋" FontSize="12" Foreground="{DynamicResource Brush.Accent}"
                                IsVisible="{Binding IsStreaming}" />
                   </StackPanel>
@@ -295,8 +302,16 @@
                           BorderBrush="{DynamicResource Brush.BorderSoft}" BorderThickness="1"
                           CornerRadius="10" Padding="12,9"
                           IsVisible="{Binding IsExpanded, Converter={StaticResource BoolVis}}">
-                    <TextBlock Text="{Binding Text}" FontSize="12.5" FontStyle="Italic" LineHeight="19"
-                               Foreground="{DynamicResource Brush.TextSecondary}" />
+                    <StackPanel Spacing="2" Opacity="0.88">
+                      <ItemsControl ItemsSource="{Binding Blocks}">
+                        <ItemsControl.ItemTemplate>
+                          <DataTemplate x:DataType="models:MarkdownBlockItem">
+                            <controls:MarkdownBlockView Block="{Binding Block}" />
+                          </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                      </ItemsControl>
+                      <controls:MarkdownBlockView Block="{Binding TailBlock}" />
+                    </StackPanel>
                   </Border>
                 </StackPanel>
               </DataTemplate>

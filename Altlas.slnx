@@ -3,6 +3,7 @@
   <Project Path="Altlas.Core/Altlas.Core.csproj" />
   <Project Path="Altlas.Gui/Altlas.Gui.csproj" />
   <Project Path="Altlas.Host/Altlas.Host.csproj" />
+  <Project Path="Altlas.Markdown/Altlas.Markdown.csproj" />
   <Project Path="Altlas.Tests/Altlas.Tests.csproj" />
   <Project Path="Altlas.Tools/Altlas.Tools.csproj" />
   <Project Path="Altlas.Ui/Altlas.Ui.csproj" />

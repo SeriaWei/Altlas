@@ -13,6 +13,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Altlas.Core\Altlas.Core.csproj" />
+    <ProjectReference Include="..\Altlas.Markdown\Altlas.Markdown.csproj" />
   </ItemGroup>
 
 </Project>
