@@ -470,7 +470,7 @@
               </Border>
             </Grid>
             <TextBlock HorizontalAlignment="Center" FontSize="11" Foreground="{DynamicResource Brush.TextMuted}"
-                       Text="Tools run without confirmation · /undo reverts the last turn" />
+                       Text="Risky commands ask first · /undo reverts the last turn" />
           </StackPanel>
         </Border>
       </Grid>
@@ -502,6 +502,47 @@
                    Foreground="{DynamicResource Brush.TextMuted}" VerticalAlignment="Center"
                    TextTrimming="CharacterEllipsis" MaxWidth="360" />
       </Grid>
+    </Border>
+
+    <!-- Command approval overlay: shown when a flagged shell command waits for the user -->
+    <Border Grid.Row="0" Grid.RowSpan="3" Background="#99000000"
+            IsVisible="{Binding IsApprovalPending}" ZIndex="100">
+      <Border Background="{DynamicResource Brush.Surface}"
+              BorderBrush="{DynamicResource Brush.Border}" BorderThickness="1"
+              CornerRadius="14" Padding="20" MaxWidth="620" MaxHeight="520"
+              HorizontalAlignment="Center" VerticalAlignment="Center"
+              BoxShadow="0 12 32 0 #55000000">
+        <StackPanel Spacing="12">
+          <StackPanel Orientation="Horizontal" Spacing="8">
+            <TextBlock Text="⚠" FontSize="16" Foreground="{DynamicResource Brush.Warning}"
+                       VerticalAlignment="Center" />
+            <TextBlock Text="Confirm command" FontSize="16" FontWeight="SemiBold"
+                       VerticalAlignment="Center" />
+          </StackPanel>
+          <TextBlock Text="This command may modify files outside the working directory. Review it before continuing."
+                     FontSize="12.5" Foreground="{DynamicResource Brush.TextSecondary}"
+                     TextWrapping="Wrap" />
+          <Border Background="{DynamicResource Brush.SurfaceAlt}" CornerRadius="8" Padding="10,8">
+            <ScrollViewer MaxHeight="140" HorizontalScrollBarVisibility="Disabled">
+              <SelectableTextBlock Text="{Binding ApprovalCommand}" FontSize="12"
+                                   FontFamily="{DynamicResource Font.Mono}"
+                                   Foreground="{DynamicResource Brush.Text}" TextWrapping="Wrap" />
+            </ScrollViewer>
+          </Border>
+          <StackPanel Spacing="4">
+            <TextBlock Text="WHY CONFIRMATION IS REQUIRED" FontSize="10.5" FontWeight="SemiBold"
+                       Foreground="{DynamicResource Brush.TextMuted}" />
+            <ScrollViewer MaxHeight="140" HorizontalScrollBarVisibility="Disabled">
+              <SelectableTextBlock Text="{Binding ApprovalReasons}" FontSize="12"
+                                   Foreground="{DynamicResource Brush.TextSecondary}" TextWrapping="Wrap" />
+            </ScrollViewer>
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right" Margin="0,4,0,0">
+            <Button Classes="ghost" Content="Deny" Command="{Binding DenyApprovalCommand}" />
+            <Button Classes="accent" Content="Approve once" Command="{Binding ApproveApprovalCommand}" />
+          </StackPanel>
+        </StackPanel>
+      </Border>
     </Border>
   </Grid>
 </Window>

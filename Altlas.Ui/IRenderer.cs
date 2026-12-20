@@ -57,6 +57,12 @@ public interface IRenderer : IDisposable
     /// <summary>Called after a turn ends; stops the spinner.</summary>
     void TurnEnded();
 
+    /// <summary>
+    /// Temporarily suspends the idle spinner and live activity lines while a modal prompt
+    /// (such as command confirmation) owns the terminal. Dispose to resume activity.
+    /// </summary>
+    IDisposable BeginPrompt();
+
     /// <summary>Opens the reasoning block.</summary>
     void ThinkingStarted();
 

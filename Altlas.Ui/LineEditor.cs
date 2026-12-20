@@ -129,60 +129,86 @@ public sealed class LineEditor : IDisposable, IPrompt
     /// </summary>
     public string Draft => new(_buffer.ToArray());
 
+    /// <summary>
+    /// True while a line is being read (including an approval prompt asked from inside a
+    /// running tool). The REPL's ESC monitor checks this so it does not steal keys from a
+    /// prompt that is not its own.
+    /// </summary>
+    public bool IsReading { get; private set; }
+
+    LineRead IPrompt.Read(string prompt, Func<string, IEnumerable<string>>? complete, string? initialText) =>
+        Read(prompt, complete, initialText);
+
     /// <summary>Reads one line. Returns <see cref="LineReadStatus.Eof"/> at end of input.</summary>
     /// <param name="prompt">Prompt text (ANSI or plain); its visible length is used for cursor math.</param>
     /// <param name="complete">Optional Tab-completion source, given the word under the cursor.</param>
     /// <param name="initialText">Pre-filled text (used for re-running the previous input).</param>
-    public LineRead Read(string prompt, Func<string, IEnumerable<string>>? complete = null, string? initialText = null)
+    /// <param name="ignoreWake">
+    /// When true, background notifications do not interrupt the read. Used for modal
+    /// prompts such as command approval, where a half-answered question must not vanish.
+    /// </param>
+    public LineRead Read(
+        string prompt,
+        Func<string, IEnumerable<string>>? complete = null,
+        string? initialText = null,
+        bool ignoreWake = false)
     {
         if (!Interactive)
             return ReadPlain();
 
-        _buffer.Clear();
-        if (!string.IsNullOrEmpty(initialText))
-            _buffer.AddRange(initialText);
-        _cursor = _buffer.Count;
-        _historyIndex = _history?.Entries.Count ?? 0;
-        _draft = string.Empty;
-        Notice = null;
-
-        while (true)
+        IsReading = true;
+        try
         {
-            Draw(prompt);
+            _buffer.Clear();
+            if (!string.IsNullOrEmpty(initialText))
+                _buffer.AddRange(initialText);
+            _cursor = _buffer.Count;
+            _historyIndex = _history?.Entries.Count ?? 0;
+            _draft = string.Empty;
+            Notice = null;
 
-            if (CancelRequested?.Invoke() == true)
+            while (true)
             {
-                ClearLine(prompt);
-                _out.WriteLine();
-                return new LineRead(LineReadStatus.Cancelled, string.Empty);
-            }
+                Draw(prompt);
 
-            if (WakeRequested?.Invoke() == true)
-            {
-                // Leave the buffer intact so the caller can resume the draft after
-                // handling the event that woke us.
-                return new LineRead(LineReadStatus.Interrupted, string.Empty);
-            }
+                if (CancelRequested?.Invoke() == true)
+                {
+                    ClearLine(prompt);
+                    _out.WriteLine();
+                    return new LineRead(LineReadStatus.Cancelled, string.Empty);
+                }
 
-            if (!_input.KeyAvailable)
-            {
-                _input.Delay(PollMilliseconds);
-                continue;
-            }
+                if (!ignoreWake && WakeRequested?.Invoke() == true)
+                {
+                    // Leave the buffer intact so the caller can resume the draft after
+                    // handling the event that woke us.
+                    return new LineRead(LineReadStatus.Interrupted, string.Empty);
+                }
 
-            ConsoleKeyInfo key;
-            try
-            {
-                key = _input.ReadKey(intercept: true);
-            }
-            catch (IOException)
-            {
-                return new LineRead(LineReadStatus.Eof, string.Empty);
-            }
+                if (!_input.KeyAvailable)
+                {
+                    _input.Delay(PollMilliseconds);
+                    continue;
+                }
 
-            var result = HandleKey(key, prompt, complete);
-            if (result is not null)
-                return result.Value;
+                ConsoleKeyInfo key;
+                try
+                {
+                    key = _input.ReadKey(intercept: true);
+                }
+                catch (IOException)
+                {
+                    return new LineRead(LineReadStatus.Eof, string.Empty);
+                }
+
+                var result = HandleKey(key, prompt, complete);
+                if (result is not null)
+                    return result.Value;
+            }
+        }
+        finally
+        {
+            IsReading = false;
         }
     }
 
@@ -715,15 +741,23 @@ public sealed class LineEditor : IDisposable, IPrompt
 
     private LineRead ReadPlain()
     {
-        _out.Write(_theme.Prompt);
-        _out.Flush();
+        IsReading = true;
+        try
+        {
+            _out.Write(_theme.Prompt);
+            _out.Flush();
 
-        var line = Console.ReadLine();
-        _out.WriteLine();
+            var line = Console.ReadLine();
+            _out.WriteLine();
 
-        return line is null
-            ? new LineRead(LineReadStatus.Eof, string.Empty)
-            : new LineRead(LineReadStatus.Submitted, line);
+            return line is null
+                ? new LineRead(LineReadStatus.Eof, string.Empty)
+                : new LineRead(LineReadStatus.Submitted, line);
+        }
+        finally
+        {
+            IsReading = false;
+        }
     }
 
     public void Dispose()

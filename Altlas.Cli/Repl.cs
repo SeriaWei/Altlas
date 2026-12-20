@@ -328,7 +328,9 @@ public sealed class Repl : IDisposable
             {
                 while (!cts.Token.IsCancellationRequested)
                 {
-                    if (Console.KeyAvailable)
+                    // A command-approval prompt read by a running tool owns the keyboard;
+                    // consuming its keys here would swallow the user's answer.
+                    if (!_editor.IsReading && Console.KeyAvailable)
                     {
                         var key = Console.ReadKey(intercept: true);
                         if (key.Key == ConsoleKey.Escape)

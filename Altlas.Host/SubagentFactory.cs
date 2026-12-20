@@ -185,7 +185,10 @@ public sealed class SubagentFactory
 
                 // Tool traffic flows to two places: the session (persisted history and
                 // display transcript) and the task (live events for UI observers).
-                var guard = new ToolGuard();
+                // Subagents share the workspace: the heuristic sandbox still checks their
+                // commands, but there is no interactive prompt on a background worker, so a
+                // flagged command is denied with an explanatory error instead of prompting.
+                var guard = new ToolGuard(workspace: _workspace);
                 guard.AddObserver(new TaskTrafficObserver(task, session));
 
                 engine = new AgentEngine(

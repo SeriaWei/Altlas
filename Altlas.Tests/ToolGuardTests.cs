@@ -8,7 +8,7 @@ namespace Altlas.Tests;
 
 /// <summary>
 /// Tool classification and the guard that snapshots files before they are touched.
-/// Tools run without confirmation, so these tests focus on classification, observer
+/// File tools run without confirmation, so these tests focus on classification, observer
 /// notification and reversibility.
 /// </summary>
 public class ToolPolicyTests

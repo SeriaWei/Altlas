@@ -14,7 +14,7 @@ A general-purpose AI Agent CLI built on .NET 10, C#, and Microsoft Agent Framewo
 - **Custom Headers** — Inject arbitrary HTTP headers per model (for proxies, auth, etc.)
 - **Streaming Answer + Thinking** — Both reasoning and the final answer stream to the console as they arrive
 - **Formatted Console UI** — Spectre.Console panels and tables, incremental Markdown rendering, colored tool lines, idle spinner
-- **No Confirmation Prompts** — Tools run straight away; `/undo` makes a turn reversible
+- **Command Confirmation** — Shell commands that may touch files outside the working directory are checked heuristically and ask for confirmation; file tools still run straight away and `/undo` makes a turn reversible
 - **Undo** — `/undo` restores the files a turn touched
 - **Session Persistence** — Sessions are saved per workspace under `~/.altlas/sessions/<workspace>`; resume with `/resume` or `--continue`
 - **File Logging** — One log file per session under `logs/` beside the executable, named `<sessionId>.log`, so several instances can run at once without clobbering each other's lines and a log always matches the session it describes; startup, turns, tool calls, shell commands, model retries, subagents and session I/O are all recorded, so a problem can be diagnosed after the fact (`--log-level debug` adds full tool traffic)
@@ -259,15 +259,33 @@ queue is bounded, and any I/O failure disables the sink instead of throwing. If 
 program directory is not writable (an installed build under `Program Files`), the logger
 falls back to `%LOCALAPPDATA%\Altlas\logs` and records why in `altlas-diagnostics.log`.
 
-## No Confirmation Prompts
+## Confirmation and Undo
 
-Tools run immediately — file writes, edits and shell commands are never gated behind a
-prompt, in interactive or piped runs alike.
+File writes, edits and patch tools run without prompting; every file they touch is
+snapshotted **before** it changes, and `/undo` restores the files from the last turn
+(up to 10 turns, 4 MB per turn).
 
-What keeps a run safe instead:
+Shell commands (`ExecuteCommand` and `StartBackgroundCommand`) are checked before they run:
 
-- Every file a mutating tool touches is snapshotted **before** it changes.
-- `/undo` restores the files from the last turn (up to 10 turns, 4 MB per turn).
+- Commands that only read, or that write/delete inside the working directory, run straight
+  away.
+- Commands that may write or delete **outside** the working directory — such as
+  `Remove-Item C:\Users\...`, `~`, a `cd ..` followed by a delete, or system-level commands
+  like `format`, `reg delete`, `sc delete` — pause and ask for confirmation (`y/N` in the
+  CLI, a confirmation dialog in the GUI).
+- Declining returns an `[ERROR] Command was not approved ...` result to the model so it can
+  adjust and show the user what it wanted to do.
+- Without a way to ask (piped stdin, or background subagents) flagged commands are blocked
+  instead of running unconfirmed.
+
+The check is a best-effort heuristic (commands, paths, redirections, simple variables,
+`cd`, nested `cmd /c` / `bash -c` / PowerShell `-EncodedCommand` / `Invoke-Expression`, and
+script blocks), not an OS sandbox: it cannot see what external programs such as Python or
+compiled tools do internally. Treat it as protection against slips, not as a security
+boundary.
+
+What else keeps a run safe:
+
 - `ExecuteCommand` kills its whole process tree on timeout or cancellation.
 - Background commands keep running across turns, but Altlas kills them when it exits.
 - Tool lines name what is about to be acted on (a path, a command, a task id) and what came back, so you can audit after the fact without wading through file contents.
@@ -287,8 +305,9 @@ What keeps a run safe instead:
 > and `ReadFile src/a.cs` omits a default `offset`. Full arguments are still recorded —
 > `--log-level debug` logs every tool request with complete arguments and results.
 
-> Because nothing asks, a piped run (`altlas -p "..."`) can modify your workspace.
-> Point `-c` at a scratch directory when running unattended.
+> In a piped run (`altlas -p "..."`) there is no terminal to confirm on, so flagged commands
+> are blocked rather than run; file tools can still modify your workspace. Point `-c` at a
+> scratch directory when running unattended.
 
 ## Sessions
 
@@ -315,7 +334,7 @@ Resume with `/resume <id>` inside Altlas, `--resume <id>`, or `--continue` for t
 | `WriteFile` | Write content to a file (creates parent directories if needed) |
 | `EditFile` | Replace an exact string in a file (`path`, `oldString`, `newString`, optional `replaceAll`) |
 | `FilePatch` | Replace a 1-based inclusive line range (`path`, `startLine`, `endLine`, `newContent`) |
-| `ExecuteCommand` | Run shell commands; `timeoutSeconds` (default 60) |
+| `ExecuteCommand` | Run shell commands; `timeoutSeconds` (default 60); commands touching paths outside the working directory require confirmation |
 | `StartBackgroundCommand` | Start a command detached from the turn; returns a task id immediately |
 | `GetBackgroundCommandOutput` | Read a task's state and stdout/stderr; `tail` and `waitSeconds` narrow/block |
 | `ListBackgroundCommands` | List tracked tasks, newest first, with state and elapsed time |

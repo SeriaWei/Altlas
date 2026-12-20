@@ -41,7 +41,8 @@ public sealed class AgentRuntime : IDisposable
         IToolObserver? toolObserver = null,
         Action<RateLimitRetryInfo>? onRateLimitRetry = null,
         string? sessionId = null,
-        SessionStore? store = null)
+        SessionStore? store = null,
+        ICommandApproval? commandApproval = null)
     {
         Config = config;
         ConfigLocation = configLocation;
@@ -67,8 +68,9 @@ public sealed class AgentRuntime : IDisposable
         _snapshots = new FileSnapshotStore();
         _store = store ?? new SessionStore(workspaceDirectory: Workspace.BaseWorkspace);
 
-        // Tools run without confirmation; snapshots make the turn reversible with /undo.
-        Guard = new ToolGuard(_snapshots, ResolvePath)
+        // Every file a mutating tool touches is snapshotted so /undo can restore it.
+        // Shell commands that the heuristic sandbox flags wait for user confirmation.
+        Guard = new ToolGuard(_snapshots, ResolvePath, Workspace, commandApproval)
             .AddObserver(_recorder)
             .AddObserver(_transcriptObserver);
 
@@ -121,6 +123,9 @@ public sealed class AgentRuntime : IDisposable
     public FileSnapshotStore Snapshots => _snapshots;
     public SessionStore Store => _store;
     public ToolGuard Guard { get; }
+
+    /// <summary>Sets the approval prompt used for sandbox-flagged shell commands.</summary>
+    public void SetCommandApproval(ICommandApproval? approval) => Guard.CommandApproval = approval;
 
     /// <summary>Tracks commands started with StartBackgroundCommand; killed on dispose.</summary>
     public BackgroundCommandManager Background { get; }

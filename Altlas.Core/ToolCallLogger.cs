@@ -38,15 +38,27 @@ public sealed class ToolCallLogger : DelegatingAIFunction
         AIFunctionArguments arguments,
         CancellationToken ct)
     {
-        // --- Notify observers and snapshot files before mutating them ---
+        // --- Notify observers, confirm flagged commands, snapshot files before mutating ---
         var callSummary = FormatCallSafe(ToolCallArguments.From(arguments));
+        var sw = Stopwatch.StartNew();
+
         if (_guard is not null)
-            await _guard.BeforeInvokeAsync(_tool.Name, callSummary, arguments, ct);
+        {
+            var denial = await _guard.BeforeInvokeAsync(_tool.Name, callSummary, arguments, ct);
+            if (denial is not null)
+            {
+                sw.Stop();
+                Report(_tool.Name, denial, denial, sw.Elapsed, ToolOutcome.Error);
+                return denial;
+            }
+        }
         else
+        {
             _onCall?.Invoke($"→ {_tool.Name}({callSummary})");
+        }
 
         // --- Invoke ---
-        var sw = Stopwatch.StartNew();
+        sw.Restart();
         object? result;
         try
         {

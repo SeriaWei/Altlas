@@ -5,24 +5,37 @@ namespace Altlas.Core;
 
 /// <summary>
 /// Everything that happens around a tool invocation but is not logging: file snapshots
-/// for <c>/undo</c> and notifying observers (the UI and the session history).
+/// for <c>/undo</c>, command-confirmation checks for shell tools, and notifying observers
+/// (the UI and the session history).
 ///
-/// Tools run without asking for confirmation; <see cref="FileSnapshotStore"/> is what
-/// makes a turn reversible with <c>/undo</c>.
+/// File tools run without asking for confirmation; <see cref="FileSnapshotStore"/> is what
+/// makes a turn reversible with <c>/undo</c>. Shell commands flagged by the heuristic
+/// sandbox pause for <see cref="ICommandApproval"/>.
 /// </summary>
 public sealed class ToolGuard
 {
     private readonly FileSnapshotStore? _snapshots;
     private readonly Func<string, string>? _pathResolver;
+    private readonly WorkspaceContext? _workspace;
     private readonly List<IToolObserver> _observers = new();
 
     public ToolGuard(
         FileSnapshotStore? snapshots = null,
-        Func<string, string>? pathResolver = null)
+        Func<string, string>? pathResolver = null,
+        WorkspaceContext? workspace = null,
+        ICommandApproval? commandApproval = null)
     {
         _snapshots = snapshots;
         _pathResolver = pathResolver;
+        _workspace = workspace;
+        CommandApproval = commandApproval;
     }
+
+    /// <summary>
+    /// Asks the user to approve shell commands that the heuristic sandbox flags. When
+    /// null, a flagged command is denied instead of running unconfirmed.
+    /// </summary>
+    public ICommandApproval? CommandApproval { get; set; }
 
     /// <summary>Registers an observer (the UI shows it, the engine records it).</summary>
     /// <remarks>
@@ -40,11 +53,16 @@ public sealed class ToolGuard
     }
 
     /// <summary>
-    /// Runs before a tool invocation: notifies observers and snapshots the files the
-    /// call is about to touch so <c>/undo</c> can restore them. The display
+    /// Runs before a tool invocation: notifies observers, asks the user to confirm shell
+    /// commands that the heuristic sandbox flags, and snapshots the files the call is
+    /// about to touch so <c>/undo</c> can restore them. The display
     /// <paramref name="summary"/> is supplied by the tool's own call formatting.
     /// </summary>
-    public Task BeforeInvokeAsync(
+    /// <returns>
+    /// Null when the invocation may proceed; otherwise the <c>[ERROR]</c> result text to
+    /// return to the model without running the tool.
+    /// </returns>
+    public async Task<string?> BeforeInvokeAsync(
         string toolName,
         string summary,
         AIFunctionArguments? arguments,
@@ -59,6 +77,10 @@ public sealed class ToolGuard
         foreach (var observer in _observers)
             observer.OnCall(new ToolCallInfo(toolName, summary, dictionary));
 
+        var denial = await CheckCommandAsync(toolName, dictionary, ct);
+        if (denial is not null)
+            return denial;
+
         if (_snapshots is not null)
         {
             foreach (var path in ToolPolicy.ExtractPaths(arguments))
@@ -69,7 +91,86 @@ public sealed class ToolGuard
             }
         }
 
-        return Task.CompletedTask;
+        return null;
+    }
+
+    /// <summary>
+    /// Checks shell-command tools against the heuristic sandbox and asks for user
+    /// confirmation when the command may write or delete outside the workspace.
+    /// </summary>
+    private async Task<string?> CheckCommandAsync(
+        string toolName,
+        IReadOnlyDictionary<string, object?> dictionary,
+        CancellationToken ct)
+    {
+        if (_workspace is null)
+            return null;
+
+        if (!toolName.Equals("ExecuteCommand", StringComparison.OrdinalIgnoreCase) &&
+            !toolName.Equals("StartBackgroundCommand", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        if (!dictionary.TryGetValue("command", out var raw) ||
+            ToolArguments.AsString(raw) is not { Length: > 0 } command)
+        {
+            return null;
+        }
+
+        var check = CommandSafetyAnalyzer.Analyze(command, _workspace);
+        if (!check.RequiresConfirmation)
+            return null;
+
+        var request = new CommandApprovalRequest(
+            toolName,
+            command,
+            _workspace.CurrentDirectory,
+            check.Reasons);
+
+        var approval = CommandApproval;
+        var reason = approval is null
+            ? "Interactive confirmation is not available for this command."
+            : null;
+
+        if (approval is not null)
+        {
+            try
+            {
+                var decision = await approval.RequestAsync(request, ct);
+                if (decision.Approved)
+                {
+                    Log.Info("sandbox",
+                        $"User approved {toolName}: {LogFormatter.OneLine(Truncate(command, 300))} | " +
+                        $"reasons: {string.Join(" ", check.Reasons)}");
+                    return null;
+                }
+
+                reason = decision.Reason ?? "The user denied the command.";
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                Log.Warning("sandbox", $"Confirmation prompt failed: {ex.Message}");
+                reason = $"Confirmation could not be completed: {ex.Message}";
+            }
+        }
+
+        Log.Warning("sandbox",
+            $"Blocked {toolName}: {LogFormatter.OneLine(Truncate(command, 300))} | " +
+            $"reasons: {string.Join(" ", check.Reasons)} | {reason}");
+
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine($"[ERROR] Command was not approved: {reason}");
+        sb.AppendLine($"Working directory: {_workspace.CurrentDirectory}");
+        sb.AppendLine("Why confirmation was required:");
+        foreach (var item in check.Reasons)
+            sb.AppendLine($"  - {item}");
+        sb.Append($"Command: {Truncate(command, 1000)}");
+        return sb.ToString();
     }
 
     /// <summary>Notifies observers that a tool finished.</summary>

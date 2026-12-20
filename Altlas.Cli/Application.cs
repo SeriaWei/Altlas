@@ -162,7 +162,8 @@ public static class Application
                 // remaining seconds on one live line instead of letting the turn look
                 // frozen until the provider finally answers (or gives up).
                 onRateLimitRetry: info => renderer.RateLimitRetry(info),
-                sessionId: sessionId);
+                sessionId: sessionId,
+                commandApproval: new CliCommandApproval(renderer, editor));
         }
         catch (Exception ex) when (ex is InvalidOperationException or System.Net.Http.HttpRequestException)
         {
@@ -247,7 +248,7 @@ public static class Application
         {
             Log.Info("app", "Standard input is not a terminal; reading commands from stdin");
             renderer.Warn("Standard input is not a terminal; reading commands from stdin.");
-            renderer.Info("Tools run without confirmation; /undo reverts file changes.");
+            renderer.Info("Shell commands that need confirmation will be blocked on non-interactive input; /undo reverts file changes.");
         }
 
         var code = await repl.RunAsync();

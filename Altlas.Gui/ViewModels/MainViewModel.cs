@@ -12,7 +12,7 @@ using Microsoft.Extensions.AI;
 
 namespace Altlas.Gui.ViewModels;
 
-public partial class MainViewModel : ObservableObject, IDisposable
+public partial class MainViewModel : ObservableObject, ICommandApproval, IDisposable
 {
     private readonly AgentSessionService? _service;
 
@@ -28,6 +28,18 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private SystemMessageItem? _retryCountdownItem;
     private RateLimitRetryInfo? _retryCountdownInfo;
     private bool _disposed;
+    private TaskCompletionSource<CommandApprovalResult>? _approvalTcs;
+
+    // Command-approval dialog state. Raised from a worker thread while a turn is running;
+    // the UI shows the overlay until the user clicks Approve or Deny.
+    [ObservableProperty]
+    private bool _isApprovalPending;
+
+    [ObservableProperty]
+    private string _approvalCommand = string.Empty;
+
+    [ObservableProperty]
+    private string _approvalReasons = string.Empty;
 
     // Completed subagent results and mid-run help requests waiting to be injected into
     // the main conversation. Delivery starts a new turn, so it is deferred while a turn
@@ -214,6 +226,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
         s.SubagentNotified += OnSubagentNotified;
         s.TurnStarted += OnTurnStarted;
         s.TurnEnded += OnTurnEnded;
+
+        // Risky shell commands pause here until the user approves or denies them.
+        s.Runtime.SetCommandApproval(this);
 
         // Streaming commit: batch draft -> bound property ~25x/s so long answers stay smooth.
         _flushTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
@@ -649,6 +664,67 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     [RelayCommand]
     private void Stop() => _service?.CancelTurn();
+
+    // ------------------------------------------------------- command approval
+
+    /// <summary>
+    /// Called by the tool guard from a worker thread when a shell command may touch files
+    /// outside the working directory. Posts the dialog to the UI thread and waits for the
+    /// user's answer or cancellation.
+    /// </summary>
+    public Task<CommandApprovalResult> RequestAsync(CommandApprovalRequest request, CancellationToken ct = default)
+    {
+        if (_disposed)
+            return Task.FromResult(CommandApprovalResult.Deny("The application is closing."));
+
+        var tcs = new TaskCompletionSource<CommandApprovalResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_disposed)
+            {
+                tcs.TrySetResult(CommandApprovalResult.Deny("The application is closing."));
+                return;
+            }
+
+            _approvalTcs?.TrySetResult(CommandApprovalResult.Deny("Superseded by another approval prompt."));
+            _approvalTcs = tcs;
+            ApprovalCommand = request.Command;
+            ApprovalReasons = string.Join("\n", request.Reasons);
+            IsApprovalPending = true;
+        });
+
+        if (ct.CanBeCanceled)
+        {
+            var registration = ct.Register(() => Dispatcher.UIThread.Post(() =>
+            {
+                if (!ReferenceEquals(_approvalTcs, tcs))
+                    return;
+
+                CloseApproval(CommandApprovalResult.Deny("Confirmation was cancelled."));
+            }));
+
+            _ = tcs.Task.ContinueWith(_ => registration.Dispose(), TaskScheduler.Default);
+        }
+
+        return tcs.Task;
+    }
+
+    [RelayCommand]
+    private void ApproveApproval() => CloseApproval(CommandApprovalResult.Allow);
+
+    [RelayCommand]
+    private void DenyApproval() => CloseApproval(CommandApprovalResult.Deny("The user denied the command."));
+
+    private void CloseApproval(CommandApprovalResult result)
+    {
+        var tcs = _approvalTcs;
+        _approvalTcs = null;
+        IsApprovalPending = false;
+        ApprovalCommand = string.Empty;
+        ApprovalReasons = string.Empty;
+        tcs?.TrySetResult(result);
+    }
 
     [RelayCommand]
     private void NewSession()
@@ -1395,6 +1471,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public void Dispose()
     {
         _disposed = true;
+        CloseApproval(CommandApprovalResult.Deny("The application is closing."));
         _flushTimer?.Stop();
         _statusTimer?.Stop();
         FinishRetryCountdown();

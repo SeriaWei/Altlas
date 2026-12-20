@@ -54,6 +54,8 @@ public sealed class SpectreRenderer : IRenderer
     private bool _thinkingActive;
     private bool _answerActive;
     private bool _disposed;
+    private int _promptDepth;
+    private string? _savedSpinnerLabel;
 
     /// <param name="timeProvider">
     /// Clock and timer source for the rate-limit countdown; defaults to the system clock.
@@ -165,6 +167,55 @@ public sealed class SpectreRenderer : IRenderer
         StopSpinner();
 
         Flush();
+    }
+
+    public IDisposable BeginPrompt()
+    {
+        lock (_gate)
+        {
+            if (_promptDepth == 0)
+            {
+                _savedSpinnerLabel = _spinnerLabel;
+                _spinnerLabel = null;
+                ClearSpinnerLocked();
+                FinalizeRateLimitLocked();
+                _lastActivityUtc = DateTime.UtcNow;
+            }
+
+            _promptDepth++;
+        }
+
+        return new PromptScope(this);
+    }
+
+    private void EndPrompt()
+    {
+        lock (_gate)
+        {
+            if (_promptDepth <= 0)
+                return;
+
+            _promptDepth--;
+            if (_promptDepth == 0)
+            {
+                _spinnerLabel = _savedSpinnerLabel;
+                _savedSpinnerLabel = null;
+                _lastActivityUtc = DateTime.UtcNow;
+            }
+        }
+    }
+
+    private sealed class PromptScope : IDisposable
+    {
+        private SpectreRenderer? _owner;
+
+        public PromptScope(SpectreRenderer owner) => _owner = owner;
+
+        public void Dispose()
+        {
+            var owner = Interlocked.Exchange(ref _owner, null);
+            owner?.EndPrompt();
+        }
     }
 
     public void ThinkingStarted()
@@ -542,7 +593,7 @@ public sealed class SpectreRenderer : IRenderer
 
                 lock (_gate)
                 {
-                    if (_spinnerLabel is null)
+                    if (_spinnerLabel is null || _promptDepth > 0)
                         continue;
 
                     if ((DateTime.UtcNow - _lastActivityUtc).TotalMilliseconds < IdleThresholdMs)
