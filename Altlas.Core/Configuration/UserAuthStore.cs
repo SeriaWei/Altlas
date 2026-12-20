@@ -70,12 +70,12 @@ public sealed class UserAuthStore
     public bool IsLoaded => SourcePath is not null;
 
     /// <summary>
-    /// Default auth file path: <c>&lt;user profile&gt;/.altlas/auth.json</c>.
+    /// Default auth file path: <c>&lt;user profile&gt;/.altlas/auth.json</c>, or the same file
+    /// under <see cref="AltlasPaths.HomeVariable"/> when that variable relocates the user
+    /// directory. Computed per call so the variable is honoured whenever it is set, rather
+    /// than frozen at type initialization.
     /// </summary>
-    public static string DefaultPath { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-        ".altlas",
-        "auth.json");
+    public static string DefaultPath => AltlasPaths.Category("auth.json");
 
     /// <summary>
     /// Resolves which file to read: explicit path, then <c>ALTLAS_AUTH_PATH</c>,

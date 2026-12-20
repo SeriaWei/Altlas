@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Configuration;
+using Altlas.Core;
 using Altlas.Core.Configuration;
 using Altlas.Core.Logging;
 
@@ -23,14 +24,7 @@ public static class ConfigLocator
     public static string UserConfigPath => Path.Combine(UserDirectory(), "config.json");
 
     /// <summary>Directory holding user-level state (<c>~/.altlas</c>).</summary>
-    public static string UserDirectory()
-    {
-        var home = Environment.GetEnvironmentVariable("ALTLAS_HOME");
-        if (string.IsNullOrWhiteSpace(home))
-            home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-
-        return Path.Combine(home, ".altlas");
-    }
+    public static string UserDirectory() => AltlasPaths.Root;
 
     /// <summary>
     /// Resolves the configuration file. Returns null when nothing usable exists.

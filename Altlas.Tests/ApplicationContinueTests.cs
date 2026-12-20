@@ -10,7 +10,7 @@ namespace Altlas.Tests;
 /// Covers how the CLI resolves the session a run belongs to before logging starts, in
 /// particular the --continue fallback when the latest session cannot be loaded.
 /// </summary>
-[Collection(LoggerCollection.Name)]
+[Collection(ProcessGlobalCollection.Name)]
 public sealed class ApplicationContinueTests : IDisposable
 {
     private const string CorruptId = "20250101-000000-bad0";

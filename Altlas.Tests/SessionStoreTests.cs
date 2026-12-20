@@ -4,6 +4,7 @@ using Xunit;
 
 namespace Altlas.Tests;
 
+[Collection(ProcessGlobalCollection.Name)]
 public class SessionStoreTests : IDisposable
 {
     private readonly TempDirectory _directory;
@@ -100,7 +101,11 @@ public class SessionStoreTests : IDisposable
     [Fact]
     public void Save_UnderEncodedWorkspaceDirectory()
     {
-        var store = new SessionStore(workspaceDirectory: @"D:\Projects\Altlas");
+        // Real directories under the throwaway home, so saving stays inside the test process
+        // while the test still covers the default (workspace-partitioned) layout end to end.
+        var workspace = Path.Combine(TestEnvironment.ThrowawayHome, "Projects", "Altlas");
+        var store = new SessionStore(workspaceDirectory: workspace);
+
         var session = new SessionManager();
         session.AddUserMessage("hello");
 
@@ -112,8 +117,8 @@ public class SessionStoreTests : IDisposable
     [Fact]
     public void Workspaces_ArePartitioned()
     {
-        var first = new SessionStore(workspaceDirectory: @"D:\Projects\A");
-        var second = new SessionStore(workspaceDirectory: @"D:\Projects\B");
+        var first = new SessionStore(workspaceDirectory: Path.Combine(TestEnvironment.ThrowawayHome, "Projects", "A"));
+        var second = new SessionStore(workspaceDirectory: Path.Combine(TestEnvironment.ThrowawayHome, "Projects", "B"));
 
         Assert.NotEqual(first.DirectoryPath, second.DirectoryPath);
 

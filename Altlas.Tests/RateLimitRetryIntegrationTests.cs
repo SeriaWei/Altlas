@@ -12,7 +12,7 @@ namespace Altlas.Tests;
 /// local endpoint that answers HTTP 429 must be retried by <see cref="RetryingChatClient"/>,
 /// and every retry must be announced through the callback the front ends render.
 /// </summary>
-[Collection(LoggerCollection.Name)]
+[Collection(ProcessGlobalCollection.Name)]
 public class RateLimitRetryIntegrationTests
 {
     /// <summary>A valid Chat Completions body, returned once the quota window "resets".</summary>

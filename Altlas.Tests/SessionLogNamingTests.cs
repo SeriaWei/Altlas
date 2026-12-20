@@ -10,7 +10,7 @@ namespace Altlas.Tests;
 /// The log file is named after the session it describes, so a log and a session can be
 /// matched by name — including after the user starts a new conversation mid-run.
 /// </summary>
-[Collection(LoggerCollection.Name)]
+[Collection(ProcessGlobalCollection.Name)]
 public class SessionLogNamingTests : IDisposable
 {
     private readonly string _directory;

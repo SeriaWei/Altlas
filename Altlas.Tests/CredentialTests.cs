@@ -3,6 +3,7 @@ using Xunit;
 
 namespace Altlas.Tests;
 
+[Collection(ProcessGlobalCollection.Name)]
 public class SecretResolverTests
 {
     private static readonly Dictionary<string, string?> Vars = new()
@@ -141,6 +142,7 @@ public class SecretResolverTests
     }
 }
 
+[Collection(ProcessGlobalCollection.Name)]
 public class UserAuthStoreTests : IDisposable
 {
     private readonly string _dir;

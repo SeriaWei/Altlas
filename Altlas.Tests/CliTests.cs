@@ -154,7 +154,7 @@ public class CommandRegistryTests
     }
 }
 
-[Collection(LoggerCollection.Name)]
+[Collection(ProcessGlobalCollection.Name)]
 public class ConfigLocatorTests : IDisposable
 {
     private readonly TempDirectory _directory;

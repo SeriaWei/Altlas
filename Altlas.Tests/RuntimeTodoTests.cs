@@ -10,7 +10,7 @@ namespace Altlas.Tests;
 /// The runtime owns the plan and hands it to the tools, so a resumed session, a model
 /// switch and a new session all behave the way the front ends assume.
 /// </summary>
-[Collection(LoggerCollection.Name)]
+[Collection(ProcessGlobalCollection.Name)]
 public class RuntimeTodoTests
 {
     private const string OkBody =

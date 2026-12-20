@@ -7,7 +7,7 @@ namespace Altlas.Tests;
 /// Covers the file logger: daily per-run files, level filtering, retention pruning, and the rule
 /// that logging can never throw or block the caller.
 /// </summary>
-[Collection(LoggerCollection.Name)]
+[Collection(ProcessGlobalCollection.Name)]
 public sealed class LoggingTests : IDisposable
 {
     private readonly string _directory;

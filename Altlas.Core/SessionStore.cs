@@ -108,11 +108,7 @@ public sealed class SessionStore
 
     private static string BuildDirectory(string category, string? workspaceDirectory)
     {
-        var home = Environment.GetEnvironmentVariable("ALTLAS_HOME");
-        if (string.IsNullOrWhiteSpace(home))
-            home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-
-        var root = Path.Combine(home, ".altlas", category);
+        var root = AltlasPaths.Category(category);
         return workspaceDirectory is null
             ? root
             : Path.Combine(root, EncodeWorkspace(workspaceDirectory));

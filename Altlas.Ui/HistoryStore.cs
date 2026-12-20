@@ -1,3 +1,5 @@
+using Altlas.Core;
+
 namespace Altlas.Ui;
 
 /// <summary>
@@ -23,14 +25,7 @@ public sealed class HistoryStore
     /// <summary>All entries, oldest first.</summary>
     public IReadOnlyList<string> Entries => _entries;
 
-    public static string DefaultPath()
-    {
-        var home = Environment.GetEnvironmentVariable("ALTLAS_HOME");
-        if (string.IsNullOrWhiteSpace(home))
-            home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-
-        return Path.Combine(home, ".altlas", "history");
-    }
+    public static string DefaultPath() => AltlasPaths.Category("history");
 
     public void Load()
     {
