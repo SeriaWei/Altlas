@@ -63,6 +63,27 @@ public sealed class SessionStore
     private const int MaxSessions = 50;
 
     private readonly string _directory;
+    private readonly object _gate = new();
+    private readonly Dictionary<string, PersistedState> _states = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// What has already been appended to a session's file, so a save only writes the
+    /// delta instead of rewriting the whole conversation. Rebuilt by scanning the file
+    /// when this store has not seen it yet (a resume in a new process) or when the file
+    /// was changed outside the store.
+    /// </summary>
+    private sealed class PersistedState
+    {
+        public bool Exists;
+        public int MessageCount;
+        public int EventCount;
+        public string? CompactionKey;
+        public string? TodosKey;
+        public bool HeaderWritten;
+        public string? BaseWorkspace;
+        public string? CurrentDirectory;
+        public long FileLength;
+    }
 
     /// <param name="directory">Explicit session directory (tests); overrides the default.</param>
     /// <param name="workspaceDirectory">Workspace whose sessions are stored; encoded into the default directory.</param>
@@ -119,133 +140,362 @@ public sealed class SessionStore
         char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-';
 
     /// <summary>
-    /// Writes the session to disk and returns its id.
+    /// Writes the session to disk and returns its id. Only what changed since the last
+    /// save is appended to the JSONL file; the file is rewritten atomically only when it
+    /// does not exist yet or the in-memory session shrank below what the file holds.
     /// </summary>
     /// <param name="session">Session to persist.</param>
     /// <param name="id">Existing id to overwrite, or null to create a new one.</param>
     /// <param name="baseWorkspace">Base workspace to record, or null to omit the header.</param>
     /// <param name="currentDirectory">Working directory to record, or null to omit.</param>
+    /// <param name="checkpoint">
+    /// True for a mid-turn checkpoint: the appended lines are flushed to the OS but not
+    /// fsynced, since a killed process already keeps OS-buffered writes and checkpoints
+    /// happen after every tool call.
+    /// </param>
+    /// <param name="prune">False for checkpoints, which must not scan every session file.</param>
     /// <returns>The session id.</returns>
     public string Save(
         SessionManager session,
         string? id = null,
         string? baseWorkspace = null,
-        string? currentDirectory = null)
+        string? currentDirectory = null,
+        bool checkpoint = false,
+        bool prune = true)
     {
-        var sessionId = string.IsNullOrWhiteSpace(id) ? NewSessionId() : id!;
-        var now = DateTime.UtcNow;
-
-        System.IO.Directory.CreateDirectory(_directory);
-
-        var path = Path.Combine(_directory, sessionId + ".jsonl");
-        var created = File.Exists(path) ? File.GetCreationTimeUtc(path) : now;
-
-        var entries = session.OriginalHistory
-            .Select((message, index) => new SessionEntry(
-                index,
-                message.Role.Value,
-                SessionManager.Describe(message),
-                now,
-                Kind: "message",
-                Contents: BuildContents(message)))
-            .ToList();
-
-        // The compaction checkpoint is stored separately from the messages so the
-        // original history stays complete and the summary survives save/load.
-        var checkpoint = session.CompressionSummary is { Length: > 0 } summary
-            ? new SessionEntry(
-                0,
-                null,
-                null,
-                now,
-                Kind: "compaction",
-                Summary: summary,
-                ThroughIndex: session.CompactionThrough,
-                CompressionCount: session.CompressionCount)
-            : null;
-
-        // Display events are written after the model messages. They let a resumed session
-        // replay the live view (thinking blocks, tool cards, timings) instead of flattening
-        // rich content to text again.
-        var events = session.Transcript
-            .Select(ev => new SessionEntry(
-                0,
-                null,
-                ev.Text,
-                now,
-                Kind: "event",
-                Type: EventTypeName(ev.Kind),
-                ToolName: ev.ToolName,
-                Summary: ev.Summary,
-                ElapsedMs: ev.ElapsedMilliseconds,
-                Outcome: ev.Outcome.ToString(),
-                CallId: ev.CallId))
-            .ToList();
-
-        // The plan travels with the session: resuming must not silently lose the list the
-        // user was watching. Written as one entry, so a session has at most one plan.
-        var todoItems = session.Todos.Snapshot.Items;
-        var todos = todoItems.Count == 0
-            ? null
-            : new SessionEntry(
-                0,
-                null,
-                null,
-                now,
-                Kind: "todos",
-                Todos: todoItems
-                    .Select(item => new SessionTodo(
-                        item.Id,
-                        item.Content,
-                        TodoDisplay.StatusName(item.Status),
-                        item.ActiveForm))
-                    .ToList());
-
-        // Write to a temporary file and replace the previous version in one step. A crash
-        // mid-write then leaves the old session intact instead of a half-written file that
-        // would fail to load. The temporary name is unique so concurrent saves of the same
-        // session cannot clobber each other's staging file.
-        var temp = $"{path}.{Guid.NewGuid():N}.tmp";
-        using (var writer = new StreamWriter(temp, append: false, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false)))
+        lock (_gate)
         {
-            // The header records the directories so /resume can restore the working
-            // context. It is written first and skipped by the message/event readers.
-            if (baseWorkspace is not null || currentDirectory is not null)
+            var sessionId = string.IsNullOrWhiteSpace(id) ? NewSessionId() : id!;
+            var now = DateTime.UtcNow;
+
+            System.IO.Directory.CreateDirectory(_directory);
+
+            var path = Path.Combine(_directory, sessionId + ".jsonl");
+            var state = LoadState(sessionId, path);
+
+            var history = session.OriginalHistory;
+            var transcript = session.Transcript;
+            var todoItems = session.Todos.Snapshot.Items;
+            var todoEntries = ToStoredTodos(todoItems);
+            var todosKey = TodosKeyOf(todoEntries);
+            var summary = session.CompressionSummary is { Length: > 0 } s ? s : null;
+            var compactionKey = summary is null
+                ? null
+                : CompactionKeyOf(summary, session.CompactionThrough, session.CompressionCount);
+
+            // Appending only works while the in-memory session still contains everything
+            // the file already holds. History can shrink (Clear, Restore to an earlier
+            // state), and a save after that has to replace the file in one step instead.
+            var canAppend = state.Exists &&
+                history.Count >= state.MessageCount &&
+                transcript.Count >= state.EventCount;
+
+            var appended = 0;
+            var rewritten = !canAppend;
+
+            if (rewritten)
             {
-                var header = new SessionEntry(
-                    0,
-                    null,
-                    null,
-                    now,
-                    Kind: "session",
-                    BaseWorkspace: baseWorkspace,
-                    CurrentDirectory: currentDirectory,
-                    Version: 1);
-                writer.WriteLine(JsonSerializer.Serialize(header, JsonOptions));
+                WriteFull(session, path, now, baseWorkspace, currentDirectory);
+                state = new PersistedState
+                {
+                    Exists = true,
+                    MessageCount = history.Count,
+                    EventCount = transcript.Count,
+                    CompactionKey = compactionKey,
+                    TodosKey = todosKey,
+                    HeaderWritten = baseWorkspace is not null || currentDirectory is not null,
+                    BaseWorkspace = baseWorkspace,
+                    CurrentDirectory = currentDirectory,
+                    FileLength = new FileInfo(path).Length,
+                };
+                _states[sessionId] = state;
+            }
+            else
+            {
+                var entries = new List<SessionEntry>();
+
+                // Work on a copy so a failed write leaves the cached state untouched and
+                // the next save retries the same delta.
+                var next = new PersistedState
+                {
+                    Exists = true,
+                    MessageCount = state.MessageCount,
+                    EventCount = state.EventCount,
+                    CompactionKey = state.CompactionKey,
+                    TodosKey = state.TodosKey,
+                    HeaderWritten = state.HeaderWritten,
+                    BaseWorkspace = state.BaseWorkspace,
+                    CurrentDirectory = state.CurrentDirectory,
+                    FileLength = state.FileLength,
+                };
+
+                // The header is only re-appended when the recorded directories changed;
+                // the loader lets the last header win.
+                if ((next.BaseWorkspace != baseWorkspace || next.CurrentDirectory != currentDirectory) &&
+                    (baseWorkspace is not null || currentDirectory is not null || next.HeaderWritten))
+                {
+                    entries.Add(HeaderEntry(now, baseWorkspace, currentDirectory));
+                    next.BaseWorkspace = baseWorkspace;
+                    next.CurrentDirectory = currentDirectory;
+                    next.HeaderWritten = true;
+                }
+
+                for (var i = next.MessageCount; i < history.Count; i++)
+                    entries.Add(MessageEntry(history[i], i, now));
+
+                // Compaction is a snapshot entry: the last one in the file wins, so a new
+                // checkpoint (or clearing one) is an append rather than a rewrite.
+                if (compactionKey != next.CompactionKey)
+                {
+                    entries.Add(summary is null
+                        ? new SessionEntry(0, null, null, now, Kind: "compaction", ThroughIndex: 0, CompressionCount: 0)
+                        : CompactionEntry(summary, session.CompactionThrough, session.CompressionCount, now));
+                    next.CompactionKey = compactionKey;
+                }
+
+                // The plan travels with the session; only a changed plan is appended. An
+                // emptied plan writes an empty entry so a resume clears it too.
+                if (todosKey != next.TodosKey &&
+                    (todoEntries.Count > 0 || next.TodosKey is not null))
+                    entries.Add(TodosEntry(todoEntries, now));
+
+                next.TodosKey = todosKey;
+
+                for (var i = next.EventCount; i < transcript.Count; i++)
+                    entries.Add(EventEntry(transcript[i], now));
+
+                appended = entries.Count;
+                if (appended > 0)
+                    AppendLines(path, entries, flushToDisk: !checkpoint);
+
+                next.MessageCount = history.Count;
+                next.EventCount = transcript.Count;
+                next.FileLength = new FileInfo(path).Length;
+                _states[sessionId] = next;
             }
 
-            foreach (var entry in entries)
-                writer.WriteLine(JsonSerializer.Serialize(entry, JsonOptions));
-            if (checkpoint is not null)
-                writer.WriteLine(JsonSerializer.Serialize(checkpoint, JsonOptions));
-            if (todos is not null)
-                writer.WriteLine(JsonSerializer.Serialize(todos, JsonOptions));
-            foreach (var entry in events)
-                writer.WriteLine(JsonSerializer.Serialize(entry, JsonOptions));
+            if (prune)
+                PruneOldSessions(sessionId);
+
+            Log.Debug("session",
+                (rewritten
+                    ? $"Rewrote '{sessionId}' to '{path}'"
+                    : $"Appended {appended} entry(s) to '{sessionId}' at '{path}'") +
+                $": {history.Count} message(s)" +
+                (summary is null ? string.Empty : ", compaction checkpoint") +
+                (todoEntries.Count == 0 ? string.Empty : $", {todoEntries.Count} todo(s)") +
+                $", {transcript.Count} transcript event(s)");
+
+            return sessionId;
+        }
+    }
+
+    private PersistedState LoadState(string sessionId, string path)
+    {
+        if (!File.Exists(path))
+        {
+            _states.Remove(sessionId);
+            return new PersistedState { Exists = false };
+        }
+
+        // A length mismatch means the file changed outside the store (manual edit, another
+        // process, a crash mid-append): rescan it instead of trusting stale counts.
+        if (_states.TryGetValue(sessionId, out var cached) &&
+            new FileInfo(path).Length == cached.FileLength)
+            return cached;
+
+        return Scan(path);
+    }
+
+    /// <summary>
+    /// Derives what a session file already holds using the same rules as the loader, so a
+    /// resumed session continues appending exactly where the previous process stopped.
+    /// </summary>
+    private static PersistedState Scan(string path)
+    {
+        var state = new PersistedState { Exists = true };
+
+        try
+        {
+            foreach (var line in File.ReadLines(path))
+            {
+                if (line.Trim().Length == 0)
+                    continue;
+
+                SessionEntry? entry;
+                try
+                {
+                    entry = JsonSerializer.Deserialize<SessionEntry>(line, JsonOptions);
+                }
+                catch (JsonException)
+                {
+                    continue;
+                }
+
+                if (entry is null)
+                    continue;
+
+                if (string.Equals(entry.Kind, "session", StringComparison.OrdinalIgnoreCase))
+                {
+                    state.HeaderWritten = true;
+                    state.BaseWorkspace = entry.BaseWorkspace;
+                    state.CurrentDirectory = entry.CurrentDirectory;
+                }
+                else if (string.Equals(entry.Kind, "event", StringComparison.OrdinalIgnoreCase))
+                {
+                    state.EventCount++;
+                }
+                else if (string.Equals(entry.Kind, "compaction", StringComparison.OrdinalIgnoreCase))
+                {
+                    state.CompactionKey = string.IsNullOrWhiteSpace(entry.Summary)
+                        ? null
+                        : CompactionKeyOf(entry.Summary, entry.ThroughIndex ?? 0, entry.CompressionCount ?? 1);
+                }
+                else if (string.Equals(entry.Kind, "todos", StringComparison.OrdinalIgnoreCase))
+                {
+                    state.TodosKey = TodosKeyOf(ToStoredTodos(RebuildTodos(entry.Todos)));
+                }
+                else
+                {
+                    var hasContent = entry.Contents is { Count: > 0 };
+                    if (hasContent || !string.IsNullOrEmpty(entry.Text))
+                        state.MessageCount++;
+                }
+            }
+
+            state.FileLength = new FileInfo(path).Length;
+            return state;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Unreadable file: the next save falls back to a full rewrite.
+            return new PersistedState { Exists = false };
+        }
+    }
+
+    /// <summary>
+    /// Writes the whole session to a temporary file and replaces the target in one step.
+    /// A crash mid-write leaves the old session intact instead of a half-written file.
+    /// </summary>
+    private static void WriteFull(
+        SessionManager session,
+        string path,
+        DateTime now,
+        string? baseWorkspace,
+        string? currentDirectory)
+    {
+        var temp = $"{path}.{Guid.NewGuid():N}.tmp";
+
+        using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))
+        using (var writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)))
+        {
+            if (baseWorkspace is not null || currentDirectory is not null)
+                writer.WriteLine(JsonSerializer.Serialize(HeaderEntry(now, baseWorkspace, currentDirectory), JsonOptions));
+
+            for (var i = 0; i < session.OriginalHistory.Count; i++)
+                writer.WriteLine(JsonSerializer.Serialize(MessageEntry(session.OriginalHistory[i], i, now), JsonOptions));
+
+            if (session.CompressionSummary is { Length: > 0 } summary)
+                writer.WriteLine(JsonSerializer.Serialize(
+                    CompactionEntry(summary, session.CompactionThrough, session.CompressionCount, now), JsonOptions));
+
+            var todos = ToStoredTodos(session.Todos.Snapshot.Items);
+            if (todos.Count > 0)
+                writer.WriteLine(JsonSerializer.Serialize(TodosEntry(todos, now), JsonOptions));
+
+            foreach (var ev in session.Transcript)
+                writer.WriteLine(JsonSerializer.Serialize(EventEntry(ev, now), JsonOptions));
+
+            writer.Flush();
+            stream.Flush(flushToDisk: true);
         }
 
         Replace(temp, path);
-
-        PruneOldSessions(sessionId);
-
-        Log.Info("session",
-            $"Saved '{sessionId}' to '{path}': {entries.Count} message(s)" +
-            (checkpoint is null ? string.Empty : ", compaction checkpoint") +
-            (todoItems.Count == 0 ? string.Empty : $", {todoItems.Count} todo(s)") +
-            $", {events.Count} transcript event(s)");
-
-        return sessionId;
     }
+
+    /// <summary>
+    /// Appends entries to an existing session file. A torn line from a previous crash is
+    /// isolated with a newline first so the new entry does not get glued onto it.
+    /// </summary>
+    private static void AppendLines(string path, IReadOnlyList<SessionEntry> entries, bool flushToDisk)
+    {
+        if (entries.Count == 0)
+            return;
+
+        var needsNewline = false;
+        if (File.Exists(path) && new FileInfo(path).Length > 0)
+        {
+            using var probe = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            probe.Seek(-1, SeekOrigin.End);
+            needsNewline = probe.ReadByte() != '\n';
+        }
+
+        using var stream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read);
+        using var writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
+        if (needsNewline)
+            writer.Write('\n');
+
+        foreach (var entry in entries)
+            writer.WriteLine(JsonSerializer.Serialize(entry, JsonOptions));
+
+        writer.Flush();
+        if (flushToDisk)
+            stream.Flush(flushToDisk: true);
+    }
+
+    private static SessionEntry HeaderEntry(DateTime now, string? baseWorkspace, string? currentDirectory) =>
+        new(0, null, null, now,
+            Kind: "session",
+            BaseWorkspace: baseWorkspace,
+            CurrentDirectory: currentDirectory,
+            Version: 1);
+
+    private static SessionEntry MessageEntry(ChatMessage message, int index, DateTime now) =>
+        new(index,
+            message.Role.Value,
+            SessionManager.Describe(message),
+            now,
+            Kind: "message",
+            Contents: BuildContents(message));
+
+    private static SessionEntry CompactionEntry(string summary, int through, int count, DateTime now) =>
+        new(0, null, null, now,
+            Kind: "compaction",
+            Summary: summary,
+            ThroughIndex: through,
+            CompressionCount: count);
+
+    private static SessionEntry TodosEntry(List<SessionTodo> todos, DateTime now) =>
+        new(0, null, null, now, Kind: "todos", Todos: todos);
+
+    private static SessionEntry EventEntry(TranscriptEvent ev, DateTime now) =>
+        new(0,
+            null,
+            ev.Text,
+            now,
+            Kind: "event",
+            Type: EventTypeName(ev.Kind),
+            ToolName: ev.ToolName,
+            Summary: ev.Summary,
+            ElapsedMs: ev.ElapsedMilliseconds,
+            Outcome: ev.Outcome.ToString(),
+            CallId: ev.CallId);
+
+    private static List<SessionTodo> ToStoredTodos(IReadOnlyList<TodoItem> items) =>
+        items
+            .Select(item => new SessionTodo(
+                item.Id,
+                item.Content,
+                TodoDisplay.StatusName(item.Status),
+                item.ActiveForm))
+            .ToList();
+
+    private static string TodosKeyOf(List<SessionTodo> todos) =>
+        JsonSerializer.Serialize(todos, JsonOptions);
+
+    private static string CompactionKeyOf(string summary, int through, int count) =>
+        $"{through}|{count}|{summary}";
 
     /// <summary>
     /// Moves <paramref name="temp"/> over <paramref name="path"/>. Uses
@@ -448,22 +698,26 @@ public sealed class SessionStore
     /// <summary>Deletes a stored session.</summary>
     public bool Delete(string id)
     {
-        try
+        lock (_gate)
         {
-            var path = Path.Combine(_directory, id + ".jsonl");
-            if (!File.Exists(path))
-                return false;
+            try
+            {
+                var path = Path.Combine(_directory, id + ".jsonl");
+                if (!File.Exists(path))
+                    return false;
 
-            File.Delete(path);
-            return true;
-        }
-        catch (IOException)
-        {
-            return false;
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return false;
+                File.Delete(path);
+                _states.Remove(id);
+                return true;
+            }
+            catch (IOException)
+            {
+                return false;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return false;
+            }
         }
     }
 
@@ -477,6 +731,7 @@ public sealed class SessionStore
 
             var count = 0;
             string? title = null;
+            string? eventTitle = null;
             var compacted = false;
             string? baseWorkspace = null;
             string? currentDirectory = null;
@@ -509,7 +764,16 @@ public sealed class SessionStore
                 }
 
                 if (string.Equals(entry.Kind, "event", StringComparison.OrdinalIgnoreCase))
+                {
+                    // A session checkpointed mid-first-turn has no stored messages yet; its
+                    // title still has to identify the prompt in /resume, so fall back to
+                    // the first user transcript event.
+                    if (eventTitle is null &&
+                        string.Equals(entry.Type, "user", StringComparison.OrdinalIgnoreCase))
+                        eventTitle = TruncateTitle(entry.Text ?? string.Empty);
+
                     continue;
+                }
 
                 if (string.Equals(entry.Kind, "compaction", StringComparison.OrdinalIgnoreCase))
                 {
@@ -528,7 +792,7 @@ public sealed class SessionStore
             }
 
             return new SessionInfo(
-                name, file, created, updated, count, title ?? "(empty)", compacted,
+                name, file, created, updated, count, title ?? eventTitle ?? "(empty)", compacted,
                 baseWorkspace, currentDirectory);
         }
         catch (IOException)

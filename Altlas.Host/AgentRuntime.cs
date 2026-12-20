@@ -107,6 +107,10 @@ public sealed class AgentRuntime : IDisposable
         if (toolObserver is not null)
             Guard.AddObserver(toolObserver);
 
+        // Save after every tool result so a long turn that is killed mid-work still
+        // leaves the tool traffic it already produced on disk.
+        _transcriptObserver.OnToolResultRecorded = TryCheckpoint;
+
 
         SessionId = string.IsNullOrWhiteSpace(sessionId) ? StartSessionId() : AdoptSessionId(sessionId);
         Instructions = ComposeInstructions();
@@ -250,7 +254,8 @@ public sealed class AgentRuntime : IDisposable
             compactionChatClient: CompactionChatClient,
             extraReasoningFields: Provider.Compat?.ReasoningFields,
             agentSession: agentSession,
-            supportsReasoningSummary: string.Equals(Provider.Api, "openai-responses", StringComparison.OrdinalIgnoreCase));
+            supportsReasoningSummary: string.Equals(Provider.Api, "openai-responses", StringComparison.OrdinalIgnoreCase),
+            onCheckpoint: TryCheckpoint);
 
         engine.ThinkingEffort = Model.ThinkingEffort;
         engine.SupportedEfforts = Model.ThinkingEfforts;
@@ -448,13 +453,20 @@ public sealed class AgentRuntime : IDisposable
     }
 
     /// <summary>Persists the current session and returns its id.</summary>
-    public string SaveSession(string? id = null)
+    /// <param name="id">Explicit id to write, or null to reuse the current session id.</param>
+    /// <param name="checkpoint">
+    /// True for a mid-turn checkpoint (turn start, after a tool result). Those happen
+    /// many times per turn, so they log at Debug instead of spamming the log with saves.
+    /// </param>
+    public string SaveSession(string? id = null, bool checkpoint = false)
     {
         var saved = _store.Save(
             Session,
             id ?? SessionId,
             BaseWorkspace,
-            Workspace.CurrentDirectory);
+            Workspace.CurrentDirectory,
+            checkpoint: checkpoint,
+            prune: !checkpoint);
 
         // An explicit id overrides the one the session started with; the log follows it so
         // the two still agree on one name.
@@ -463,10 +475,35 @@ public sealed class AgentRuntime : IDisposable
 
         SessionId = saved;
 
-        Log.Info("runtime",
-            $"Session saved as '{SessionId}': {Session.OriginalHistory.Count} message(s), " +
-            $"cwd '{Workspace.CurrentDirectory}'");
+        if (checkpoint)
+            Log.Debug("runtime",
+                $"Session checkpoint '{SessionId}': {Session.OriginalHistory.Count} message(s), " +
+                $"{Session.Transcript.Count} transcript event(s)");
+        else
+            Log.Info("runtime",
+                $"Session saved as '{SessionId}': {Session.OriginalHistory.Count} message(s), " +
+                $"cwd '{Workspace.CurrentDirectory}'");
         return saved;
+    }
+
+    /// <summary>
+    /// Mid-turn persistence: called when a turn starts and after every tool result. A
+    /// failure is only logged, never propagated, so saving can never break a turn. When
+    /// there is nothing to record (no history and no transcript) it is a no-op.
+    /// </summary>
+    private void TryCheckpoint()
+    {
+        if (Session.OriginalHistory.Count == 0 && Session.Transcript.Count == 0)
+            return;
+
+        try
+        {
+            SaveSession(checkpoint: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log.Warning("runtime", $"Could not save the session checkpoint: {ex.Message}");
+        }
     }
 
     /// <summary>
@@ -550,8 +587,15 @@ public sealed class AgentRuntime : IDisposable
     {
         public SessionManager? Session { get; set; }
 
+        /// <summary>Invoked after a tool result is recorded, to checkpoint the session.</summary>
+        public Action? OnToolResultRecorded { get; set; }
+
         public void OnCall(ToolCallInfo call) => Session?.RecordToolCall(call);
 
-        public void OnResult(ToolResultInfo result) => Session?.RecordToolResult(result);
+        public void OnResult(ToolResultInfo result)
+        {
+            Session?.RecordToolResult(result);
+            OnToolResultRecorded?.Invoke();
+        }
     }
 }

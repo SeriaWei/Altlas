@@ -285,6 +285,100 @@ public class SessionStoreTests : IDisposable
         Assert.Null(loaded.CurrentDirectory);
     }
 
+    [Fact]
+    public void Save_AppendsOnlyNewEntries()
+    {
+        var store = new SessionStore(_directory.Path);
+        var session = new SessionManager();
+        session.AddUserMessage("first");
+
+        var id = store.Save(session, "growing");
+        var path = System.IO.Path.Combine(_directory.Path, id + ".jsonl");
+        var before = File.ReadAllLines(path);
+
+        session.AddAssistantMessage("second");
+        store.Save(session, "growing");
+
+        var after = File.ReadAllLines(path);
+        Assert.Equal(before, after.Take(before.Length).ToArray());
+        Assert.True(after.Length > before.Length);
+
+        var loaded = store.Load(id);
+        Assert.Equal(2, loaded!.OriginalHistory.Count);
+        Assert.Equal("second", loaded.OriginalHistory[1].Text);
+    }
+
+    [Fact]
+    public void Save_AfterTruncatedLastLine_IsolatesItAndKeepsNewData()
+    {
+        var store = new SessionStore(_directory.Path);
+        var session = new SessionManager();
+        session.AddUserMessage("first");
+        var id = store.Save(session, "torn");
+        var path = System.IO.Path.Combine(_directory.Path, id + ".jsonl");
+
+        // Simulate a crash mid-append: a partial JSON line with no trailing newline.
+        File.AppendAllText(path, "{\"Role\":\"assistant\",\"Te");
+
+        session.AddAssistantMessage("second");
+        store.Save(session, "torn");
+
+        var loaded = store.Load(id);
+        Assert.NotNull(loaded);
+        Assert.Equal(2, loaded!.OriginalHistory.Count);
+        Assert.Equal("second", loaded.OriginalHistory[1].Text);
+    }
+
+    [Fact]
+    public void Save_FromANewStoreInstance_ContinuesWithoutDuplicates()
+    {
+        var first = new SessionStore(_directory.Path);
+        var session = new SessionManager();
+        session.AddUserMessage("one");
+        session.AddAssistantMessage("two");
+        var id = first.Save(session, "resumed");
+
+        // New process: a fresh store and the session loaded back from disk.
+        var second = new SessionStore(_directory.Path);
+        var loaded = second.Load(id)!;
+        loaded.AppendHistory([new ChatMessage(ChatRole.User, "three")]);
+        second.Save(loaded, id);
+
+        var reloaded = second.Load(id)!;
+        Assert.Equal(3, reloaded.OriginalHistory.Count);
+        Assert.Equal("three", reloaded.OriginalHistory[2].Text);
+    }
+
+    [Fact]
+    public async Task Save_AppendsPlanAndCompactionUpdates_LastEntryWins()
+    {
+        var store = new SessionStore(_directory.Path);
+        var session = new SessionManager(compressionThreshold: 0.01, maxContextTokens: 400);
+
+        for (var i = 0; i < 8; i++)
+        {
+            session.AddUserMessage($"Question {i} " + new string('q', 120));
+            session.AddAssistantMessage($"Answer {i} " + new string('a', 120));
+        }
+
+        store.Save(session, "updated");
+
+        session.Todos.Add([new TodoInput("Plan A")]);
+        store.Save(session, "updated");
+
+        session.Todos.Clear();
+        store.Save(session, "updated");
+
+        await session.CompressAsync(new FixedChatClient("A compact summary of the earlier questions."));
+        store.Save(session, "updated");
+
+        var loaded = store.Load("updated")!;
+        Assert.True(loaded.IsCompressed);
+        Assert.Equal(session.CompactionThrough, loaded.CompactionThrough);
+        Assert.True(loaded.Todos.Snapshot.IsEmpty);
+        Assert.Equal(session.OriginalHistory.Count, loaded.OriginalHistory.Count);
+    }
+
     private sealed class FixedChatClient(string response) : IChatClient
     {
         public Task<ChatResponse> GetResponseAsync(

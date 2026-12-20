@@ -65,6 +65,7 @@ public class AgentEngine
     private readonly ToolGuard? _guard;
     private readonly Action<string>? _onText;
     private readonly Action<CompressionReport>? _onCompression;
+    private readonly Action? _onCheckpoint;
     private AgentSession? _agentSession;
 
     public SessionManager Session => _session;
@@ -134,7 +135,8 @@ public class AgentEngine
         IChatClient? compactionChatClient = null,
         IEnumerable<string>? extraReasoningFields = null,
         AgentSession? agentSession = null,
-        bool supportsReasoningSummary = false)
+        bool supportsReasoningSummary = false,
+        Action? onCheckpoint = null)
     {
         // Compaction may be configured to use a cheaper model; fall back to the active one.
         _rawChatClient = compactionChatClient ?? chatClient;
@@ -162,6 +164,7 @@ public class AgentEngine
             : new ThinkingRevealChatClient(_turnTracker, onThinking, extraReasoningFields);
         _onText = onText;
         _onCompression = onCompression;
+        _onCheckpoint = onCheckpoint;
 
         // Tool traffic is always recorded, even when no guard was supplied, so later
         // turns can see what the tools actually returned. The guard de-duplicates by
@@ -254,6 +257,26 @@ public class AgentEngine
     /// Sends a user message and runs the agent loop.
     /// Returns the final assistant response text.
     /// </summary>
+    /// <summary>
+    /// Asks the host to persist the session mid-turn (turn start, after each tool result).
+    /// Best effort: a failed checkpoint must never fail the turn, and the regular save at
+    /// the end of the turn still runs.
+    /// </summary>
+    private void Checkpoint()
+    {
+        if (_onCheckpoint is null)
+            return;
+
+        try
+        {
+            _onCheckpoint();
+        }
+        catch (Exception ex)
+        {
+            Log.Warning("engine", $"Session checkpoint failed: {ex.Message}");
+        }
+    }
+
     public async Task<string> RunAsync(string userMessage, CancellationToken ct = default)
     {
         var result = await RunTurnAsync(userMessage, ct);
@@ -301,8 +324,11 @@ public class AgentEngine
         _calibration.Reset();
 
         // The transcript records the prompt immediately; the model history is written by
-        // the history provider once the run completes.
+        // the history provider once the run completes. Persist right here so a crash or
+        // kill during a long first turn still leaves the prompt (and later tool traffic)
+        // recoverable instead of losing the whole session.
         _session.BeginTurn(transcriptText, transcriptKind);
+        Checkpoint();
 
         // One turn spans the whole prompt: what was asked, on which model, and how much of the
         // window is already used. Without this a failure midway leaves no way to tell what was
