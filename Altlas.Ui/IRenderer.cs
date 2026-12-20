@@ -83,6 +83,13 @@ public interface IRenderer : IDisposable
     /// <summary>Announces a tool invocation.</summary>
     void ToolCall(string toolName, string argumentSummary);
 
+    /// <summary>
+    /// Shows live progress for a tool call whose arguments are still streaming, before the
+    /// tool is invoked. Rendered as a single in-place line so the received line count
+    /// visibly increments; a real <see cref="ToolCall"/> replaces it.
+    /// </summary>
+    void ToolProgress(ToolProgressInfo progress);
+
     /// <summary>Reports a tool result.</summary>
     void ToolResult(string toolName, string summary, TimeSpan elapsed, ToolOutcome outcome);
 

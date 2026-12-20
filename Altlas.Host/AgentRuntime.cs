@@ -40,6 +40,7 @@ public sealed class AgentRuntime : IDisposable
         string workingDirectory,
         IToolObserver? toolObserver = null,
         Action<RateLimitRetryInfo>? onRateLimitRetry = null,
+        Action<ToolProgressInfo>? onToolProgress = null,
         string? sessionId = null,
         SessionStore? store = null,
         ICommandApproval? commandApproval = null,
@@ -83,6 +84,7 @@ public sealed class AgentRuntime : IDisposable
         _models = new ModelManager(config)
         {
             OnRateLimitRetry = onRateLimitRetry,
+            OnToolProgress = onToolProgress,
         };
 
         try

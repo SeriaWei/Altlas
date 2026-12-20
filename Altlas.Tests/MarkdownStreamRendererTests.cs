@@ -7,6 +7,41 @@ public class MarkdownStreamRendererTests
 {
     private const int Width = 78;
 
+    [Fact]
+    public void LivePreview_ShowsUnterminatedLineImmediately()
+    {
+        var capabilities = new ConsoleCapabilities(true, Unicode: true, Interactive: false, Width, 24);
+        var writer = new StringWriter();
+        var renderer = new MarkdownStreamRenderer(
+            writer, new Theme(capabilities), ansi: true, width: Width, dim: true, live: true);
+
+        renderer.Write("partial thought");
+
+        Assert.Contains("partial thought", writer.ToString());
+
+        renderer.Write(" continues\n");
+        renderer.Flush();
+
+        var text = Ansi.Strip(writer.ToString());
+        Assert.Contains("partial thought continues", text);
+    }
+
+    [Fact]
+    public void NonLiveRenderer_HoldsUnterminatedLineUntilFlush()
+    {
+        var capabilities = new ConsoleCapabilities(true, Unicode: true, Interactive: false, Width, 24);
+        var writer = new StringWriter();
+        var renderer = new MarkdownStreamRenderer(
+            writer, new Theme(capabilities), ansi: true, width: Width, dim: true);
+
+        renderer.Write("partial thought");
+
+        Assert.DoesNotContain("partial thought", writer.ToString());
+
+        renderer.Flush();
+        Assert.Contains("partial thought", writer.ToString());
+    }
+
     private static string Render(string chunk, bool ansi = false, int width = Width, bool unicode = false)
     {
         var capacities = new ConsoleCapabilities(ansi, unicode, Interactive: false, width, 24);

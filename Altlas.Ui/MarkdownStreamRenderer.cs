@@ -39,6 +39,15 @@ public sealed partial class MarkdownStreamRenderer
     private readonly bool _dim;
     private readonly int _width;
 
+    /// <summary>
+    /// When true, an unterminated line is drawn as a provisional one-row preview instead
+    /// of being held back. Used for reasoning: it streams token by token with few newlines,
+    /// so line-only rendering would make it appear in bursts.
+    /// </summary>
+    private readonly bool _live;
+
+    private bool _previewVisible;
+
     private readonly StringBuilder _pending = new();
     private readonly List<string> _table = new();
     private int[]? _tableAlignments;
@@ -57,13 +66,23 @@ public sealed partial class MarkdownStreamRenderer
     /// <param name="ansi">True when SGR escape sequences may be emitted.</param>
     /// <param name="width">Usable console width in cells; 0 or less disables wrapping.</param>
     /// <param name="dim">Renders the whole stream dim (used for the reasoning block).</param>
+    /// <param name="live">
+    /// Draws an unterminated line as a provisional preview as it arrives. Requires ANSI so
+    /// the preview can be erased when the line completes or grows.
+    /// </param>
     public MarkdownStreamRenderer(
-        TextWriter output, Theme theme, bool ansi, int width = DefaultWidth, bool dim = false)
+        TextWriter output,
+        Theme theme,
+        bool ansi,
+        int width = DefaultWidth,
+        bool dim = false,
+        bool live = false)
     {
         _out = output;
         _theme = theme;
         _ansi = ansi;
         _dim = dim;
+        _live = live && ansi;
         _width = width <= 0 ? 0 : Math.Max(MinWidth, width);
     }
 
@@ -78,7 +97,12 @@ public sealed partial class MarkdownStreamRenderer
         var text = _pending.ToString();
         var lastNewline = text.LastIndexOf('\n');
         if (lastNewline < 0)
+        {
+            DrawPreview();
             return;
+        }
+
+        ClearPreview();
 
         var complete = text[..lastNewline];
         _pending.Clear();
@@ -86,11 +110,15 @@ public sealed partial class MarkdownStreamRenderer
 
         foreach (var raw in SplitLines(complete))
             RenderLine(raw);
+
+        DrawPreview();
     }
 
     /// <summary>Emits whatever is still buffered (partial line, pending table, open fence).</summary>
     public void Flush()
     {
+        ClearPreview();
+
         if (_pending.Length > 0)
         {
             var line = _pending.ToString();
@@ -111,6 +139,80 @@ public sealed partial class MarkdownStreamRenderer
         _lastLineWasBlank = false;
 
         _out.Flush();
+    }
+
+    /// <summary>
+    /// Draws the buffered unterminated line as a single-row preview. It is capped to the
+    /// console width so the next redraw can always erase it with one carriage return.
+    /// </summary>
+    private void DrawPreview()
+    {
+        if (!_live || _pending.Length == 0 || _inFence || _table.Count > 0)
+            return;
+
+        var text = _pending.ToString().TrimEnd('\r');
+        if (text.Length == 0)
+            return;
+
+        if (_width > 0)
+        {
+            // Leave one cell free so an exactly-full preview cannot wrap the terminal and
+            // turn the next carriage return into a second row.
+            var budget = Math.Max(1, _width - 1);
+            if (DisplayWidth.Of(text) > budget)
+                text = "…" + Tail(text, Math.Max(0, budget - 1));
+        }
+
+        _out.Write('\r');
+        _out.Write(Ansi.ClearToEndOfLine);
+        _out.Write(_dim ? Ansi.Dim(text) : text);
+        _out.Flush();
+        _previewVisible = true;
+    }
+
+    /// <summary>
+    /// Last <paramref name="maxCells"/> columns of <paramref name="text"/>. A long
+    /// unterminated reasoning line keeps moving instead of freezing on its first lineful.
+    /// </summary>
+    private static string Tail(string text, int maxCells)
+    {
+        if (maxCells <= 0)
+            return string.Empty;
+
+        var runes = text.EnumerateRunes().ToList();
+        var used = 0;
+        var start = runes.Count;
+
+        for (var i = runes.Count - 1; i >= 0; i--)
+        {
+            var width = DisplayWidth.Of(runes[i]);
+            if (used + width > maxCells)
+                break;
+
+            used += width;
+            start = i;
+        }
+
+        if (start == 0)
+            return text;
+
+        var builder = new System.Text.StringBuilder();
+        for (var i = start; i < runes.Count; i++)
+            builder.Append(runes[i].ToString());
+
+        return builder.ToString();
+    }
+
+    /// <summary>Erases a provisional preview so the completed line can be rendered in its place.</summary>
+    private void ClearPreview()
+    {
+        if (!_previewVisible)
+            return;
+
+        _out.Write('\r');
+        _out.Write(Ansi.ClearToEndOfLine);
+        _out.Flush();
+        _previewVisible = false;
     }
 
     private static IEnumerable<string> SplitLines(string text)

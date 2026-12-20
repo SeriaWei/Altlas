@@ -52,6 +52,12 @@ public sealed class SpectreRenderer : IRenderer
     /// </summary>
     private int _rateLimitColumn;
 
+    /// <summary>True while the live tool-progress line is open (no newline yet).</summary>
+    private bool _toolProgressOpen;
+
+    /// <summary>Visible width of the tool-progress line, in physical terminal cells.</summary>
+    private int _toolProgressColumn;
+
     private bool _thinkingActive;
     private bool _answerActive;
     private bool _disposed;
@@ -83,7 +89,8 @@ public sealed class SpectreRenderer : IRenderer
         // the block still reads as an aside while lists and code inside it stay legible.
         var markdownWidth = Capabilities.Width;
         _markdown = new MarkdownStreamRenderer(_out, Theme, Capabilities.Ansi, markdownWidth);
-        _thinkingMarkdown = new MarkdownStreamRenderer(_out, Theme, Capabilities.Ansi, markdownWidth, dim: true);
+        _thinkingMarkdown = new MarkdownStreamRenderer(
+            _out, Theme, Capabilities.Ansi, markdownWidth, dim: true, live: true);
     }
 
     public ConsoleCapabilities Capabilities { get; }
@@ -166,6 +173,7 @@ public sealed class SpectreRenderer : IRenderer
         lock (_gate)
         {
             _spinnerLabel = null;
+            FinalizeToolProgressLocked();
             ClearSpinnerLocked();
         }
 
@@ -184,6 +192,7 @@ public sealed class SpectreRenderer : IRenderer
                 _spinnerLabel = null;
                 ClearSpinnerLocked();
                 FinalizeRateLimitLocked();
+                FinalizeToolProgressLocked();
                 _lastActivityUtc = DateTime.UtcNow;
             }
 
@@ -295,11 +304,91 @@ public sealed class SpectreRenderer : IRenderer
 
     // ------------------------------------------------------------------ tools
 
+    public void ToolProgress(ToolProgressInfo progress)
+    {
+        // A redrawing line only makes sense on a real ANSI terminal; redirected output
+        // and plain consoles keep the ordinary one-line tool call that follows.
+        if (!Capabilities.Ansi || !Capabilities.Interactive)
+            return;
+
+        lock (_gate)
+        {
+            if (_disposed)
+                return;
+
+            // The idle spinner and the rate-limit countdown own the same row; close them
+            // first so the progress line can never be drawn over.
+            FinalizeRateLimitLocked();
+            ClearSpinnerLocked();
+            _spinnerLabel = null;
+
+            if (!_toolProgressOpen)
+            {
+                // Any buffered answer or reasoning text must land before the line is reused.
+                if (_thinkingActive)
+                    _thinkingMarkdown.Flush();
+
+                if (_answerActive)
+                    _markdown.Flush();
+
+                if (!_out.AtLineStart)
+                    _out.WriteLine();
+
+                _toolProgressOpen = true;
+                _toolProgressColumn = 0;
+            }
+
+            var (plain, styled) = BuildToolProgress(progress);
+            var cells = DisplayWidth.Of(plain);
+
+            var line = new StringBuilder(styled.Length + 24);
+            line.Append('\r').Append(Ansi.ClearToEndOfLine).Append(styled);
+
+            // Pad a shrinking line so trailing digits from a larger count cannot remain
+            // on a console that ignores ESC[K.
+            if (cells < _toolProgressColumn)
+                line.Append(new string(' ', _toolProgressColumn - cells));
+
+            _out.Write(line.ToString());
+            _out.Flush();
+            _toolProgressColumn = cells;
+        }
+    }
+
+    private (string Plain, string Styled) BuildToolProgress(ToolProgressInfo progress)
+    {
+        var verb = progress.ToolName switch
+        {
+            "EditFile" => "Editing",
+            "WriteFile" => "Writing",
+            "FilePatch" => "Patching",
+            _ => "Calling",
+        };
+
+        var icon = Theme.ProgressIcon.TrimEnd();
+        var count = progress.Lines <= 0
+            ? Theme.Ellipsis
+            : $"{progress.Lines} line{(progress.Lines == 1 ? string.Empty : "s")}";
+
+        var subject = progress.Path ?? progress.ToolName;
+        var prefix = $"  {icon} {verb} ";
+        var suffix = $"{Theme.StatusSeparator}{count}";
+
+        var subjectWidth = Capabilities.Width - DisplayWidth.Of(prefix) - DisplayWidth.Of(suffix);
+        subject = subjectWidth <= 0 ? string.Empty : Theme.Truncate(subject, subjectWidth);
+
+        var plain = prefix + subject + suffix;
+        var styled = Capabilities.Ansi
+            ? $"  {Ansi.Dim(icon)} {Ansi.Dim(verb)} {Ansi.BoldCyan(subject)}{Ansi.Gray(Theme.StatusSeparator)}{Ansi.BoldYellow(count)}"
+            : plain;
+
+        return (plain, styled);
+    }
+
     public void ToolCall(string toolName, string argumentSummary)
     {
         ThinkingEnded();
         Activity(label: $"Running {toolName}");
-
         WriteIndent();
         WriteSpinnerSafe(() =>
         {
@@ -447,6 +536,7 @@ public sealed class SpectreRenderer : IRenderer
         lock (_gate)
         {
             FinalizeRateLimitLocked();
+            FinalizeToolProgressLocked();
             ClearSpinnerLocked();
             _lastActivityUtc = DateTime.UtcNow;
             if (label is not null)
@@ -575,6 +665,21 @@ public sealed class SpectreRenderer : IRenderer
         _rateLimitColumn = 0;
         _raw.Write(Environment.NewLine);
         _raw.Flush();
+    }
+
+    /// <summary>
+    /// Ends the live tool-progress line, if one is open, and leaves the cursor at the start
+    /// of the next row. Caller must hold the gate.
+    /// </summary>
+    private void FinalizeToolProgressLocked()
+    {
+        if (!_toolProgressOpen)
+            return;
+
+        _toolProgressOpen = false;
+        _toolProgressColumn = 0;
+        _out.WriteLine();
+        _out.Flush();
     }
 
     private void EnsureSpinner()

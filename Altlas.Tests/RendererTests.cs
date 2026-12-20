@@ -43,6 +43,29 @@ public class RendererTests
     }
 
     [Fact]
+    public void ToolProgress_DrawsLiveLineAndToolCallReplacesIt()
+    {
+        var writer = new StringWriter();
+        using var renderer = new SpectreRenderer(
+            new ConsoleCapabilities(Ansi: true, Unicode: true, Interactive: true, Width: 100, Height: 24),
+            writer);
+
+        renderer.TurnStarted();
+        renderer.ToolProgress(new ToolProgressInfo("EditFile", "src/a.cs", 1, Completed: false));
+        renderer.ToolProgress(new ToolProgressInfo("EditFile", "src/a.cs", 3, Completed: true));
+        renderer.ToolCall("EditFile", "src/a.cs");
+
+        var text = Ansi.Strip(writer.ToString());
+
+        var progress = text.IndexOf("3 lines", StringComparison.Ordinal);
+        var call = text.IndexOf("EditFile src/a.cs", StringComparison.Ordinal);
+
+        Assert.True(progress >= 0, "the live progress line was not drawn");
+        Assert.True(call > progress, "the real tool call must follow the progress line");
+        Assert.Contains("\n", text[progress..call]);
+    }
+
+    [Fact]
     public void ThinkingBlock_OpensAndCloses()
     {
         var (renderer, writer) = Create();

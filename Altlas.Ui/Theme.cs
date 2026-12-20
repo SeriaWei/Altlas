@@ -25,6 +25,8 @@ public sealed class Theme
     public string Accent => Unicode ? "⚡ " : "* ";
     /// <summary>Prefix of the live indicator shown at the prompt while background work runs.</summary>
     public string BusyIcon => Unicode ? "⏳ " : "* ";
+    /// <summary>Prefix of the live line that counts a streaming edit's received lines.</summary>
+    public string ProgressIcon => Unicode ? "✎ " : "* ";
     /// <summary>Separator between the parts of the live busy indicator.</summary>
     public string StatusSeparator => Unicode ? " · " : " | ";
     public string ThinkingOpen => Unicode ? "── thinking ──" : "-- thinking --";

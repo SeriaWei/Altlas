@@ -29,12 +29,17 @@ public static class ChatClientFactory
     /// <param name="onRetry">
     /// Invoked before each retry so the UI can show the wait instead of going silent.
     /// </param>
+    /// <param name="onToolProgress">
+    /// Invoked while a streaming tool call's arguments arrive, before the tool exists as a
+    /// complete call. Null disables the transport-level observer entirely.
+    /// </param>
     public static IChatClient CreateChatClient(
         ProviderConfig provider,
         ModelEntry model,
         int maxRetries = RetryingChatClient.DefaultMaxRetries,
         TimeSpan? baseDelay = null,
-        Action<RateLimitRetryInfo>? onRetry = null)
+        Action<RateLimitRetryInfo>? onRetry = null,
+        Action<ToolProgressInfo>? onToolProgress = null)
     {
         OpenAIClientOptions options = new();
 
@@ -57,6 +62,15 @@ public static class ChatClientFactory
         if (headers.Count > 0)
         {
             options.AddPolicy(new CustomHeaderPolicy(headers), PipelinePosition.PerTry);
+        }
+
+        // Tool calls arrive at the chat-client layer only as one complete call, so the
+        // live "N lines received" view has to be read from the raw SSE body. PerCall sees
+        // exactly one final response, with retries already resolved. The observer never
+        // alters the stream.
+        if (onToolProgress is not null)
+        {
+            options.AddPolicy(new ToolProgressPolicy(onToolProgress), PipelinePosition.PerCall);
         }
 
         OpenAIClient openAIClient;

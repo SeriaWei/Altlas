@@ -25,14 +25,21 @@ public sealed class ModelManager
     /// </summary>
     public Action<RateLimitRetryInfo>? OnRateLimitRetry { get; set; }
 
+    /// <summary>
+    /// Invoked while a streaming tool call's arguments arrive, before the tool is invoked.
+    /// Set before <see cref="Initialize"/>; may fire on a worker thread.
+    /// </summary>
+    public Action<ToolProgressInfo>? OnToolProgress { get; set; }
+
     /// <summary>Builds a client with the configured retry policy and notification hook.</summary>
-    private IChatClient BuildClient(ProviderConfig provider, ModelEntry model) =>
+    private IChatClient BuildClient(ProviderConfig provider, ModelEntry model, bool observeToolProgress = true) =>
         ChatClientFactory.CreateChatClient(
             provider,
             model,
             _config.EffectiveRateLimitMaxRetries,
             _config.EffectiveRateLimitBaseDelay,
-            OnRateLimitRetry);
+            OnRateLimitRetry,
+            observeToolProgress ? OnToolProgress : null);
 
     /// <summary>
     /// Logs the endpoint a client is about to be built for. The API key is never logged —
@@ -122,7 +129,7 @@ public sealed class ModelManager
         }
 
         LogClientTarget("Compaction client", resolved.Value.Provider, resolved.Value.Model);
-        return BuildClient(resolved.Value.Provider, resolved.Value.Model);
+        return BuildClient(resolved.Value.Provider, resolved.Value.Model, observeToolProgress: false);
     }
 
     /// <summary>

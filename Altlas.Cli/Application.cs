@@ -162,6 +162,7 @@ public static class Application
                 // remaining seconds on one live line instead of letting the turn look
                 // frozen until the provider finally answers (or gives up).
                 onRateLimitRetry: info => renderer.RateLimitRetry(info),
+                onToolProgress: info => renderer.ToolProgress(info),
                 sessionId: sessionId,
                 commandApproval: new CliCommandApproval(renderer, editor),
                 questionPrompt: new CliQuestionPrompt(renderer, editor));

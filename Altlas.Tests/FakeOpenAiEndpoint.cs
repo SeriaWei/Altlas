@@ -30,6 +30,18 @@ public sealed class FakeOpenAiEndpoint : IDisposable
     /// </summary>
     public bool Streaming { get; set; }
 
+    /// <summary>
+    /// Raw SSE body used when <see cref="Streaming"/> is set. Null keeps the default
+    /// single-text-delta stream.
+    /// </summary>
+    public string? StreamingBody { get; set; }
+
+    /// <summary>
+    /// Delay between SSE events when <see cref="StreamingBody"/> is set, so tests can
+    /// observe that data reaches the client before the whole response is written.
+    /// </summary>
+    public int StreamingEventDelayMs { get; set; }
+
     /// <summary>Headers of every request the server has received, oldest first.</summary>
     public IReadOnlyList<IReadOnlyDictionary<string, string>> RequestHeaders
     {
@@ -165,6 +177,28 @@ public sealed class FakeOpenAiEndpoint : IDisposable
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n" +
             "Cache-Control: no-cache\r\nConnection: close\r\n\r\n");
         await stream.WriteAsync(head, _cts.Token);
+
+        if (StreamingBody is { } bodyText)
+        {
+            if (StreamingEventDelayMs > 0)
+            {
+                var events = bodyText.Split("\n\n", StringSplitOptions.RemoveEmptyEntries);
+                foreach (var eventText in events)
+                {
+                    var bytes = Encoding.UTF8.GetBytes(eventText + "\n\n");
+                    await stream.WriteAsync(bytes, _cts.Token);
+                    await stream.FlushAsync(_cts.Token);
+                    await Task.Delay(StreamingEventDelayMs, _cts.Token);
+                }
+
+                return;
+            }
+
+            var custom = Encoding.UTF8.GetBytes(bodyText);
+            await stream.WriteAsync(custom, _cts.Token);
+            await stream.FlushAsync(_cts.Token);
+            return;
+        }
 
         const string chunk =
             """
