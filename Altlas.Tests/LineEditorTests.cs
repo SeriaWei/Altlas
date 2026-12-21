@@ -85,6 +85,19 @@ public class LineEditorTests
     }
 
     [Fact]
+    public void RawCarriageReturn_StillSubmits()
+    {
+        // With VT input enabled, Enter can arrive as a raw CR with no decoded ConsoleKey.
+        var input = new FakeConsoleInput().Add("hello\r");
+        var (editor, _, _) = Create(input);
+
+        var read = editor.Read("> ");
+
+        Assert.Equal(LineReadStatus.Submitted, read.Status);
+        Assert.Equal("hello", read.Text);
+    }
+
+    [Fact]
     public void Backspace_DeletesThePreviousCharacter()
     {
         var input = new FakeConsoleInput().Add("ab").Add(ConsoleKey.Backspace).Add("c").Add(ConsoleKey.Enter);
@@ -440,5 +453,231 @@ public class LineEditorTests
         var read = editor.Read("> ");
 
         Assert.Equal($"{longLine}\ntail", read.Text);
+    }
+
+    [Fact]
+    public void BracketedPaste_InsertsMultilineTextWithoutSubmitting()
+    {
+        var input = new FakeConsoleInput()
+            .Add("\x1b[200~first\nsecond\nthird\x1b[201~")
+            .Add(ConsoleKey.Enter);
+        var (editor, _, _) = Create(input);
+
+        var read = editor.Read("> ");
+
+        Assert.Equal(LineReadStatus.Submitted, read.Status);
+        Assert.Equal("first\nsecond\nthird", read.Text);
+    }
+
+    [Fact]
+    public void BracketedPaste_StripsATrailingNewline()
+    {
+        var input = new FakeConsoleInput()
+            .Add("\x1b[200~alpha\nbeta\n\x1b[201~")
+            .Add(ConsoleKey.Enter);
+        var (editor, _, _) = Create(input);
+
+        Assert.Equal("alpha\nbeta", editor.Read("> ").Text);
+    }
+
+    [Fact]
+    public void LargePaste_IsCollapsedInTheDisplayButExpandedOnSubmit()
+    {
+        var pasted = string.Join("\n", Enumerable.Range(1, 8).Select(i => $"line {i}"));
+        var input = new FakeConsoleInput()
+            .Add($"\x1b[200~{pasted}\x1b[201~")
+            .Add(ConsoleKey.Enter);
+        var (editor, writer, _) = Create(input);
+
+        var read = editor.Read("> ");
+
+        Assert.Equal(pasted, read.Text);
+        Assert.Contains("[Pasted 8 lines]", writer.ToString());
+    }
+
+    [Fact]
+    public void Backspace_DeletesACollapsedPasteAsOneUnit()
+    {
+        var pasted = string.Join("\n", Enumerable.Range(1, 7).Select(i => $"line {i}"));
+        var input = new FakeConsoleInput()
+            .Add($"\x1b[200~{pasted}\x1b[201~")
+            .Add(ConsoleKey.Backspace)
+            .Add("x")
+            .Add(ConsoleKey.Enter);
+        var (editor, _, _) = Create(input);
+
+        Assert.Equal("x", editor.Read("> ").Text);
+    }
+
+    [Fact]
+    public void Escape_DuringATurn_InterruptsInsteadOfCancellingTheLine()
+    {
+        var input = new FakeConsoleInput()
+            .Add("keep")
+            .Add(ConsoleKey.Escape)
+            .Add(" me")
+            .Add(ConsoleKey.Enter);
+        var (editor, _, _) = Create(input);
+        var interrupts = 0;
+        editor.TurnInterruptRequested = () =>
+        {
+            interrupts++;
+            return true;
+        };
+
+        var read = editor.Read("> ");
+
+        Assert.Equal(1, interrupts);
+        Assert.Equal("keep me", read.Text);
+    }
+
+    [Fact]
+    public void ScreenMode_DrawsCyanBordersAboveAndBelowTheInputBox()
+    {
+        var writer = new StringWriter();
+        var screen = new TerminalScreen(Caps, writer);
+        screen.Activate();
+
+        var input = new FakeConsoleInput().Add("hi").Add(ConsoleKey.Enter);
+        var editor = new LineEditor(Caps, new Theme(Caps), screen.Writer, input: input);
+        editor.AttachScreen(screen);
+
+        var read = editor.Read("> ");
+
+        Assert.Equal("hi", read.Text);
+        var text = writer.ToString();
+        Assert.DoesNotContain("\x1b[?1049h", text); // stay on the main screen for native scrollback/selection
+        Assert.Contains("\x1b[?2004h", text);
+        Assert.Contains("\x1b[36m" + new string('-', Caps.Width) + "\x1b[0m", text);
+        Assert.Contains("\x1b[1;25r", text); // 30 rows minus the 5-row box + footer
+        screen.Dispose();
+        Assert.Contains("\x1b[r", writer.ToString());
+    }
+
+    private sealed class BlockingConsoleInput : IConsoleInput
+    {
+        private readonly System.Collections.Concurrent.BlockingCollection<ConsoleKeyInfo> _keys = new();
+
+        public bool KeyAvailable => _keys.Count > 0;
+
+        public ConsoleKeyInfo ReadKey(bool intercept) =>
+            _keys.TryTake(out var key, Timeout.Infinite) ? key : throw new IOException("closed");
+
+        public void Delay(int milliseconds) => Thread.Sleep(milliseconds);
+
+        public void Add(string text)
+        {
+            foreach (var c in text)
+            {
+                var key = c is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z')
+                    ? (ConsoleKey)char.ToUpperInvariant(c)
+                    : ConsoleKey.NoName;
+                _keys.Add(new ConsoleKeyInfo(c, key, false, false, false));
+            }
+        }
+
+        public void AddKey(ConsoleKey key) =>
+            _keys.Add(new ConsoleKeyInfo('\0', key, false, false, false));
+    }
+
+    [Fact]
+    public async Task ModalPrompt_PreemptsTheNormalRead_AndTheHostCanResumeItsDraft()
+    {
+        var caps = new ConsoleCapabilities(Ansi: true, Unicode: false, Interactive: true, Width: 100, Height: 30);
+        var input = new BlockingConsoleInput();
+        var editor = new LineEditor(caps, new Theme(caps), new StringWriter(), input: input);
+
+        var normalTask = Task.Run(() => editor.Read("> "));
+        input.Add("draft");
+        Assert.True(SpinWait.SpinUntil(() => !normalTask.IsCompleted && editor.Draft == "draft", 2000));
+
+        var modalTask = Task.Run(() => editor.Read("allow? ", ignoreWake: true));
+        var interrupted = await normalTask;
+        Assert.Equal(LineReadStatus.Interrupted, interrupted.Status);
+        Assert.Equal("draft", editor.InterruptedDraft);
+
+        input.Add("y");
+        input.AddKey(ConsoleKey.Enter);
+        var modal = await modalTask;
+        Assert.Equal(LineReadStatus.Submitted, modal.Status);
+        Assert.Equal("y", modal.Text);
+
+        var resumedTask = Task.Run(() => editor.Read("> ", initialText: editor.InterruptedDraft));
+        input.AddKey(ConsoleKey.Enter);
+        var resumed = await resumedTask;
+        Assert.Equal(LineReadStatus.Submitted, resumed.Status);
+        Assert.Equal("draft", resumed.Text);
+    }
+
+    [Fact]
+    public void ScreenMode_MouseWheelScrollsTheTranscriptInsteadOfInputHistory()
+    {
+        var writer = new StringWriter();
+        var caps = new ConsoleCapabilities(Ansi: true, Unicode: false, Interactive: true, Width: 40, Height: 10);
+        var screen = new TerminalScreen(caps, writer);
+        screen.Activate();
+
+        var input = new FakeConsoleInput()
+            .Add("\x1b[<64;10;5M\x1b[<64;10;5M\x1b[<64;10;5M")
+            .Add(ConsoleKey.Enter);
+        var editor = new LineEditor(caps, new Theme(caps), screen.Writer, input: input);
+        editor.AttachScreen(screen);
+
+        for (var i = 0; i < 20; i++)
+            screen.Writer.WriteLine($"line{i}");
+
+        writer.GetStringBuilder().Clear();
+        var read = editor.Read("> ");
+
+        Assert.Equal(string.Empty, read.Text);
+        var repainted = Ansi.Strip(writer.ToString());
+        Assert.Contains("line7", repainted);
+        Assert.DoesNotContain("line19", repainted);
+        screen.Dispose();
+    }
+
+    [Fact]
+    public void ScreenMode_FooterShowsWorkingDirectoryAndSplitStatusHint()
+    {
+        var writer = new StringWriter();
+        var caps = new ConsoleCapabilities(Ansi: true, Unicode: false, Interactive: true, Width: 80, Height: 20);
+        var screen = new TerminalScreen(caps, writer);
+        screen.Activate();
+
+        var input = new FakeConsoleInput().Add(ConsoleKey.Enter);
+        var editor = new LineEditor(caps, new Theme(caps), screen.Writer, input: input);
+        editor.FooterProvider = () => new PromptFooter(
+            @"D:\proj",
+            "teleai:Xing4.1-Preview · think:medium · ctx:0.4%",
+            "/help · Ctrl+P model");
+        editor.AttachScreen(screen);
+
+        editor.Read("> ");
+
+        var text = Ansi.Strip(writer.ToString());
+        Assert.Contains(@"D:\proj", text);
+        Assert.Contains("teleai:Xing4.1-Preview · think:medium · ctx:0.4%", text);
+        Assert.Contains("/help · Ctrl+P model", text);
+        // The hint is right-aligned on the second footer row.
+        Assert.Contains("teleai:Xing4.1-Preview · think:medium · ctx:0.4% ", text);
+        screen.Dispose();
+    }
+
+    [Fact]
+    public void ScreenMode_ModelNoticeUsesTheSameCyanAsTheBorders()
+    {
+        var writer = new StringWriter();
+        var screen = new TerminalScreen(Caps, writer);
+        screen.Activate();
+
+        var input = new FakeConsoleInput().WithCtrl(ConsoleKey.P).Add(ConsoleKey.Enter);
+        var editor = new LineEditor(Caps, new Theme(Caps), screen.Writer, input: input);
+        editor.CycleModelRequested = () => editor.Notice = "Model: test";
+        editor.AttachScreen(screen);
+
+        editor.Read("> ");
+
+        Assert.Contains("\x1b[36mModel: test\x1b[0m", writer.ToString());
+        screen.Dispose();
     }
 }

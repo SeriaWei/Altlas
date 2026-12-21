@@ -16,7 +16,7 @@ public sealed class Theme
     /// <summary>True when box-drawing characters and icons may be used.</summary>
     public bool Unicode { get; }
 
-    public string Prompt => Unicode ? "❯ " : "> ";
+    public string Prompt => string.Empty;
     public string Bullet => Unicode ? "• " : "* ";
     public string ToolArrow => Unicode ? "→ " : "-> ";
     public string ResultOk => Unicode ? "✓ " : "OK ";
@@ -107,6 +107,16 @@ public static class Ansi
 {
     public const string Reset = "\x1b[0m";
     public const string ClearToEndOfLine = "\x1b[K";
+    // Note: \x1b7 would be parsed as the single Unicode character U+01B7, so the
+    // terminator must start a fresh escape.
+    public const string SaveCursor = "\u001b7";
+    public const string RestoreCursor = "\u001b8";
+
+    /// <summary>Enables bracketed paste so multiline pastes arrive as one marked chunk.</summary>
+    public const string EnableBracketedPaste = "\x1b[?2004h";
+
+    /// <summary>Disables bracketed paste on teardown.</summary>
+    public const string DisableBracketedPaste = "\x1b[?2004l";
 
     /// <summary>
     /// DEC private mode 2026: the terminal applies everything between begin and end as one

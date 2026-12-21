@@ -54,7 +54,8 @@ public static class Application
             capabilities.Unicode.ToString(),
             capabilities.Interactive.ToString());
 
-        using var renderer = new SpectreRenderer(capabilities);
+        using var screen = new TerminalScreen(capabilities, Console.Out);
+        using var renderer = new SpectreRenderer(capabilities, screen.Writer);
 
         if (options.ShowHelp)
         {
@@ -147,7 +148,7 @@ public static class Application
 
         // --- UI + runtime ------------------------------------------------------
         var history = new HistoryStore();
-        using var editor = new LineEditor(capabilities, renderer.Theme, history: history);
+        using var editor = new LineEditor(capabilities, renderer.Theme, output: screen.Writer, history: history);
 
         // The observer needs the todo list, which only exists once the runtime (and with
         // it the session) does: relay through a holder wired up right after construction.
@@ -195,6 +196,15 @@ public static class Application
 
         // --- Session selection -------------------------------------------------
         using var repl = new Repl(renderer, runtime, editor, history);
+
+        // The interactive REPL runs on the alternate screen with a fixed input box at
+        // the bottom. One-shot and piped runs keep the ordinary line-oriented output.
+        var useTui = capabilities.Interactive && capabilities.Ansi && string.IsNullOrWhiteSpace(options.Prompt);
+        if (useTui)
+        {
+            screen.Activate();
+            editor.AttachScreen(screen);
+        }
 
         if (options.ResumeSession is { } resumeId)
         {
@@ -262,6 +272,12 @@ public static class Application
         }
 
         var code = await repl.RunAsync();
+
+        // Leave the alternate screen before printing the shutdown messages so they stay
+        // visible in the shell's normal scrollback.
+        if (useTui)
+            screen.Deactivate();
+
         await SaveSessionAsync(renderer, runtime, quiet: options.Quiet);
 
         if (!options.Quiet)

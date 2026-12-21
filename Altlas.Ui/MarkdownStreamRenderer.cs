@@ -209,8 +209,26 @@ public sealed partial class MarkdownStreamRenderer
             _out.Write('\n');
         }
 
-        // If the new preview is shorter than the old one, remove the rows left below it.
-        _out.Write("\x1b[J");
+        // If the new preview is shorter than the old one, clear the leftover rows one by
+        // one. ED0 (ESC[J) is deliberately avoided: it erases to the end of the entire
+        // screen, which in the fixed-box layout would wipe the input box below the scroll
+        // region as well.
+        if (lines.Count < _previewRows)
+        {
+            for (var r = lines.Count; r < _previewRows; r++)
+            {
+                _out.Write('\r');
+                _out.Write(Ansi.ClearToEndOfLine);
+                if (r < _previewRows - 1)
+                    _out.Write('\n');
+            }
+
+            var back = _previewRows - 1 - lines.Count;
+            if (back > 0)
+                _out.Write($"\x1b[{back}A");
+            _out.Write('\r');
+        }
+
         _out.Write(Ansi.SynchronizedUpdateEnd);
 
         _previewVisible = true;
@@ -254,7 +272,21 @@ public sealed partial class MarkdownStreamRenderer
             return;
 
         _out.Write(Ansi.SynchronizedUpdateBegin);
-        _out.Write($"\x1b[{_previewRows}A\r\x1b[J\r");
+        if (_previewRows > 0)
+        {
+            _out.Write($"\x1b[{_previewRows}A\r");
+            for (var r = 0; r < _previewRows; r++)
+            {
+                _out.Write(Ansi.ClearToEndOfLine);
+                if (r < _previewRows - 1)
+                    _out.Write('\n');
+            }
+
+            if (_previewRows > 1)
+                _out.Write($"\x1b[{_previewRows - 1}A");
+            _out.Write('\r');
+        }
+
         _out.Write(Ansi.SynchronizedUpdateEnd);
         _out.Flush();
         _previewVisible = false;

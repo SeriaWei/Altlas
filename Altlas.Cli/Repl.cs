@@ -12,6 +12,8 @@ namespace Altlas.Cli;
 /// <summary>
 /// The interactive loop: reads a line, dispatches commands, runs agent turns, and keeps
 /// the user informed about state (model, thinking level, context usage) at all times.
+/// Turns run in the background so the input box stays live while the model works; messages
+/// submitted during a turn are queued and run as soon as the current turn finishes.
 /// </summary>
 public sealed class Repl : IDisposable
 {
@@ -24,19 +26,20 @@ public sealed class Repl : IDisposable
     private readonly HistoryStore _history;
 
     private CancellationTokenSource? _turnCts;
+    private Task<TurnResult>? _turnTask;
+    private string? _currentTurnInput;
+    private bool _currentTurnIsNotification;
+    private readonly Queue<string> _queuedInputs = new();
     private volatile bool _cancelRequested;
     private volatile bool _exitRequested;
-    private string? _lastStatusKey;
     private bool _disposed;
-    private Task? _escapeMonitorTask;
-    private CancellationTokenSource? _escapeMonitorCts;
 
     // Background subagent notification plumbing. Completions and mid-run help requests
     // are queued by the manager's events (fired on worker threads) and drained on the
     // main loop thread, so nothing is printed from a non-main thread and the editor can
     // be woken.
     private readonly ConcurrentQueue<PendingSubagentEvent> _pendingNotifications = new();
-    private volatile bool _wakeRequested;
+    private int _wakeRequested;
 
     /// <summary>A queued subagent notification: a finished task or a mid-run help request.</summary>
     private readonly record struct PendingSubagentEvent(SubagentTask Task, bool IsHelp, string? HelpMessage);
@@ -48,7 +51,8 @@ public sealed class Repl : IDisposable
         _history = history;
         _editor = editor;
         _editor.CancelRequested = () => _cancelRequested;
-        _editor.WakeRequested = () => _wakeRequested;
+        _editor.WakeRequested = () => Interlocked.Exchange(ref _wakeRequested, 0) == 1;
+        _editor.TurnInterruptRequested = TryInterruptTurn;
 
         // Single delivery path: queue every completion and wake the editor so the idle
         // REPL notices promptly instead of waiting for the next keypress. No printing
@@ -76,6 +80,7 @@ public sealed class Repl : IDisposable
         // still running. The editor repaints the row several times a second, so the
         // suffix (and the elapsed time it carries) updates on its own.
         _editor.StatusProvider = BuildRunningSuffix;
+        _editor.FooterProvider = BuildFooter;
 
         // Ctrl+P cycles through the configured models without leaving the prompt.
         _editor.CycleModelRequested = CycleModel;
@@ -112,13 +117,32 @@ public sealed class Repl : IDisposable
                 if (_exitRequested)
                     break;
 
-                // Clear any stale cancel flag (e.g. ESC interrupting the previous turn)
-                // so the next Read waits for real input instead of returning instantly.
-                _cancelRequested = false;
+                // Fold a finished background turn into the transcript before doing anything
+                // else, so its status line and warnings land in order.
+                if (_turnTask is { IsCompleted: true })
+                    CompleteTurn();
 
-                // Surface any subagent completions that arrived since the last iteration.
-                await DrainSubagentNotificationsAsync();
-                MaybePrintStatus();
+                if (_turnTask is null)
+                {
+                    // Surface any subagent completions that arrived since the last iteration.
+                    if (TryDrainSubagentNotifications(out var notification))
+                    {
+                        StartTurn(notification, isNotification: true);
+                        continue;
+                    }
+
+                    // Run anything the user submitted while the previous turn was busy.
+                    if (_queuedInputs.Count > 0)
+                    {
+                        var next = _queuedInputs.Dequeue();
+                        EchoUserInput(next);
+                        var queuedOutcome = await HandleInputAsync(next);
+                        if (queuedOutcome == CommandOutcome.Exit)
+                            break;
+
+                        continue;
+                    }
+                }
 
                 var read = _editor.Read(_renderer.Theme.Prompt, complete: CompleteInput, initialText: resumeDraft);
                 resumeDraft = null;
@@ -142,7 +166,7 @@ public sealed class Repl : IDisposable
                 // resume waiting without discarding the user's draft.
                 if (read.Status == LineReadStatus.Interrupted)
                 {
-                    resumeDraft = _editor.Draft;
+                    resumeDraft = _editor.InterruptedDraft;
                     continue;
                 }
 
@@ -152,99 +176,195 @@ public sealed class Repl : IDisposable
 
                 _history.Add(input);
 
-                if (input[0] == '/')
+                // A message typed while the model is working goes into the queue; the
+                // current turn is not interrupted, and the queue drains after it ends.
+                if (_turnTask is not null)
                 {
-                    var outcome = await DispatchAsync(input[1..]);
-                    if (outcome == CommandOutcome.Exit)
-                        break;
-
+                    _queuedInputs.Enqueue(input);
                     continue;
                 }
 
-                var outcomeForBare = await TryRunBareCommandAsync(input);
-                if (outcomeForBare is not null)
-                {
-                    if (outcomeForBare == CommandOutcome.Exit)
-                        break;
-
-                    continue;
-                }
-
-                await RunTurnAsync(input);
+                EchoUserInput(input);
+                var outcome = await HandleInputAsync(input);
+                if (outcome == CommandOutcome.Exit)
+                    break;
             }
         }
         finally
         {
             Console.CancelKeyPress -= OnCancelKeyPress;
+            CancelAndWaitForTurn();
         }
 
         return 0;
     }
 
+    /// <summary>
+    /// Prints the submitted user message into the transcript. In the full-screen layout the
+    /// edit box is cleared on submit, so without this echo the user's own line would be
+    /// invisible in the conversation.
+    /// </summary>
+    private void EchoUserInput(string input)
+    {
+        var prompt = _renderer.Theme.Prompt.TrimEnd();
+        if (prompt.Length == 0)
+        {
+            _renderer.WriteLine(input);
+            return;
+        }
+
+        var line = _renderer.Capabilities.Ansi
+            ? $"{Ansi.BoldCyan(prompt)} {input}"
+            : $"{prompt} {input}";
+        _renderer.WriteLine(line);
+    }
+
+    /// <summary>Handles one submitted line (a slash command, a bare command, or a prompt).</summary>
+    private async Task<CommandOutcome> HandleInputAsync(string input)
+    {
+        if (input[0] == '/')
+            return await DispatchAsync(input[1..]);
+
+        var outcomeForBare = await TryRunBareCommandAsync(input);
+        if (outcomeForBare is not null)
+            return outcomeForBare.Value;
+
+        StartTurn(input, isNotification: false);
+        return CommandOutcome.Continue;
+    }
+
     // ------------------------------------------------------------- turn handling
 
-    private async Task RunTurnAsync(string input, bool isNotification = false)
+    private void StartTurn(string input, bool isNotification)
     {
         if (!isNotification)
             _runtime.Snapshots.BeginTurn();
 
-        _turnCts = new CancellationTokenSource();
+        var cts = new CancellationTokenSource();
+        _turnCts = cts;
+        _currentTurnInput = input;
+        _currentTurnIsNotification = isNotification;
 
         _renderer.TurnStarted();
 
-        // Start monitoring for ESC key during the turn
-        StartEscapeMonitor(_turnCts.Token);
+        var token = cts.Token;
+        _turnTask = Task.Run(async () =>
+            isNotification
+                ? await _runtime.Engine.RunNotificationAsync(input, token)
+                : await _runtime.Engine.RunTurnAsync(input, token));
+
+        _ = _turnTask.ContinueWith(
+            _ => Interlocked.Exchange(ref _wakeRequested, 1),
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+    }
+
+    /// <summary>
+    /// Completes a finished background turn on the main loop thread: renders its terminal
+    /// state, reports cancellation/failure, persists the session and clears the active turn.
+    /// </summary>
+    private void CompleteTurn()
+    {
+        var task = _turnTask;
+        if (task is null || !task.IsCompleted)
+            return;
+
+        _turnTask = null;
+        var input = _currentTurnInput ?? string.Empty;
+        _currentTurnInput = null;
+        _currentTurnIsNotification = false;
+
+        TurnResult? result = null;
+        Exception? error = null;
+        var cancelled = false;
 
         try
         {
-            var result = isNotification
-                ? await _runtime.Engine.RunNotificationAsync(input, _turnCts.Token)
-                : await _runtime.Engine.RunTurnAsync(input, _turnCts.Token);
-
-            _renderer.ThinkingEnded();
-            _renderer.AnswerEnded();
-            _renderer.TurnEnded();
-
-            if (result.Cancelled)
-            {
-                Log.Warning("repl", "The turn was cancelled by the user");
-                _renderer.Warn("Turn cancelled.");
-            }
-            else if (result.Text.Length == 0 && result.ToolCalls == 0)
-            {
-                Log.Warning("repl", "The model returned an empty response with no tool calls");
-                _renderer.Info("The model returned an empty response.");
-            }
+            result = task.GetAwaiter().GetResult();
         }
         catch (OperationCanceledException)
         {
-            _renderer.ThinkingEnded();
-            _renderer.AnswerEnded();
-            _renderer.TurnEnded();
-            Log.Info("repl", "The turn was cancelled (ESC)");
-            _renderer.Warn("Turn cancelled.");
+            cancelled = true;
         }
         catch (Exception ex)
         {
-            _renderer.ThinkingEnded();
-            _renderer.AnswerEnded();
-            _renderer.TurnEnded();
+            error = ex;
+        }
 
+        _renderer.ThinkingEnded();
+        _renderer.AnswerEnded();
+        _renderer.TurnEnded();
+
+        if (result?.Cancelled == true || cancelled)
+        {
+            Log.Warning("repl", "The turn was cancelled by the user");
+            _renderer.Warn("Turn cancelled.");
+        }
+        else if (error is not null)
+        {
             // The turn ended in an exception: this is the record of which prompt failed and
             // why, which is otherwise only visible as a red line that scrolls away.
             Log.Error("repl",
                 $"The turn failed after \"{LogFormatter.OneLine(Truncate(input, 200))}\"",
-                ex);
+                error);
 
-            _renderer.Error($"{ex.GetType().Name}: {ex.Message}");
+            _renderer.Error($"{error.GetType().Name}: {error.Message}");
             _renderer.Info("Run /config to inspect the active configuration, or /help for commands.");
         }
-        finally
+        else if (result is { Text.Length: 0, ToolCalls: 0 })
         {
-            StopEscapeMonitor();
-            _turnCts.Dispose();
-            _turnCts = null;
-            PersistSession();
+            Log.Warning("repl", "The model returned an empty response with no tool calls");
+            _renderer.Info("The model returned an empty response.");
+        }
+
+        _turnCts?.Dispose();
+        _turnCts = null;
+        PersistSession();
+    }
+
+    /// <summary>
+    /// ESC during a running turn cancels it and all subagents, keeping the semantics the
+    /// separate ESC monitor used to have. Returns false when no turn is running so Escape
+    /// cancels the edit line instead.
+    /// </summary>
+    private bool TryInterruptTurn()
+    {
+        if (_turnTask is not { IsCompleted: false } || _turnCts is not { } cts || cts.IsCancellationRequested)
+            return false;
+
+        Log.Info("repl", "ESC received; interrupting the running turn");
+        cts.Cancel();
+        CancelAllSubagents();
+        return true;
+    }
+
+    private void CancelAndWaitForTurn()
+    {
+        try
+        {
+            if (_turnCts is { } cts && !cts.IsCancellationRequested)
+            {
+                cts.Cancel();
+                CancelAllSubagents();
+            }
+
+            var task = _turnTask;
+            if (task is not null)
+            {
+                try
+                {
+                    task.Wait(TimeSpan.FromSeconds(3));
+                }
+                catch (AggregateException)
+                {
+                    // The turn failed; the normal completion path has already logged it.
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Debug("repl", $"Shutdown while waiting for the turn: {ex.GetType().Name}: {ex.Message}");
         }
     }
 
@@ -307,86 +427,6 @@ public sealed class Repl : IDisposable
         {
             _renderer.Info($"Cancelled {count} background subagent{(count == 1 ? "" : "s")}.");
         }
-    }
-
-    /// <summary>
-    /// Starts monitoring for ESC key press during a turn. When ESC is detected,
-    /// cancels the current turn and all running subagents.
-    /// </summary>
-    private void StartEscapeMonitor(CancellationToken turnToken)
-    {
-        StopEscapeMonitor();
-
-        // Capture the CTS locally: the field is cleared when the monitor stops, and a
-        // running task that read the field would hit a NullReferenceException.
-        var cts = CancellationTokenSource.CreateLinkedTokenSource(turnToken);
-        _escapeMonitorCts = cts;
-
-        _escapeMonitorTask = Task.Run(async () =>
-        {
-            try
-            {
-                while (!cts.Token.IsCancellationRequested)
-                {
-                    // A command-approval prompt read by a running tool owns the keyboard;
-                    // consuming its keys here would swallow the user's answer.
-                    if (!_editor.IsReading && Console.KeyAvailable)
-                    {
-                        var key = Console.ReadKey(intercept: true);
-                        if (key.Key == ConsoleKey.Escape)
-                        {
-                            if (_turnCts is { } turnCts && !turnCts.IsCancellationRequested)
-                            {
-                                Log.Info("repl", "ESC received; interrupting the running turn");
-                                _cancelRequested = true;
-                                turnCts.Cancel();
-                                CancelAllSubagents();
-                            }
-                            return;
-                        }
-                    }
-                    await Task.Delay(50, cts.Token).ConfigureAwait(false);
-                }
-            }
-            catch (OperationCanceledException)
-            {
-                // Expected when turn completes or monitor is stopped
-            }
-            catch (Exception ex)
-            {
-                // Console.KeyAvailable throws when stdin is redirected (piped input,
-                // CI). That is not fatal: the turn simply cannot be interrupted by ESC.
-                Log.Debug("repl", $"The ESC monitor stopped: {ex.GetType().Name}: {ex.Message}");
-                System.Diagnostics.Debug.WriteLine($"ESC monitor stopped: {ex.GetType().Name}: {ex.Message}");
-            }
-        }, cts.Token);
-    }
-
-    /// <summary>
-    /// Stops the ESC key monitor without blocking. The CTS is disposed once the monitor
-    /// task has actually finished, so the task can never observe a disposed token.
-    /// </summary>
-    private void StopEscapeMonitor()
-    {
-        var cts = _escapeMonitorCts;
-        var task = _escapeMonitorTask;
-        _escapeMonitorCts = null;
-        _escapeMonitorTask = null;
-
-        if (cts is null)
-            return;
-
-        cts.Cancel();
-
-        if (task is null || task.IsCompleted)
-        {
-            cts.Dispose();
-            return;
-        }
-
-        // Dispose only after the monitor has unwound, so a tick that already read
-        // cts.Token cannot trip over a disposed source.
-        _ = task.ContinueWith(_ => cts.Dispose(), TaskScheduler.Default);
     }
 
     // ---------------------------------------------------------------- dispatching
@@ -566,50 +606,27 @@ public sealed class Repl : IDisposable
         _editor.Notice = notice;
     }
 
-    private void MaybePrintStatus()
+    /// <summary>
+    /// Footer under the input box: working directory on the first row, model/context status
+    /// on the left and the compact key hint on the right of the second row.
+    /// </summary>
+    private PromptFooter BuildFooter()
     {
         var session = _runtime.Session;
-
-        // Background work counts toward the key so the line is reprinted when a task
-        // starts or finishes even though model and context did not change. The todo
-        // progress is part of it for the same reason.
-        var runningSubs = _runtime.Subagents.List().Count(t => t.State is SubagentState.Queued or SubagentState.Running);
-        var doneSubs = _runtime.Subagents.List().Count(t => t.State is not (SubagentState.Queued or SubagentState.Running));
-        var runningCmds = _runtime.Background.Running.Count;
-        var todos = session.Todos.Snapshot;
-
-        var key = $"{_runtime.ModelRef}|{_runtime.ThinkingEffort}|{session.EstimatedTokens / 1000}|{session.IsCompressed}|{runningSubs}|{doneSubs}|{runningCmds}|{todos.Progress}|{todos.AllCompleted}";
-
-        if (key == _lastStatusKey)
-            return;
-
-        _lastStatusKey = key;
-
         var usage = session.UsageRatio * 100;
-        var parts = new List<string>
-        {
+        var separator = _renderer.Theme.StatusSeparator;
+        var status = string.Join(separator,
             _runtime.ModelRef,
             $"think:{_runtime.ThinkingEffort ?? "off"}",
-            $"ctx:{usage:0.#}%",
-        };
+            $"ctx:{usage:0.#}%");
 
-        if (session.IsCompressed)
-            parts.Add("compacted");
+        var hint = string.Join(separator,
+            "/help",
+            "Ctrl+P model",
+            "ESC interrupt",
+            "Ctrl+C exit");
 
-        // The plan's progress belongs on the status line: it is what the turn is working on.
-        if (TodoDisplay.Live(todos) is { } todoStatus)
-            parts.Add($"todo:{todoStatus}");
-
-        // Background subagent indicator: how many are still running.
-        if (runningSubs > 0) parts.Add($"sub:{runningSubs} running");
-        else if (doneSubs > 0) parts.Add($"sub:{doneSubs} done");
-
-        // Background commands are polled by the model, but they still deserve a visible
-        // indicator while they run.
-        if (runningCmds > 0) parts.Add($"cmd:{runningCmds} running");
-
-        var line = string.Join(_renderer.Theme.StatusSeparator, parts) + _renderer.Theme.StatusSeparator + _runtime.WorkingDirectory;
-        _renderer.WriteLine(_renderer.Capabilities.Ansi ? Ansi.Gray(line) : line);
+        return new PromptFooter(_runtime.WorkingDirectory, status, hint);
     }
 
     /// <summary>
@@ -625,11 +642,12 @@ public sealed class Repl : IDisposable
             .ToList();
         var runningCmds = _runtime.Background.Running;
         var todos = TodoDisplay.Live(_runtime.Session.Todos.Snapshot);
+        var queued = _queuedInputs.Count;
 
-        if (runningSubs.Count == 0 && runningCmds.Count == 0 && todos is null)
+        if (runningSubs.Count == 0 && runningCmds.Count == 0 && todos is null && queued == 0)
             return string.Empty;
 
-        var parts = new List<string>(3);
+        var parts = new List<string>(5);
         if (runningSubs.Count > 0) parts.Add($"sub:{runningSubs.Count}");
         if (runningCmds.Count > 0) parts.Add($"cmd:{runningCmds.Count}");
 
@@ -639,6 +657,9 @@ public sealed class Repl : IDisposable
 
         if (todos is not null)
             parts.Add($"todo {todos}");
+
+        if (queued > 0)
+            parts.Add($"queued:{queued}");
 
         return $"{_renderer.Theme.BusyIcon}{string.Join(_renderer.Theme.StatusSeparator, parts)}";
     }
@@ -673,12 +694,12 @@ public sealed class Repl : IDisposable
     /// <summary>
     /// Called on a worker thread when a background subagent finishes. It only queues the
     /// task and flags the editor to wake; all rendering and session mutation happens on
-    /// the main loop thread in <see cref="DrainSubagentNotificationsAsync"/>.
+    /// the main loop thread in <see cref="TryDrainSubagentNotifications"/>.
     /// </summary>
     private void OnSubagentCompleted(SubagentTask task)
     {
         _pendingNotifications.Enqueue(new PendingSubagentEvent(task, IsHelp: false, null));
-        _wakeRequested = true;
+        Interlocked.Exchange(ref _wakeRequested, 1);
     }
 
     /// <summary>
@@ -688,32 +709,30 @@ public sealed class Repl : IDisposable
     private void OnSubagentNotified(SubagentTask task, string message)
     {
         _pendingNotifications.Enqueue(new PendingSubagentEvent(task, IsHelp: true, message));
-        _wakeRequested = true;
+        Interlocked.Exchange(ref _wakeRequested, 1);
     }
 
     /// <summary>
     /// Drains queued subagent completions at a safe point (idle, between turns). Prints
-    /// one line per task, then injects the combined result into the session and runs a
-    /// turn so the main agent is actually notified and can act on it.
+    /// one line per task and returns the combined notification message so the caller can
+    /// run a turn and let the main agent react to it.
     /// </summary>
-    private async Task DrainSubagentNotificationsAsync()
+    private bool TryDrainSubagentNotifications(out string message)
     {
-        // Clear the wake flag first; anything arriving after this re-sets it and is
-        // picked up on the next loop pass without losing a notification.
-        _wakeRequested = false;
+        message = string.Empty;
 
         if (_pendingNotifications.IsEmpty)
-            return;
+            return false;
 
         var delivered = new List<PendingSubagentEvent>();
         while (_pendingNotifications.TryDequeue(out var pending))
             delivered.Add(pending);
 
         if (delivered.Count == 0)
-            return;
+            return false;
 
-        // The editor's row still shows the half-typed prompt; clear it so the
-        // notification does not get glued onto it.
+        // The editor's row still shows the half-typed prompt in the inline layout; clear
+        // it so the notification does not get glued onto it.
         _editor.ClearInputRow();
 
         var completions = delivered.Where(d => !d.IsHelp).Select(d => d.Task).ToList();
@@ -738,7 +757,11 @@ public sealed class Repl : IDisposable
                 SubagentNotifications.BuildHelpMessage(h.Task, h.HelpMessage!))));
         }
 
-        await RunTurnAsync(sb.ToString(), isNotification: true);
+        if (sb.Length == 0)
+            return false;
+
+        message = sb.ToString();
+        return true;
     }
 
     public void Dispose()
@@ -750,7 +773,6 @@ public sealed class Repl : IDisposable
         Log.Info("repl", "REPL disposed");
         _runtime.Subagents.TaskCompleted -= OnSubagentCompleted;
         _runtime.Subagents.TaskNotified -= OnSubagentNotified;
-        StopEscapeMonitor();
         _turnCts?.Dispose();
     }
 }
