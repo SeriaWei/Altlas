@@ -22,6 +22,7 @@ public class ToolProgressTests
         Assert.Contains(events, e => e.ToolName == "EditFile" && e.Path == "src/a.cs" && e.Lines == 2);
 
         Feed(parser, ChatDelta(index: 0, name: null, arguments: "\\nthree\"}"));
+        Done(parser);
 
         var last = events[^1];
         Assert.Equal("EditFile", last.ToolName);
@@ -45,7 +46,77 @@ public class ToolProgressTests
 
         Feed(parser, ChatDelta(index: 0, name: null, arguments: "nb\"}"));
 
+        Done(parser);
+
         Assert.Contains(events, e => e.Lines == 2 && e.Completed);
+    }
+
+    [Fact]
+    public void PathIsReadFromALargeSingleDelta()
+    {
+        var events = new List<ToolProgressInfo>();
+        var parser = new ToolProgressSseParser(events.Add);
+
+        // Some providers stream the whole arguments object at once, so the first lookup
+        // already sees a payload far past the path-scan window.
+        var payload = "x".PadRight(20_000, 'y');
+
+        Feed(parser, ChatDelta(
+            index: 0,
+            name: "WriteFile",
+            arguments: "{\"path\":\"a.txt\",\"content\":\"" + payload + "\"}"));
+
+        Done(parser);
+
+        var last = events[^1];
+        Assert.Equal("a.txt", last.Path);
+        Assert.True(last.Completed);
+    }
+
+    [Fact]
+    public void PathIsFoundEvenWhenItArrivesAfterALargePayload()
+    {
+        var events = new List<ToolProgressInfo>();
+        var parser = new ToolProgressSseParser(events.Add);
+
+        // The model does not have to emit "path" first: a big payload ahead of it must not
+        // leave the call without a name (and therefore without a counter).
+        Feed(parser, ChatDelta(
+            index: 0,
+            name: "EditFile",
+            arguments: "{\"newString\":\"" + new string('x', 20_000) + "\","));
+
+        Assert.All(events, e => Assert.Null(e.Path));
+
+        Feed(parser, ChatDelta(index: 0, name: null, arguments: "\"path\":\"GIT-CHANGES.md\"}"));
+
+        Assert.Equal("GIT-CHANGES.md", events[^1].Path);
+    }
+
+    [Fact]
+    public void ProgressSamplesCarryTheCallIdentity()
+    {
+        var events = new List<ToolProgressInfo>();
+        var parser = new ToolProgressSseParser(events.Add);
+
+        Feed(parser, ChatDelta(index: 0, name: "EditFile", arguments: "{\"path\":\"a.txt\","));
+
+        Assert.All(events, e => Assert.EndsWith(":chat:0", e.CallId));
+    }
+
+    [Fact]
+    public void CallIdentityIsUniquePerResponse()
+    {
+        var first = new List<ToolProgressInfo>();
+        var second = new List<ToolProgressInfo>();
+
+        Feed(new ToolProgressSseParser(first.Add),
+            ChatDelta(index: 0, name: "WriteFile", arguments: "{\"path\":\"a.txt\","));
+        Feed(new ToolProgressSseParser(second.Add),
+            ChatDelta(index: 0, name: "WriteFile", arguments: "{\"path\":\"a.txt\","));
+
+        // Both responses number the call 0; the identity must still tell them apart.
+        Assert.NotEqual(first[^1].CallId, second[^1].CallId);
     }
 
     [Fact]
@@ -69,6 +140,8 @@ public class ToolProgressTests
             index: 0,
             name: "WriteFile",
             arguments: "{\"path\":\"a.txt\",\"content\":\"line1\\nline2\\nline3\"}"));
+
+        Done(parser);
 
         var last = events[^1];
         Assert.Equal("WriteFile", last.ToolName);
@@ -239,6 +312,9 @@ public class ToolProgressTests
 
     private static void Feed(ToolProgressSseParser parser, string sse) =>
         parser.Feed(Encoding.UTF8.GetBytes(sse));
+
+    /// <summary>Ends the stream the way a real response does.</summary>
+    private static void Done(ToolProgressSseParser parser) => Feed(parser, "data: [DONE]\n\n");
 
     private static string ChatDelta(int index, string? name, string? arguments, string? id = null)
     {

@@ -85,8 +85,10 @@ public interface IRenderer : IDisposable
 
     /// <summary>
     /// Shows live progress for a tool call whose arguments are still streaming, before the
-    /// tool is invoked. Rendered as a single in-place line so the received line count
-    /// visibly increments; a real <see cref="ToolCall"/> replaces it.
+    /// tool is invoked: the call line as soon as the file name is known, then a counter
+    /// below it that visibly increments as the payload arrives. The real
+    /// <see cref="ToolCall"/> for that invocation prints nothing, since its line is already
+    /// on screen.
     /// </summary>
     void ToolProgress(ToolProgressInfo progress);
 

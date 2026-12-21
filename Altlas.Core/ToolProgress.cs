@@ -14,8 +14,13 @@ namespace Altlas.Core;
 /// <param name="Path">File path once the streamed arguments reveal it; otherwise null.</param>
 /// <param name="Lines">Lines of the payload argument received so far (0 before any content).</param>
 /// <param name="Completed">True on the final sample for this call.</param>
+/// <param name="CallId">
+/// Identifies the streamed call, so parallel calls in one response do not overwrite each
+/// other's display. Null when the sample carries no identity and stands for the only call.
+/// </param>
 public sealed record ToolProgressInfo(
     string ToolName,
     string? Path,
     int Lines,
-    bool Completed);
+    bool Completed,
+    string? CallId = null);

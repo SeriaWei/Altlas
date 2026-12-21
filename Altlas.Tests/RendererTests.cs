@@ -43,7 +43,7 @@ public class RendererTests
     }
 
     [Fact]
-    public void ToolProgress_DrawsLiveLineAndToolCallReplacesIt()
+    public void ToolProgress_PrintsCallLineThenGrowsTheCounterBelow()
     {
         var writer = new StringWriter();
         using var renderer = new SpectreRenderer(
@@ -51,18 +51,136 @@ public class RendererTests
             writer);
 
         renderer.TurnStarted();
-        renderer.ToolProgress(new ToolProgressInfo("EditFile", "src/a.cs", 1, Completed: false));
-        renderer.ToolProgress(new ToolProgressInfo("EditFile", "src/a.cs", 3, Completed: true));
+        renderer.ToolProgress(new ToolProgressInfo("EditFile", "src/a.cs", 1, Completed: false, CallId: "c1"));
+        renderer.ToolProgress(new ToolProgressInfo("EditFile", "src/a.cs", 3, Completed: false, CallId: "c1"));
+        renderer.ToolProgress(new ToolProgressInfo("EditFile", "src/a.cs", 22, Completed: true, CallId: "c1"));
         renderer.ToolCall("EditFile", "src/a.cs");
 
         var text = Ansi.Strip(writer.ToString());
 
-        var progress = text.IndexOf("3 lines", StringComparison.Ordinal);
         var call = text.IndexOf("EditFile src/a.cs", StringComparison.Ordinal);
+        var first = text.IndexOf("1 line", StringComparison.Ordinal);
+        var last = text.IndexOf("22 lines", StringComparison.Ordinal);
 
-        Assert.True(progress >= 0, "the live progress line was not drawn");
-        Assert.True(call > progress, "the real tool call must follow the progress line");
-        Assert.Contains("\n", text[progress..call]);
+        Assert.True(call >= 0, "the call line was not printed while the arguments streamed");
+        Assert.True(first > call, "the counter must start below the call line");
+        Assert.True(last > first, "the counter must grow in place");
+        Assert.Equal(1, Occurrences(text, "src/a.cs"));
+    }
+
+    [Fact]
+    public void ToolProgress_CountsEachParallelCallSeparately()
+    {
+        var writer = new StringWriter();
+        using var renderer = new SpectreRenderer(
+            new ConsoleCapabilities(Ansi: true, Unicode: true, Interactive: true, Width: 100, Height: 24),
+            writer);
+
+        renderer.TurnStarted();
+        renderer.ToolProgress(new ToolProgressInfo("EditFile", "src/a.cs", 2, Completed: false, CallId: "c1"));
+        renderer.ToolProgress(new ToolProgressInfo("EditFile", "src/a.cs", 5, Completed: true, CallId: "c2"));
+        renderer.ToolCall("EditFile", "src/a.cs");
+        renderer.ToolCall("EditFile", "src/a.cs");
+
+        var text = Ansi.Strip(writer.ToString());
+
+        Assert.Equal(2, Occurrences(text, "→ EditFile src/a.cs"));
+        Assert.Contains("2 lines", text);
+        Assert.Contains("5 lines", text);
+    }
+
+    [Fact]
+    public void ToolProgress_WithoutAPathStillPrintsTheRealCallLine()
+    {
+        var writer = new StringWriter();
+        using var renderer = new SpectreRenderer(
+            new ConsoleCapabilities(Ansi: true, Unicode: true, Interactive: true, Width: 100, Height: 24),
+            writer);
+
+        renderer.TurnStarted();
+        renderer.ToolProgress(new ToolProgressInfo("EditFile", null, 4, Completed: true, CallId: "c1"));
+        renderer.ToolCall("EditFile", "src/a.cs");
+
+        var text = Ansi.Strip(writer.ToString());
+
+        Assert.Equal(1, Occurrences(text, "→ EditFile src/a.cs"));
+        Assert.DoesNotContain("4 lines", text);
+    }
+
+    [Fact]
+    public void ToolProgress_CallDetailDoesNotPrintASecondLine()
+    {
+        var writer = new StringWriter();
+        using var renderer = new SpectreRenderer(
+            new ConsoleCapabilities(Ansi: true, Unicode: true, Interactive: true, Width: 100, Height: 24),
+            writer);
+
+        renderer.TurnStarted();
+        renderer.ToolProgress(new ToolProgressInfo("WriteFile", "GIT-CHANGES.md", 179, Completed: true, CallId: "c1"));
+        renderer.ToolCall("WriteFile", "GIT-CHANGES.md (179 lines)");
+
+        var text = Ansi.Strip(writer.ToString());
+
+        Assert.Equal(1, Occurrences(text, "→ WriteFile GIT-CHANGES.md"));
+        Assert.Contains("179 lines", text);
+    }
+
+    [Fact]
+    public void ToolProgress_ReplaceAllFlagDoesNotPrintASecondLine()
+    {
+        var writer = new StringWriter();
+        using var renderer = new SpectreRenderer(
+            new ConsoleCapabilities(Ansi: true, Unicode: true, Interactive: true, Width: 100, Height: 24),
+            writer);
+
+        renderer.TurnStarted();
+        renderer.ToolProgress(new ToolProgressInfo("EditFile", "src/a.cs", 4, Completed: true, CallId: "c1"));
+        renderer.ToolCall("EditFile", "src/a.cs (all)");
+
+        var text = Ansi.Strip(writer.ToString());
+
+        Assert.Equal(1, Occurrences(text, "→ EditFile src/a.cs"));
+    }
+
+    [Fact]
+    public void ToolProgress_SecondResponseGetsItsOwnHeader()
+    {
+        var writer = new StringWriter();
+        using var renderer = new SpectreRenderer(
+            new ConsoleCapabilities(Ansi: true, Unicode: true, Interactive: true, Width: 100, Height: 24),
+            writer);
+
+        renderer.TurnStarted();
+
+        // Two model requests in one turn, each numbering its streamed call 0.
+        foreach (var (id, lines) in new[] { ("chat:0", 3), ("chat:0", 179) })
+        {
+            renderer.ToolProgress(new ToolProgressInfo("WriteFile", "GIT-CHANGES.md", lines, Completed: false, CallId: id));
+            renderer.ToolProgress(new ToolProgressInfo("WriteFile", "GIT-CHANGES.md", lines, Completed: true, CallId: id));
+            renderer.ToolCall("WriteFile", $"GIT-CHANGES.md ({lines} lines)");
+        }
+
+        var text = Ansi.Strip(writer.ToString());
+
+        Assert.Equal(2, Occurrences(text, "→ WriteFile GIT-CHANGES.md"));
+        Assert.True(
+            text.IndexOf("→ WriteFile GIT-CHANGES.md", StringComparison.Ordinal) <
+            text.IndexOf("3 lines", StringComparison.Ordinal),
+            "the counter must never be drawn above its call line");
+    }
+
+    private static int Occurrences(string text, string value)
+    {
+        var count = 0;
+        var index = 0;
+
+        while ((index = text.IndexOf(value, index, StringComparison.Ordinal)) >= 0)
+        {
+            count++;
+            index += value.Length;
+        }
+
+        return count;
     }
 
     [Fact]

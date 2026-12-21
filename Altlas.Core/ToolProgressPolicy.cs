@@ -153,13 +153,22 @@ internal sealed class ToolProgressStream : Stream
 internal sealed class ToolProgressSseParser
 {
     private const int EmitIntervalMs = 40;
-    private const int MaxPathScanChars = 16_384;
+
+    /// <summary>Source of the per-response prefix that keeps call keys unique.</summary>
+    private static int _nextStream;
 
     private readonly Action<ToolProgressInfo> _onProgress;
     private readonly Decoder _decoder = Encoding.UTF8.GetDecoder();
     private readonly StringBuilder _line = new();
     private readonly StringBuilder _data = new();
     private readonly Dictionary<string, CallState> _calls = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Identifies this response. A tool call's key is only unique inside one response —
+    /// Chat Completions numbers calls from 0 in every request — so the display would treat
+    /// the first call of a later response as one it had already announced.
+    /// </summary>
+    private readonly string _streamId = $"r{System.Threading.Interlocked.Increment(ref _nextStream)}";
 
     private char[] _charBuffer = new char[1024];
     private bool _completed;
@@ -334,9 +343,12 @@ internal sealed class ToolProgressSseParser
                 }
             }
 
+            // An empty string is a placeholder some providers send on every chunk; completing
+            // there would freeze the counter at whatever had arrived by then.
             if (choice.ValueKind == JsonValueKind.Object &&
                 choice.TryGetProperty("finish_reason", out var finishReason) &&
-                finishReason.ValueKind == JsonValueKind.String)
+                finishReason.ValueKind == JsonValueKind.String &&
+                finishReason.GetString() is { Length: > 0 })
             {
                 CompleteAll();
             }
@@ -385,7 +397,7 @@ internal sealed class ToolProgressSseParser
     {
         if (!_calls.TryGetValue(key, out var state))
         {
-            state = new CallState();
+            state = new CallState { Id = $"{_streamId}:{key}" };
             _calls[key] = state;
         }
 
@@ -418,7 +430,12 @@ internal sealed class ToolProgressSseParser
         state.Scanner.Scan(state.Raw);
 
         var pathChanged = !string.Equals(state.Path, state.LastPath, StringComparison.Ordinal);
-        Emit(state, bypassThrottle: pathChanged, completed: state.Scanner.IsComplete);
+
+        // The payload string closing is not the call closing: the model may still have fields
+        // to emit after it (a `path` placed last, for one), and finishing here would freeze
+        // the counter before the rest of the arguments arrive. Completion comes from the
+        // stream instead — finish_reason, [DONE], or the end of the body.
+        Emit(state, bypassThrottle: pathChanged, completed: false);
     }
 
     private void Complete(string key)
@@ -438,7 +455,9 @@ internal sealed class ToolProgressSseParser
         if (state.Ignored || state.ToolName is null || state.Scanner is null)
             return;
 
-        if (completed && state.Completed)
+        // A call reports its samples once and then closes: late argument deltas of an already
+        // finished call must not reopen its display.
+        if (state.Completed)
             return;
 
         var lines = state.Scanner.Lines;
@@ -465,7 +484,7 @@ internal sealed class ToolProgressSseParser
 
         try
         {
-            _onProgress(new ToolProgressInfo(state.ToolName, path, lines, completed));
+            _onProgress(new ToolProgressInfo(state.ToolName, path, lines, completed, state.Id));
         }
         catch (Exception)
         {
@@ -504,12 +523,17 @@ internal sealed class ToolProgressSseParser
 
     /// <summary>
     /// Reads a complete string property from a (possibly still incomplete) argument
-    /// object. Only the head of the payload is examined, since the path is always one of
-    /// the first fields the model emits.
+    /// object.
     /// </summary>
+    /// <remarks>
+    /// The whole buffer is examined, not just its head: the model does not always emit
+    /// <c>path</c> first, and a large <c>oldString</c>/<c>newString</c> ahead of it would
+    /// otherwise hide the file name for the rest of the call — leaving the call with no
+    /// header and no counter at all.
+    /// </remarks>
     private static string? TryReadStringProperty(StringBuilder raw, string property)
     {
-        if (raw.Length > MaxPathScanChars)
+        if (raw.Length == 0)
             return null;
 
         var text = raw.ToString();
@@ -600,6 +624,7 @@ internal sealed class ToolProgressSseParser
 
     private sealed class CallState
     {
+        public string? Id;
         public string? ToolName;
         public PayloadLineScanner? Scanner;
         public StringBuilder Raw { get; } = new();

@@ -58,6 +58,18 @@ public sealed class SpectreRenderer : IRenderer
     /// <summary>Last text drawn on the live tool-progress line, to skip identical redraws.</summary>
     private string? _toolProgressText;
 
+    /// <summary>Call whose live progress counter is on screen.</summary>
+    private string? _progressCallId;
+
+    /// <summary>Calls whose call line live progress already printed.</summary>
+    private readonly HashSet<string> _progressHeaders = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Call lines printed ahead of the invocation, waiting for the matching
+    /// <see cref="ToolCall"/> so the same line is not printed twice.
+    /// </summary>
+    private readonly List<(string ToolName, string Subject)> _announcedCalls = new();
+
     private bool _thinkingActive;
     private bool _answerActive;
     private bool _disposed;
@@ -165,6 +177,12 @@ public sealed class SpectreRenderer : IRenderer
     {
         lock (_gate)
         {
+            // Live-progress bookkeeping is per turn: a call line announced by the previous
+            // turn must never swallow the next turn's invocation.
+            _announcedCalls.Clear();
+            _progressHeaders.Clear();
+            _progressCallId = null;
+
             _lastActivityUtc = DateTime.UtcNow;
             EnsureSpinner();
         }
@@ -308,7 +326,7 @@ public sealed class SpectreRenderer : IRenderer
 
     public void ToolProgress(ToolProgressInfo progress)
     {
-        // A redrawing line only makes sense on a real ANSI terminal; redirected output
+        // A redrawing counter only makes sense on a real ANSI terminal; redirected output
         // and plain consoles keep the ordinary one-line tool call that follows.
         if (!Capabilities.Ansi || !Capabilities.Interactive)
             return;
@@ -319,90 +337,182 @@ public sealed class SpectreRenderer : IRenderer
                 return;
 
             // The idle spinner and the rate-limit countdown own the same row; close them
-            // first so the progress line can never be drawn over.
+            // first so the counter line can never be drawn over.
             FinalizeRateLimitLocked();
             ClearSpinnerLocked();
             _spinnerLabel = null;
 
-            if (!_toolProgressOpen)
+            var callId = progress.CallId ?? $"{progress.ToolName}:{progress.Path ?? string.Empty}";
+
+            // A sample for another call ends the counter of the one on screen; the new call
+            // gets its own call line (once) and its own counter underneath.
+            if (_toolProgressOpen && !string.Equals(callId, _progressCallId, StringComparison.Ordinal))
+                FinalizeToolProgressLocked();
+
+            if (!_progressHeaders.Contains(callId))
             {
-                // Any buffered answer or reasoning text must land before the line is reused.
-                if (_thinkingActive)
-                    _thinkingMarkdown.Flush();
+                // The call line is printed as soon as the file name is known, so the counter
+                // below it always belongs to a named file. Without a name there is nothing to
+                // announce here: the ordinary call line prints once the tool actually runs.
+                if (progress.Path is not { Length: > 0 })
+                    return;
 
-                if (_answerActive)
-                    _markdown.Flush();
+                FlushTextLocked();
+                EnsureLineStartLocked();
 
-                if (!_out.AtLineStart)
-                    _out.WriteLine();
-
-                _toolProgressOpen = true;
-                _toolProgressText = null;
+                WriteToolLineLocked(progress.ToolName, progress.Path);
+                _progressHeaders.Add(callId);
+                _announcedCalls.Add((progress.ToolName, progress.Path));
             }
 
-            var (plain, styled) = BuildToolProgress(progress);
-            if (string.Equals(plain, _toolProgressText, StringComparison.Ordinal))
-                return;
+            _progressCallId = callId;
 
-            var line = new StringBuilder(styled.Length + 40);
-            line.Append(Ansi.SynchronizedUpdateBegin)
-                .Append('\r')
-                .Append(styled)
-                .Append(Ansi.ClearToEndOfLine)
-                .Append(Ansi.SynchronizedUpdateEnd);
+            DrawLineCountLocked(progress.Lines);
 
-            _out.Write(line.ToString());
-            _out.Flush();
-            _toolProgressText = plain;
+            if (progress.Completed)
+            {
+                FinalizeToolProgressLocked();
+
+                // The call is over, so its header is no longer waiting to be matched. The
+                // streamed key alone is not unique across responses (every Chat Completions
+                // request numbers its calls from 0), so keeping it would make the next call
+                // print its counter with no header above it.
+                _progressHeaders.Remove(callId);
+                _progressCallId = null;
+            }
         }
     }
 
-    private (string Plain, string Styled) BuildToolProgress(ToolProgressInfo progress)
+    /// <summary>
+    /// Redraws the line counter under the call line. One row only, so the number visibly
+    /// grows instead of the transcript filling with partial counts.
+    /// </summary>
+    private void DrawLineCountLocked(int lines)
     {
-        var verb = progress.ToolName switch
-        {
-            "EditFile" => "Editing",
-            "WriteFile" => "Writing",
-            "FilePatch" => "Patching",
-            _ => "Calling",
-        };
-
-        var icon = Theme.ProgressIcon.TrimEnd();
-        var count = progress.Lines <= 0
+        var text = lines <= 0
             ? Theme.Ellipsis
-            : $"{progress.Lines} line{(progress.Lines == 1 ? string.Empty : "s")}";
+            : $"{lines} line{(lines == 1 ? string.Empty : "s")}";
 
-        var subject = progress.Path ?? progress.ToolName;
-        var prefix = $"  {icon} {verb} ";
-        var suffix = $"{Theme.StatusSeparator}{count}";
+        if (_toolProgressOpen && string.Equals(text, _toolProgressText, StringComparison.Ordinal))
+            return;
 
-        var subjectWidth = Capabilities.Width - DisplayWidth.Of(prefix) - DisplayWidth.Of(suffix);
-        subject = subjectWidth <= 0 ? string.Empty : Theme.Truncate(subject, subjectWidth);
+        var styled = Capabilities.Ansi ? Ansi.Gray(text) : text;
 
-        var plain = prefix + subject + suffix;
-        var styled = Capabilities.Ansi
-            ? $"  {Ansi.Dim(icon)} {Ansi.Dim(verb)} {Ansi.BoldCyan(subject)}{Ansi.Gray(Theme.StatusSeparator)}{Ansi.BoldYellow(count)}"
-            : plain;
+        var line = new StringBuilder(styled.Length + 40);
+        line.Append(Ansi.SynchronizedUpdateBegin);
+        if (_toolProgressOpen)
+            line.Append('\r');
+        line.Append("  ").Append(styled)
+            .Append(Ansi.ClearToEndOfLine)
+            .Append(Ansi.SynchronizedUpdateEnd);
 
-        return (plain, styled);
+        _out.Write(line.ToString());
+        _out.Flush();
+        _toolProgressOpen = true;
+        _toolProgressText = text;
+    }
+
+    /// <summary>Flushes buffered reasoning/answer text so a tool line starts clean.</summary>
+    private void FlushTextLocked()
+    {
+        if (_thinkingActive)
+            _thinkingMarkdown.Flush();
+
+        if (_answerActive)
+            _markdown.Flush();
+    }
+
+    /// <summary>Moves to a fresh row when a partial line is still open.</summary>
+    private void EnsureLineStartLocked()
+    {
+        if (!_out.AtLineStart)
+            _out.WriteLine();
+    }
+
+    /// <summary>
+    /// Writes one tool call line: <c>  → ToolName arguments</c>. Shared by the live progress
+    /// header and the real invocation so both look identical.
+    /// </summary>
+    private void WriteToolLineLocked(string toolName, string argumentSummary)
+    {
+        var arrow = Capabilities.Ansi ? Ansi.BoldCyan(Theme.ToolArrow.TrimEnd()) : Theme.ToolArrow.TrimEnd();
+        var name = Capabilities.Ansi ? Ansi.Bold(toolName) : toolName;
+        var args = Capabilities.Ansi ? Ansi.Gray(argumentSummary) : argumentSummary;
+
+        _out.Write("  ");
+        _out.Write($"{arrow} {name}");
+        if (!string.IsNullOrEmpty(args))
+            _out.Write($" {args}");
+        _out.WriteLine();
+        _out.Flush();
     }
 
     public void ToolCall(string toolName, string argumentSummary)
     {
         ThinkingEnded();
         Activity(label: $"Running {toolName}");
-        WriteIndent();
-        WriteSpinnerSafe(() =>
-        {
-            var arrow = Capabilities.Ansi ? Ansi.BoldCyan(Theme.ToolArrow.TrimEnd()) : Theme.ToolArrow.TrimEnd();
-            var name = Capabilities.Ansi ? Ansi.Bold(toolName) : toolName;
-            var args = Capabilities.Ansi ? Ansi.Gray(argumentSummary) : argumentSummary;
 
-            _out.Write($"{arrow} {name}");
-            if (!string.IsNullOrEmpty(args))
-                _out.Write($" {args}");
-            _out.WriteLine();
-        });
+        lock (_gate)
+        {
+            if (_disposed)
+                return;
+
+            // Live progress may already have printed this very call, counter included; the
+            // invocation must not print a second identical line for it.
+            if (ConsumeAnnouncedCallLocked(toolName, argumentSummary))
+                return;
+        }
+
+        WriteSpinnerSafe(() => WriteToolLineLocked(toolName, argumentSummary));
+    }
+
+    /// <summary>
+    /// Matches a call against the headers live progress printed, consuming one when it is
+    /// the same invocation. Compared by tool and path, since the display summary is the
+    /// path the tool's own formatting renders.
+    /// </summary>
+    private bool ConsumeAnnouncedCallLocked(string toolName, string argumentSummary)
+    {
+        for (var i = 0; i < _announcedCalls.Count; i++)
+        {
+            var (name, subject) = _announcedCalls[i];
+            if (!string.Equals(name, toolName, StringComparison.Ordinal))
+                continue;
+
+            if (!SamePath(subject, argumentSummary))
+                continue;
+
+            _announcedCalls.RemoveAt(i);
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool SamePath(string announced, string summary)
+    {
+        var left = NormalizePath(announced);
+        var right = NormalizePath(summary);
+
+        if (string.Equals(left, right, StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        return left.EndsWith("/" + right, StringComparison.OrdinalIgnoreCase) ||
+               right.EndsWith("/" + left, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string NormalizePath(string path)
+    {
+        var text = path.Replace('\\', '/').Trim();
+
+        // A tool may append a detail to its own call line: "(all)" for a replace-all edit,
+        // "(179 lines)" for a write. The live header carries the bare path, so the detail is
+        // not part of the identity.
+        var detail = text.LastIndexOf(" (", StringComparison.Ordinal);
+        if (detail > 0 && text.EndsWith(')'))
+            text = text[..detail].TrimEnd();
+
+        return text;
     }
 
     public void ToolResult(string toolName, string summary, TimeSpan elapsed, ToolOutcome outcome)

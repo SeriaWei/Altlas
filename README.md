@@ -326,6 +326,11 @@ What else keeps a run safe:
 > and `ReadFile src/a.cs` omits a default `offset`. Full arguments are still recorded —
 > `--log-level debug` logs every tool request with complete arguments and results.
 
+> File tools print their call line as soon as the model has streamed the path, then count the
+> payload as it arrives on the line below (`22 lines`), so a large `EditFile`/`WriteFile`
+> shows real progress before it touches anything. The invocation itself prints nothing extra:
+> its line is already on screen.
+
 > In a piped run (`altlas -p "..."`) there is no terminal to confirm on, so flagged commands
 > are blocked rather than run; file tools can still modify your workspace. Point `-c` at a
 > scratch directory when running unattended.
