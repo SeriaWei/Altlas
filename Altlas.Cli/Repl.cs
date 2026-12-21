@@ -585,7 +585,7 @@ public sealed class Repl : IDisposable
         var refs = _runtime.Config.GetAllModelRefs().ToList();
         if (refs.Count == 0)
         {
-            _editor.Notice = "No models configured.";
+            _renderer.Warn("No models configured.");
             return;
         }
 
@@ -595,15 +595,16 @@ public sealed class Repl : IDisposable
 
         if (!_runtime.TrySelectModel(next, out var error))
         {
-            _editor.Notice = error ?? "Unknown model.";
+            _renderer.Warn(error ?? "Unknown model.");
             return;
         }
 
-        var notice = $"Model: {_runtime.ModelRef} ({_runtime.Model.DisplayName})";
-        if (_runtime.LastConfigWriteError is { } writeError)
-            notice += $"  ({writeError})";
+        // The active model is already shown in the fixed footer under the input box, so
+        // cycling with Ctrl+P needs no transient notice above the box.
+        _editor.Notice = null;
 
-        _editor.Notice = notice;
+        if (_runtime.LastConfigWriteError is { } writeError)
+            _renderer.Warn($"Could not save the selected model: {writeError}");
     }
 
     /// <summary>
