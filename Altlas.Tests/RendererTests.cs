@@ -90,6 +90,24 @@ public class RendererTests
     }
 
     [Fact]
+    public void ToolProgress_UsesTheToolsUnit()
+    {
+        var writer = new StringWriter();
+        using var renderer = new SpectreRenderer(
+            new ConsoleCapabilities(Ansi: true, Unicode: true, Interactive: true, Width: 100, Height: 24),
+            writer);
+
+        renderer.TurnStarted();
+        renderer.ToolProgress(new ToolProgressInfo(
+            "RunScript", "build", 42, Completed: true, Unit: ToolProgressUnit.Chars, CallId: "c1"));
+
+        var text = Ansi.Strip(writer.ToString());
+
+        Assert.Contains("42 chars", text);
+        Assert.DoesNotContain("lines", text);
+    }
+
+    [Fact]
     public void ToolProgress_WithoutAPathStillPrintsTheRealCallLine()
     {
         var writer = new StringWriter();

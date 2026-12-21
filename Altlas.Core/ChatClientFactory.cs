@@ -33,13 +33,18 @@ public static class ChatClientFactory
     /// Invoked while a streaming tool call's arguments arrive, before the tool exists as a
     /// complete call. Null disables the transport-level observer entirely.
     /// </param>
+    /// <param name="toolProgressSpecs">
+    /// Resolves the observation policy a tool declared through <see cref="ITool.Progress"/>.
+    /// A tool with no spec is not observed. Required for progress to fire.
+    /// </param>
     public static IChatClient CreateChatClient(
         ProviderConfig provider,
         ModelEntry model,
         int maxRetries = RetryingChatClient.DefaultMaxRetries,
         TimeSpan? baseDelay = null,
         Action<RateLimitRetryInfo>? onRetry = null,
-        Action<ToolProgressInfo>? onToolProgress = null)
+        Action<ToolProgressInfo>? onToolProgress = null,
+        Func<string, ToolProgressSpec?>? toolProgressSpecs = null)
     {
         OpenAIClientOptions options = new();
 
@@ -68,9 +73,10 @@ public static class ChatClientFactory
         // live "N lines received" view has to be read from the raw SSE body. PerCall sees
         // exactly one final response, with retries already resolved. The observer never
         // alters the stream.
-        if (onToolProgress is not null)
+        if (onToolProgress is not null && toolProgressSpecs is not null)
         {
-            options.AddPolicy(new ToolProgressPolicy(onToolProgress), PipelinePosition.PerCall);
+            options.AddPolicy(
+                new ToolProgressPolicy(onToolProgress, toolProgressSpecs), PipelinePosition.PerCall);
         }
 
         OpenAIClient openAIClient;

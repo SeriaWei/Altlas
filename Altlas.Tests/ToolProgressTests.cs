@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using Altlas.Core;
 using Altlas.Core.Configuration;
+using Altlas.Tools;
 using Microsoft.Extensions.AI;
 
 namespace Altlas.Tests;
@@ -12,22 +13,22 @@ public class ToolProgressTests
     public void ChatCompletionsDeltasCountPayloadLines()
     {
         var events = new List<ToolProgressInfo>();
-        var parser = new ToolProgressSseParser(events.Add);
+        var parser = new ToolProgressSseParser(events.Add, ResolveSpec);
 
         Feed(parser, ChatDelta(
             index: 0,
             name: "EditFile",
             arguments: "{\"path\":\"src/a.cs\",\"newString\":\"one\\ntwo"));
 
-        Assert.Contains(events, e => e.ToolName == "EditFile" && e.Path == "src/a.cs" && e.Lines == 2);
+        Assert.Contains(events, e => e.ToolName == "EditFile" && e.Subject == "src/a.cs" && e.Count == 2);
 
         Feed(parser, ChatDelta(index: 0, name: null, arguments: "\\nthree\"}"));
         Done(parser);
 
         var last = events[^1];
         Assert.Equal("EditFile", last.ToolName);
-        Assert.Equal("src/a.cs", last.Path);
-        Assert.Equal(3, last.Lines);
+        Assert.Equal("src/a.cs", last.Subject);
+        Assert.Equal(3, last.Count);
         Assert.True(last.Completed);
     }
 
@@ -35,27 +36,27 @@ public class ToolProgressTests
     public void EscapeSplitAcrossDeltasIsCounted()
     {
         var events = new List<ToolProgressInfo>();
-        var parser = new ToolProgressSseParser(events.Add);
+        var parser = new ToolProgressSseParser(events.Add, ResolveSpec);
 
         Feed(parser, ChatDelta(
             index: 0,
             name: "EditFile",
             arguments: "{\"path\":\"a.txt\",\"newString\":\"a\\"));
 
-        Assert.DoesNotContain(events, e => e.Lines > 1);
+        Assert.DoesNotContain(events, e => e.Count > 1);
 
         Feed(parser, ChatDelta(index: 0, name: null, arguments: "nb\"}"));
 
         Done(parser);
 
-        Assert.Contains(events, e => e.Lines == 2 && e.Completed);
+        Assert.Contains(events, e => e.Count == 2 && e.Completed);
     }
 
     [Fact]
     public void PathIsReadFromALargeSingleDelta()
     {
         var events = new List<ToolProgressInfo>();
-        var parser = new ToolProgressSseParser(events.Add);
+        var parser = new ToolProgressSseParser(events.Add, ResolveSpec);
 
         // Some providers stream the whole arguments object at once, so the first lookup
         // already sees a payload far past the path-scan window.
@@ -69,7 +70,7 @@ public class ToolProgressTests
         Done(parser);
 
         var last = events[^1];
-        Assert.Equal("a.txt", last.Path);
+        Assert.Equal("a.txt", last.Subject);
         Assert.True(last.Completed);
     }
 
@@ -77,7 +78,7 @@ public class ToolProgressTests
     public void PathIsFoundEvenWhenItArrivesAfterALargePayload()
     {
         var events = new List<ToolProgressInfo>();
-        var parser = new ToolProgressSseParser(events.Add);
+        var parser = new ToolProgressSseParser(events.Add, ResolveSpec);
 
         // The model does not have to emit "path" first: a big payload ahead of it must not
         // leave the call without a name (and therefore without a counter).
@@ -86,18 +87,18 @@ public class ToolProgressTests
             name: "EditFile",
             arguments: "{\"newString\":\"" + new string('x', 20_000) + "\","));
 
-        Assert.All(events, e => Assert.Null(e.Path));
+        Assert.All(events, e => Assert.Null(e.Subject));
 
         Feed(parser, ChatDelta(index: 0, name: null, arguments: "\"path\":\"GIT-CHANGES.md\"}"));
 
-        Assert.Equal("GIT-CHANGES.md", events[^1].Path);
+        Assert.Equal("GIT-CHANGES.md", events[^1].Subject);
     }
 
     [Fact]
     public void ProgressSamplesCarryTheCallIdentity()
     {
         var events = new List<ToolProgressInfo>();
-        var parser = new ToolProgressSseParser(events.Add);
+        var parser = new ToolProgressSseParser(events.Add, ResolveSpec);
 
         Feed(parser, ChatDelta(index: 0, name: "EditFile", arguments: "{\"path\":\"a.txt\","));
 
@@ -110,9 +111,9 @@ public class ToolProgressTests
         var first = new List<ToolProgressInfo>();
         var second = new List<ToolProgressInfo>();
 
-        Feed(new ToolProgressSseParser(first.Add),
+        Feed(new ToolProgressSseParser(first.Add, ResolveSpec),
             ChatDelta(index: 0, name: "WriteFile", arguments: "{\"path\":\"a.txt\","));
-        Feed(new ToolProgressSseParser(second.Add),
+        Feed(new ToolProgressSseParser(second.Add, ResolveSpec),
             ChatDelta(index: 0, name: "WriteFile", arguments: "{\"path\":\"a.txt\","));
 
         // Both responses number the call 0; the identity must still tell them apart.
@@ -120,10 +121,45 @@ public class ToolProgressTests
     }
 
     [Fact]
+    public void BuiltInFileToolsDeclareTheirOwnProgressSpecs()
+    {
+        var workspace = Path.GetTempPath();
+
+        Assert.Equal(new ToolProgressSpec("path", "content"), new WriteFileTool(workspace).Progress);
+        Assert.Equal(new ToolProgressSpec("path", "newString"), new EditFileTool(workspace).Progress);
+        Assert.Equal(new ToolProgressSpec("path", "newContent"), new FilePatchTool(workspace).Progress);
+        Assert.Null(new ReadFileTool(workspace).Progress);
+    }
+
+    [Fact]
+    public void ToolWithItsOwnSpecIsObservedByItsOwnKeys()
+    {
+        var events = new List<ToolProgressInfo>();
+        var spec = new ToolProgressSpec("command", "script", ToolProgressUnit.Chars);
+        var parser = new ToolProgressSseParser(
+            events.Add,
+            name => name == "RunScript" ? spec : null);
+
+        Feed(parser, ChatDelta(
+            index: 0,
+            name: "RunScript",
+            arguments: "{\"command\":\"build\",\"script\":\"abc\"}"));
+
+        Done(parser);
+
+        var last = events[^1];
+        Assert.Equal("RunScript", last.ToolName);
+        Assert.Equal("build", last.Subject);
+        Assert.Equal(3, last.Count);
+        Assert.Equal(ToolProgressUnit.Chars, last.Unit);
+        Assert.True(last.Completed);
+    }
+
+    [Fact]
     public void NonFileToolIsIgnored()
     {
         var events = new List<ToolProgressInfo>();
-        var parser = new ToolProgressSseParser(events.Add);
+        var parser = new ToolProgressSseParser(events.Add, ResolveSpec);
 
         Feed(parser, ChatDelta(index: 0, name: "ReadFile", arguments: "{\"path\":\"a.txt\"}"));
 
@@ -134,7 +170,7 @@ public class ToolProgressTests
     public void WriteFileContentIsCounted()
     {
         var events = new List<ToolProgressInfo>();
-        var parser = new ToolProgressSseParser(events.Add);
+        var parser = new ToolProgressSseParser(events.Add, ResolveSpec);
 
         Feed(parser, ChatDelta(
             index: 0,
@@ -145,8 +181,8 @@ public class ToolProgressTests
 
         var last = events[^1];
         Assert.Equal("WriteFile", last.ToolName);
-        Assert.Equal("a.txt", last.Path);
-        Assert.Equal(3, last.Lines);
+        Assert.Equal("a.txt", last.Subject);
+        Assert.Equal(3, last.Count);
         Assert.True(last.Completed);
     }
 
@@ -154,7 +190,7 @@ public class ToolProgressTests
     public void ResponsesApiArgumentsDeltaIsCounted()
     {
         var events = new List<ToolProgressInfo>();
-        var parser = new ToolProgressSseParser(events.Add);
+        var parser = new ToolProgressSseParser(events.Add, ResolveSpec);
 
         Feed(parser, Sse(
             "event: response.output_item.added",
@@ -173,7 +209,7 @@ public class ToolProgressTests
                 delta = "{\"path\":\"a.txt\",\"newContent\":\"one\\ntwo",
             })));
 
-        Assert.Contains(events, e => e.Path == "a.txt" && e.Lines == 2);
+        Assert.Contains(events, e => e.Subject == "a.txt" && e.Count == 2);
 
         Feed(parser, Sse(
             "event: response.function_call_arguments.delta",
@@ -194,7 +230,7 @@ public class ToolProgressTests
 
         var last = events[^1];
         Assert.Equal("FilePatch", last.ToolName);
-        Assert.Equal(3, last.Lines);
+        Assert.Equal(3, last.Count);
         Assert.True(last.Completed);
     }
 
@@ -227,15 +263,16 @@ public class ToolProgressTests
             provider,
             model,
             maxRetries: 0,
-            onToolProgress: events.Add);
+            onToolProgress: events.Add,
+            toolProgressSpecs: ResolveSpec);
 
         await foreach (var _ in client.GetStreamingResponseAsync(
             new[] { new ChatMessage(ChatRole.User, "edit the file") }))
         {
         }
 
-        Assert.Contains(events, e => e.ToolName == "EditFile" && e.Path == "src/a.cs" && e.Lines == 2);
-        Assert.Equal(3, events[^1].Lines);
+        Assert.Contains(events, e => e.ToolName == "EditFile" && e.Subject == "src/a.cs" && e.Count == 2);
+        Assert.Equal(3, events[^1].Count);
     }
 
     [Fact]
@@ -296,7 +333,8 @@ public class ToolProgressTests
             provider,
             model,
             maxRetries: 0,
-            onToolProgress: observeProgress ? _ => { } : null);
+            onToolProgress: observeProgress ? _ => { } : null,
+            toolProgressSpecs: observeProgress ? ResolveSpec : null);
 
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
 
@@ -309,6 +347,16 @@ public class ToolProgressTests
 
         return stopwatch.Elapsed;
     }
+
+    private static readonly Dictionary<string, ToolProgressSpec> Specs =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["EditFile"] = new("path", "newString"),
+            ["WriteFile"] = new("path", "content"),
+            ["FilePatch"] = new("path", "newContent"),
+        };
+
+    private static ToolProgressSpec? ResolveSpec(string toolName) => Specs.GetValueOrDefault(toolName);
 
     private static void Feed(ToolProgressSseParser parser, string sse) =>
         parser.Feed(Encoding.UTF8.GetBytes(sse));

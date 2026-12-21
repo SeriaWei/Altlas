@@ -328,8 +328,10 @@ What else keeps a run safe:
 
 > File tools print their call line as soon as the model has streamed the path, then count the
 > payload as it arrives on the line below (`22 lines`), so a large `EditFile`/`WriteFile`
-> shows real progress before it touches anything. The invocation itself prints nothing extra:
-> its line is already on screen.
+> shows real progress before it touches anything. Which argument names the call and which
+> carries the counted payload is declared by the tool itself (`ITool.Progress`), so another
+> tool can opt in without the renderer knowing its name. The invocation itself prints nothing
+> extra: its line is already on screen.
 
 > In a piped run (`altlas -p "..."`) there is no terminal to confirm on, so flagged commands
 > are blocked rather than run; file tools can still modify your workspace. Point `-c` at a

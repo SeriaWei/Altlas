@@ -132,6 +132,9 @@ public sealed class FilePatchTool : ToolBase
     }
 
     /// <inheritdoc/>
+    public override ToolProgressSpec? Progress { get; } = new("path", "newContent");
+
+    /// <inheritdoc/>
     public override string FormatCall(ToolCallArguments args)
     {
         if (args.Path("path", _workspace.CurrentDirectory) is not { } path)

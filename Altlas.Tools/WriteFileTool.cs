@@ -48,6 +48,9 @@ public sealed class WriteFileTool : ToolBase
     }
 
     /// <inheritdoc/>
+    public override ToolProgressSpec? Progress { get; } = new("path", "content");
+
+    /// <inheritdoc/>
     public override string FormatCall(ToolCallArguments args) =>
         args.Path("path", _workspace.CurrentDirectory) is { } path
             ? ToolDisplay.Join(path, args.SizeHint("content"))

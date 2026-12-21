@@ -46,6 +46,9 @@ public abstract class ToolBase : ITool
     public virtual string FormatResult(object? result) => ToolDisplay.SummarizeResult(result);
 
     /// <inheritdoc/>
+    public virtual ToolProgressSpec? Progress => null;
+
+    /// <inheritdoc/>
     public ValueTask<object?> ExecuteAsync(ToolInvocation invocation, CancellationToken ct = default)
     {
         var token = invocation.CancellationToken == default ? ct : invocation.CancellationToken;

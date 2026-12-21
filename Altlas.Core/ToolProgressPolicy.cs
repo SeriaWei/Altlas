@@ -18,9 +18,15 @@ namespace Altlas.Core;
 internal sealed class ToolProgressPolicy : PipelinePolicy
 {
     private readonly Action<ToolProgressInfo> _onProgress;
+    private readonly Func<string, ToolProgressSpec?> _progressSpecs;
 
-    public ToolProgressPolicy(Action<ToolProgressInfo> onProgress) =>
+    public ToolProgressPolicy(
+        Action<ToolProgressInfo> onProgress,
+        Func<string, ToolProgressSpec?> progressSpecs)
+    {
         _onProgress = onProgress;
+        _progressSpecs = progressSpecs;
+    }
 
     public override void Process(
         PipelineMessage message,
@@ -52,7 +58,7 @@ internal sealed class ToolProgressPolicy : PipelinePolicy
             if (message.Response?.ContentStream is not { } stream)
                 return;
 
-            message.Response.ContentStream = new ToolProgressStream(stream, _onProgress);
+            message.Response.ContentStream = new ToolProgressStream(stream, _onProgress, _progressSpecs);
         }
         catch (Exception)
         {
@@ -71,10 +77,13 @@ internal sealed class ToolProgressStream : Stream
     private readonly ToolProgressSseParser _parser;
     private bool _completed;
 
-    public ToolProgressStream(Stream inner, Action<ToolProgressInfo> onProgress)
+    public ToolProgressStream(
+        Stream inner,
+        Action<ToolProgressInfo> onProgress,
+        Func<string, ToolProgressSpec?> progressSpecs)
     {
         _inner = inner;
-        _parser = new ToolProgressSseParser(onProgress);
+        _parser = new ToolProgressSseParser(onProgress, progressSpecs);
     }
 
     public override bool CanRead => true;
@@ -158,6 +167,7 @@ internal sealed class ToolProgressSseParser
     private static int _nextStream;
 
     private readonly Action<ToolProgressInfo> _onProgress;
+    private readonly Func<string, ToolProgressSpec?> _progressSpecs;
     private readonly Decoder _decoder = Encoding.UTF8.GetDecoder();
     private readonly StringBuilder _line = new();
     private readonly StringBuilder _data = new();
@@ -173,8 +183,13 @@ internal sealed class ToolProgressSseParser
     private char[] _charBuffer = new char[1024];
     private bool _completed;
 
-    public ToolProgressSseParser(Action<ToolProgressInfo> onProgress) =>
+    public ToolProgressSseParser(
+        Action<ToolProgressInfo> onProgress,
+        Func<string, ToolProgressSpec?> progressSpecs)
+    {
         _onProgress = onProgress;
+        _progressSpecs = progressSpecs;
+    }
 
     /// <summary>Feeds one raw chunk of the response body.</summary>
     public void Feed(ReadOnlySpan<byte> bytes)
@@ -407,13 +422,17 @@ internal sealed class ToolProgressSseParser
         if (state.ToolName is null && !string.IsNullOrWhiteSpace(name))
         {
             state.ToolName = name;
-            if (!TryPayloadKey(name!, out var payloadKey))
+
+            // The tool owns the observation policy: which argument names the call and which
+            // carries the payload to measure. A tool without a spec is ignored entirely.
+            if (_progressSpecs(name!) is not { } spec)
             {
                 state.Ignored = true;
                 return;
             }
 
-            state.Scanner = new PayloadLineScanner(payloadKey);
+            state.Spec = spec;
+            state.Scanner = new PayloadLineScanner(spec.PayloadKey);
         }
 
         if (string.IsNullOrEmpty(arguments))
@@ -421,21 +440,21 @@ internal sealed class ToolProgressSseParser
 
         state.Raw.Append(arguments);
 
-        if (state.Scanner is null)
+        if (state.Scanner is null || state.Spec is null)
             return;
 
-        if (state.Path is null)
-            state.Path = TryReadStringProperty(state.Raw, "path");
+        if (state.Subject is null)
+            state.Subject = TryReadStringProperty(state.Raw, state.Spec.SubjectKey);
 
         state.Scanner.Scan(state.Raw);
 
-        var pathChanged = !string.Equals(state.Path, state.LastPath, StringComparison.Ordinal);
+        var subjectChanged = !string.Equals(state.Subject, state.LastSubject, StringComparison.Ordinal);
 
         // The payload string closing is not the call closing: the model may still have fields
         // to emit after it (a `path` placed last, for one), and finishing here would freeze
         // the counter before the rest of the arguments arrive. Completion comes from the
         // stream instead — finish_reason, [DONE], or the end of the body.
-        Emit(state, bypassThrottle: pathChanged, completed: false);
+        Emit(state, bypassThrottle: subjectChanged, completed: false);
     }
 
     private void Complete(string key)
@@ -452,7 +471,7 @@ internal sealed class ToolProgressSseParser
 
     private void Emit(CallState state, bool bypassThrottle, bool completed)
     {
-        if (state.Ignored || state.ToolName is null || state.Scanner is null)
+        if (state.Ignored || state.ToolName is null || state.Scanner is null || state.Spec is null)
             return;
 
         // A call reports its samples once and then closes: late argument deltas of an already
@@ -460,12 +479,14 @@ internal sealed class ToolProgressSseParser
         if (state.Completed)
             return;
 
-        var lines = state.Scanner.Lines;
-        var path = state.Path;
+        var count = state.Spec.Unit == ToolProgressUnit.Chars
+            ? state.Scanner.Chars
+            : state.Scanner.Lines;
+        var subject = state.Subject;
         var now = Environment.TickCount64;
 
-        var changed = lines != state.LastLines ||
-                      !string.Equals(path, state.LastPath, StringComparison.Ordinal);
+        var changed = count != state.LastCount ||
+                      !string.Equals(subject, state.LastSubject, StringComparison.Ordinal);
 
         if (!completed && !changed)
             return;
@@ -477,14 +498,15 @@ internal sealed class ToolProgressSseParser
             return;
         }
 
-        state.LastLines = lines;
-        state.LastPath = path;
+        state.LastCount = count;
+        state.LastSubject = subject;
         state.LastEmitTicks = now;
         state.Completed = completed;
 
         try
         {
-            _onProgress(new ToolProgressInfo(state.ToolName, path, lines, completed, state.Id));
+            _onProgress(new ToolProgressInfo(
+                state.ToolName, subject, count, completed, state.Spec.Unit, state.Id));
         }
         catch (Exception)
         {
@@ -496,30 +518,6 @@ internal sealed class ToolProgressSseParser
         element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString()
             : null;
-
-    private static bool TryPayloadKey(string toolName, out string key)
-    {
-        if (toolName.Equals("EditFile", StringComparison.OrdinalIgnoreCase))
-        {
-            key = "newString";
-            return true;
-        }
-
-        if (toolName.Equals("WriteFile", StringComparison.OrdinalIgnoreCase))
-        {
-            key = "content";
-            return true;
-        }
-
-        if (toolName.Equals("FilePatch", StringComparison.OrdinalIgnoreCase))
-        {
-            key = "newContent";
-            return true;
-        }
-
-        key = string.Empty;
-        return false;
-    }
 
     /// <summary>
     /// Reads a complete string property from a (possibly still incomplete) argument
@@ -626,11 +624,12 @@ internal sealed class ToolProgressSseParser
     {
         public string? Id;
         public string? ToolName;
+        public ToolProgressSpec? Spec;
         public PayloadLineScanner? Scanner;
         public StringBuilder Raw { get; } = new();
-        public string? Path;
-        public string? LastPath;
-        public int LastLines = -1;
+        public string? Subject;
+        public string? LastSubject;
+        public int LastCount = -1;
         public long LastEmitTicks;
         public bool Completed;
         public bool Ignored;
@@ -663,6 +662,9 @@ internal sealed class ToolProgressSseParser
         public bool IsComplete => _phase == Phase.Done;
 
         public int Lines => _contentChars == 0 ? 0 : _newlines + 1;
+
+        /// <summary>Characters of payload content received so far, newlines included.</summary>
+        public int Chars => _contentChars;
 
         public void Scan(StringBuilder raw)
         {

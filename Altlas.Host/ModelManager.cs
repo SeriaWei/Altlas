@@ -31,6 +31,13 @@ public sealed class ModelManager
     /// </summary>
     public Action<ToolProgressInfo>? OnToolProgress { get; set; }
 
+    /// <summary>
+    /// Resolves the live-progress observation policy a tool declared through
+    /// <see cref="ITool.Progress"/>. Set before <see cref="Initialize"/>; may be called on a
+    /// worker thread.
+    /// </summary>
+    public Func<string, ToolProgressSpec?>? ToolProgressSpecs { get; set; }
+
     /// <summary>Builds a client with the configured retry policy and notification hook.</summary>
     private IChatClient BuildClient(ProviderConfig provider, ModelEntry model, bool observeToolProgress = true) =>
         ChatClientFactory.CreateChatClient(
@@ -39,7 +46,8 @@ public sealed class ModelManager
             _config.EffectiveRateLimitMaxRetries,
             _config.EffectiveRateLimitBaseDelay,
             OnRateLimitRetry,
-            observeToolProgress ? OnToolProgress : null);
+            observeToolProgress ? OnToolProgress : null,
+            observeToolProgress ? ToolProgressSpecs : null);
 
     /// <summary>
     /// Logs the endpoint a client is about to be built for. The API key is never logged —

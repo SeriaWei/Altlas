@@ -70,6 +70,8 @@ public sealed class AgentRuntime : IDisposable
         {
             OnRateLimitRetry = onRateLimitRetry,
             OnToolProgress = onToolProgress,
+            // Resolved when the stream is parsed, by which time Tools is populated below.
+            ToolProgressSpecs = ResolveToolProgressSpec,
         };
 
         try
@@ -122,6 +124,22 @@ public sealed class AgentRuntime : IDisposable
     }
 
     public AppConfig Config { get; }
+
+    /// <summary>Looks up a tool's declared live-progress policy by model-visible name.</summary>
+    private ToolProgressSpec? ResolveToolProgressSpec(string toolName)
+    {
+        if (Tools is null)
+            return null;
+
+        foreach (var tool in Tools)
+        {
+            if (string.Equals(tool.Name, toolName, StringComparison.OrdinalIgnoreCase))
+                return tool.Progress;
+        }
+
+        return null;
+    }
+
     public ConfigLocation ConfigLocation { get; }
     public CredentialResolution Credentials { get; }
 

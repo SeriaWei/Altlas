@@ -31,6 +31,13 @@ public interface ITool
     string FormatCall(ToolCallArguments arguments);
 
     /// <summary>
+    /// Describes how live progress should observe this tool's streamed arguments before
+    /// invocation. Return null (the default) when the tool has nothing useful to show while
+    /// its arguments arrive.
+    /// </summary>
+    ToolProgressSpec? Progress => null;
+
+    /// <summary>
     /// Executes the tool with model-supplied arguments. Expected failures are returned as
     /// an <c>[ERROR] ...</c> result string; unexpected exceptions propagate to the caller.
     /// </summary>

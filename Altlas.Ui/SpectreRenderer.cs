@@ -342,7 +342,7 @@ public sealed class SpectreRenderer : IRenderer
             ClearSpinnerLocked();
             _spinnerLabel = null;
 
-            var callId = progress.CallId ?? $"{progress.ToolName}:{progress.Path ?? string.Empty}";
+            var callId = progress.CallId ?? $"{progress.ToolName}:{progress.Subject ?? string.Empty}";
 
             // A sample for another call ends the counter of the one on screen; the new call
             // gets its own call line (once) and its own counter underneath.
@@ -351,23 +351,23 @@ public sealed class SpectreRenderer : IRenderer
 
             if (!_progressHeaders.Contains(callId))
             {
-                // The call line is printed as soon as the file name is known, so the counter
-                // below it always belongs to a named file. Without a name there is nothing to
+                // The call line is printed as soon as the call's subject is known, so the counter
+                // below it always belongs to a named call. Without a subject there is nothing to
                 // announce here: the ordinary call line prints once the tool actually runs.
-                if (progress.Path is not { Length: > 0 })
+                if (progress.Subject is not { Length: > 0 })
                     return;
 
                 FlushTextLocked();
                 EnsureLineStartLocked();
 
-                WriteToolLineLocked(progress.ToolName, progress.Path);
+                WriteToolLineLocked(progress.ToolName, progress.Subject);
                 _progressHeaders.Add(callId);
-                _announcedCalls.Add((progress.ToolName, progress.Path));
+                _announcedCalls.Add((progress.ToolName, progress.Subject));
             }
 
             _progressCallId = callId;
 
-            DrawLineCountLocked(progress.Lines);
+            DrawLineCountLocked(progress.Count, progress.Unit);
 
             if (progress.Completed)
             {
@@ -384,14 +384,12 @@ public sealed class SpectreRenderer : IRenderer
     }
 
     /// <summary>
-    /// Redraws the line counter under the call line. One row only, so the number visibly
+    /// Redraws the progress counter under the call line. One row only, so the number visibly
     /// grows instead of the transcript filling with partial counts.
     /// </summary>
-    private void DrawLineCountLocked(int lines)
+    private void DrawLineCountLocked(int count, ToolProgressUnit unit)
     {
-        var text = lines <= 0
-            ? Theme.Ellipsis
-            : $"{lines} line{(lines == 1 ? string.Empty : "s")}";
+        var text = FormatProgressCount(count, unit);
 
         if (_toolProgressOpen && string.Equals(text, _toolProgressText, StringComparison.Ordinal))
             return;
@@ -410,6 +408,18 @@ public sealed class SpectreRenderer : IRenderer
         _out.Flush();
         _toolProgressOpen = true;
         _toolProgressText = text;
+    }
+
+    private string FormatProgressCount(int count, ToolProgressUnit unit)
+    {
+        if (count <= 0)
+            return Theme.Ellipsis;
+
+        return unit switch
+        {
+            ToolProgressUnit.Chars => $"{count} chars",
+            _ => $"{count} line{(count == 1 ? string.Empty : "s")}",
+        };
     }
 
     /// <summary>Flushes buffered reasoning/answer text so a tool line starts clean.</summary>
@@ -491,8 +501,8 @@ public sealed class SpectreRenderer : IRenderer
 
     private static bool SamePath(string announced, string summary)
     {
-        var left = NormalizePath(announced);
-        var right = NormalizePath(summary);
+        var left = NormalizeSubject(announced);
+        var right = NormalizeSubject(summary);
 
         if (string.Equals(left, right, StringComparison.OrdinalIgnoreCase))
             return true;
@@ -501,9 +511,9 @@ public sealed class SpectreRenderer : IRenderer
                right.EndsWith("/" + left, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static string NormalizePath(string path)
+    private static string NormalizeSubject(string subject)
     {
-        var text = path.Replace('\\', '/').Trim();
+        var text = subject.Replace('\\', '/').Trim();
 
         // A tool may append a detail to its own call line: "(all)" for a replace-all edit,
         // "(179 lines)" for a write. The live header carries the bare path, so the detail is

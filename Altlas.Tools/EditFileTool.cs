@@ -126,6 +126,9 @@ public sealed class EditFileTool : ToolBase
     }
 
     /// <inheritdoc/>
+    public override ToolProgressSpec? Progress { get; } = new("path", "newString");
+
+    /// <inheritdoc/>
     public override string FormatCall(ToolCallArguments args) =>
         args.Path("path", _workspace.CurrentDirectory) is { } path
             ? ToolDisplay.Join(path, args.Flag("replaceAll") ? "(all)" : null)
