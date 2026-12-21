@@ -178,6 +178,17 @@ public class BackgroundCommandOutputTests : BackgroundCommandTestsBase
     }
 
     [Fact]
+    public async Task Output_NonAsciiIsDecodedAsUtf8()
+    {
+        const string text = "已成功生成。中文输出";
+        var id = IdOf(StartTool.StartBackground(Echo(text)));
+
+        var result = await OutputTool.Output(id, waitSeconds: 15);
+
+        Assert.Contains(text, result);
+    }
+
+    [Fact]
     public async Task Output_Tail_ReturnsOnlyTheEndOfOutput()
     {
         var id = IdOf(StartTool.StartBackground(Echo("abcdefghij")));

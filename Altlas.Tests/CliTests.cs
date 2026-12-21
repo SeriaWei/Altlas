@@ -291,6 +291,19 @@ public class ExecuteCommandOutputTests : ExecuteCommandTestsBase
         Assert.Contains("[ExitCode: 0]", result);
         Assert.Contains("he said 'hello'", result);
     }
+
+    [Fact]
+    public async Task NonAsciiOutput_IsDecodedAsUtf8()
+    {
+        // A windowless child has its own console (system code page), while the parent
+        // decodes the pipe as UTF-8; the shell's output must be forced to UTF-8 to match.
+        const string text = "已成功生成。中文输出";
+
+        var result = await Tool.Execute(EchoCommand(text), timeoutSeconds: 30);
+
+        Assert.Contains("[ExitCode: 0]", result);
+        Assert.Contains(text, result);
+    }
 }
 
 /// <summary>Process cleanup after a timeout.</summary>
