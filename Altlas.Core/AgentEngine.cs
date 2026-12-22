@@ -450,6 +450,11 @@ public class AgentEngine
             _session.FinishTurn();
         }
 
+        // A plan whose items are all done is finished: drop it at the end of the turn so the
+        // next prompt starts with a clean list instead of a stale checklist.
+        if (_session.Todos.Snapshot.AllCompleted)
+            _session.Todos.Clear();
+
         sw.Stop();
 
         var turns = limitReached

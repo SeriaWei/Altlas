@@ -13,6 +13,42 @@ public static class ToolDisplay
     /// <summary>Longest command / task / message preview kept on one line.</summary>
     public const int DefaultPreviewChars = 60;
 
+    /// <summary>
+    /// Short, human-friendly names shown for tools in the console. Internal tool names stay
+    /// unchanged (they are what the model calls and what the session stores); only the
+    /// display is shortened.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<string, string> ShortNames =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["ReadFile"] = "Read",
+            ["EditFile"] = "Edit",
+            ["WriteFile"] = "Edit",
+            ["FilePatch"] = "Patch",
+            ["ExecuteCommand"] = "Shell",
+            ["ListDirectory"] = "Dir",
+            ["AskQuestion"] = "Ask",
+            ["StartBackgroundCommand"] = "BgStart",
+            ["GetBackgroundCommandOutput"] = "BgOut",
+            ["ListBackgroundCommands"] = "BgList",
+            ["KillBackgroundCommand"] = "BgKill",
+            ["CleanupBackgroundCommands"] = "BgClean",
+            ["StartSubagent"] = "Agent",
+            ["ListSubagents"] = "Agents",
+            ["CancelSubagent"] = "AgentStop",
+            ["MessageSubagent"] = "AgentMsg",
+            ["ResumeSubagent"] = "AgentResume",
+            ["NotifyParent"] = "Notify",
+            ["SwitchWorkingDirectory"] = "Cd",
+            ["WebFetch"] = "Fetch",
+            ["TodoWrite"] = "Todo",
+            ["TodoList"] = "Todos",
+        };
+
+    /// <summary>The display name of a tool: a short alias when one exists, else the name itself.</summary>
+    public static string ShortName(string toolName) =>
+        ShortNames.TryGetValue(toolName, out var shortName) ? shortName : toolName;
+
     /// <summary>Longest single value in the generic fallback.</summary>
     private const int GenericValueChars = 80;
 

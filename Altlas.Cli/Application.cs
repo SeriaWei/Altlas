@@ -269,9 +269,6 @@ public static class Application
                 }
             }
 
-            if (!options.Quiet)
-                repl.ShowBanner();
-
             // --- One-shot prompt -----------------------------------------------
             if (!string.IsNullOrWhiteSpace(options.Prompt))
             {

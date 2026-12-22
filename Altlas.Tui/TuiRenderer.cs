@@ -50,16 +50,6 @@ public sealed class TuiRenderer : IRenderer
 
     // --------------------------------------------------------------- layout
 
-    public void Banner()
-    {
-        var lines = AltlasLogo.Lines(Theme.Unicode, Width)
-            .Select(text => Line(text, TextRole.Accent, TextStyle.Bold))
-            .Append(StyledLine.Empty)
-            .ToArray();
-
-        Emit(lines);
-    }
-
     public void Rule(string title)
     {
         var bar = Theme.BoxHorizontal;
@@ -251,7 +241,8 @@ public sealed class TuiRenderer : IRenderer
 
             EndRateLimitLocked();
             var success = outcome == ToolOutcome.Success;
-            var body = string.IsNullOrEmpty(summary) ? toolName : $"{toolName}: {summary}";
+            var displayName = ToolDisplay.ShortName(toolName);
+            var body = string.IsNullOrEmpty(summary) ? displayName : $"{displayName}: {summary}";
 
             var spans = new List<StyledSpan>
             {
@@ -576,7 +567,7 @@ public sealed class TuiRenderer : IRenderer
             // Read tools return data to the agent (left); action tools take input (right).
             new(IsReadTool(toolName) ? Theme.ToolArrowOut : Theme.ToolArrowIn, TextRole.Accent, TextStyle.Bold),
             new(" "),
-            new(toolName, TextRole.Body, TextStyle.Bold),
+            new(ToolDisplay.ShortName(toolName), TextRole.Body, TextStyle.Bold),
         };
 
         if (!string.IsNullOrEmpty(argumentSummary))

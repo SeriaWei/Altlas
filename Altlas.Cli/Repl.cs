@@ -97,9 +97,6 @@ public sealed class Repl : IDisposable
             $"REPL ready | model {_runtime.ModelRef}, working directory '{_runtime.WorkingDirectory}'");
     }
 
-    /// <summary>Prints the welcome banner.</summary>
-    public void ShowBanner() => _renderer.Banner();
-
     /// <summary>Runs the read-eval-print loop until the user exits.</summary>
     public async Task<int> RunAsync()
     {

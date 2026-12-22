@@ -62,6 +62,37 @@ public class RuntimeTodoTests
     }
 
     [Fact]
+    public async Task FinishedPlan_IsClearedWhenTheTurnEnds()
+    {
+        var dir = TempDirectory.Create();
+        using var server = new FakeOpenAiEndpoint(0, "{}", OkBody);
+        server.Start();
+        using var runtime = NewRuntime(server, dir.Path, "test-model");
+
+        runtime.Todos.Add([new TodoInput("Done already")]);
+        runtime.Todos.TryUpdate("1", TodoStatus.Completed, content: null, activeForm: null, out _, out _);
+
+        await runtime.Engine.RunTurnAsync("hello");
+
+        Assert.True(runtime.Todos.Snapshot.IsEmpty);
+    }
+
+    [Fact]
+    public async Task UnfinishedPlan_SurvivesTheTurnEnd()
+    {
+        var dir = TempDirectory.Create();
+        using var server = new FakeOpenAiEndpoint(0, "{}", OkBody);
+        server.Start();
+        using var runtime = NewRuntime(server, dir.Path, "test-model");
+
+        runtime.Todos.Add([new TodoInput("Still pending")]);
+
+        await runtime.Engine.RunTurnAsync("hello");
+
+        Assert.Single(runtime.Todos.Snapshot.Items);
+    }
+
+    [Fact]
     public void ModelSwitch_KeepsTheSamePlanObject()
     {
         var dir = TempDirectory.Create();

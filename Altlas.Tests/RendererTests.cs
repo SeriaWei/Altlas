@@ -58,7 +58,7 @@ public class RendererTests
 
         var text = Ansi.Strip(writer.ToString());
 
-        var call = text.IndexOf("EditFile src/a.cs", StringComparison.Ordinal);
+        var call = text.IndexOf("Edit src/a.cs", StringComparison.Ordinal);
         var first = text.IndexOf("1 line", StringComparison.Ordinal);
         var last = text.IndexOf("22 lines", StringComparison.Ordinal);
 
@@ -84,7 +84,7 @@ public class RendererTests
 
         var text = Ansi.Strip(writer.ToString());
 
-        Assert.Equal(2, Occurrences(text, "→ EditFile src/a.cs"));
+        Assert.Equal(2, Occurrences(text, "→ Edit src/a.cs"));
         Assert.Contains("2 lines", text);
         Assert.Contains("5 lines", text);
     }
@@ -121,7 +121,7 @@ public class RendererTests
 
         var text = Ansi.Strip(writer.ToString());
 
-        Assert.Equal(1, Occurrences(text, "→ EditFile src/a.cs"));
+        Assert.Equal(1, Occurrences(text, "→ Edit src/a.cs"));
         Assert.DoesNotContain("4 lines", text);
     }
 
@@ -139,7 +139,7 @@ public class RendererTests
 
         var text = Ansi.Strip(writer.ToString());
 
-        Assert.Equal(1, Occurrences(text, "→ WriteFile GIT-CHANGES.md"));
+        Assert.Equal(1, Occurrences(text, "→ Edit GIT-CHANGES.md"));
         Assert.Contains("179 lines", text);
     }
 
@@ -157,7 +157,7 @@ public class RendererTests
 
         var text = Ansi.Strip(writer.ToString());
 
-        Assert.Equal(1, Occurrences(text, "→ EditFile src/a.cs"));
+        Assert.Equal(1, Occurrences(text, "→ Edit src/a.cs"));
     }
 
     [Fact]
@@ -180,9 +180,9 @@ public class RendererTests
 
         var text = Ansi.Strip(writer.ToString());
 
-        Assert.Equal(2, Occurrences(text, "→ WriteFile GIT-CHANGES.md"));
+        Assert.Equal(2, Occurrences(text, "→ Edit GIT-CHANGES.md"));
         Assert.True(
-            text.IndexOf("→ WriteFile GIT-CHANGES.md", StringComparison.Ordinal) <
+            text.IndexOf("→ Edit GIT-CHANGES.md", StringComparison.Ordinal) <
             text.IndexOf("3 lines", StringComparison.Ordinal),
             "the counter must never be drawn above its call line");
     }
@@ -275,18 +275,6 @@ public class RendererTests
     }
 
     [Fact]
-    public void Banner_RendersPixelWordmarkOnly()
-    {
-        var (renderer, writer) = Create();
-
-        var text = Output(renderer, writer, r => r.Banner());
-
-        Assert.Contains(AltlasLogo.Lines(renderer.Theme.Unicode, renderer.Capabilities.Width)[0].TrimEnd(), text);
-        Assert.DoesNotContain("Working dir", text);
-        Assert.DoesNotContain("Model", text);
-    }
-
-    [Fact]
     public void Messages_CarryDistinctPrefixes()
     {
         var (renderer, writer) = Create();
@@ -328,7 +316,7 @@ public class RendererTests
         var text = Output(renderer, writer, r =>
             r.ToolResult("WriteFile", "failed", TimeSpan.FromMilliseconds(1), ToolOutcome.Error));
 
-        Assert.Contains("WriteFile", text);
+        Assert.Contains("Edit", text);
         Assert.Contains("failed", text);
     }
 

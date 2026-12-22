@@ -18,9 +18,6 @@ public interface IRenderer : IDisposable
 
     // --- Layout ---
 
-    /// <summary>Prints the welcome banner: the pixel-art wordmark. Session details already live in the footer.</summary>
-    void Banner();
-
     /// <summary>Prints a titled horizontal rule.</summary>
     void Rule(string title);
 

@@ -39,7 +39,7 @@ public class ToolPresentationTests
             "ReadFile", Summary: "[ERROR] File not found: x.cs", RawResult: "[ERROR] File not found: x.cs", Elapsed: TimeSpan.FromMilliseconds(2), Outcome: ToolOutcome.Error));
 
         var text = writer.ToString();
-        Assert.Contains("ReadFile", text);
+        Assert.Contains("Read", text);
         Assert.Contains("ERROR", text);
     }
 

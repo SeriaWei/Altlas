@@ -483,7 +483,7 @@ public class TodoPresentationTests
 
         var text = Ansi.Strip(writer.ToString());
 
-        Assert.Contains("TodoWrite", text);
+        Assert.Contains("Todo", text);
         Assert.Contains("Read it", text);
         Assert.Contains("Change it", text);
         Assert.Contains("0/2 completed", text);
