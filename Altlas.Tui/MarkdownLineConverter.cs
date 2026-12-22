@@ -18,11 +18,11 @@ public static partial class MarkdownLineConverter
         {
             case MarkdownBlockKind.Paragraph:
                 foreach (var line in block.Lines)
-                    lines.Add(new StyledLine(Inline(line, baseRole, TextStyle.None)));
+                    lines.AddRange(Wrap(Inline(line, baseRole, TextStyle.None), width));
                 break;
 
             case MarkdownBlockKind.Heading:
-                lines.Add(ConvertHeading(block, width));
+                lines.AddRange(Wrap(ConvertHeading(block, width).Spans, width));
                 break;
 
             case MarkdownBlockKind.HorizontalRule:
@@ -30,11 +30,11 @@ public static partial class MarkdownLineConverter
                 break;
 
             case MarkdownBlockKind.Quote:
-                lines.Add(ConvertQuote(block.Lines.FirstOrDefault() ?? string.Empty, theme));
+                lines.AddRange(Wrap(ConvertQuote(block.Lines.FirstOrDefault() ?? string.Empty, theme).Spans, width));
                 break;
 
             case MarkdownBlockKind.ListItem:
-                lines.Add(ConvertListItem(block.Lines.FirstOrDefault() ?? string.Empty, theme, baseRole));
+                lines.AddRange(Wrap(ConvertListItem(block.Lines.FirstOrDefault() ?? string.Empty, theme, baseRole).Spans, width));
                 break;
 
             case MarkdownBlockKind.CodeFence:
@@ -141,19 +141,34 @@ public static partial class MarkdownLineConverter
 
     private static IEnumerable<StyledLine> ConvertCode(MarkdownBlock block, Theme theme, int width)
     {
-        var label = string.IsNullOrWhiteSpace(block.Language) ? string.Empty : " " + block.Language;
-        yield return StyledLine.Of(theme.BoxTopLeft + theme.BoxHorizontal + label, TextRole.Muted);
+        // Draw a full box: top border with the language label, one bar per line, and a bottom
+        // border once the fence closes. The border only fits when measured in display columns.
+        var contentWidth = block.Lines.Count == 0 ? 0 : block.Lines.Max(DisplayWidth.Of);
+        var boxWidth = Math.Min(Math.Max(contentWidth + 4, 6), Math.Max(6, width));
+        var inner = Math.Max(1, boxWidth - 4);
+
+        var label = string.IsNullOrWhiteSpace(block.Language) ? string.Empty : " " + block.Language.Trim() + " ";
+        label = theme.Truncate(label, Math.Max(0, boxWidth - 2));
+        var topFill = Math.Max(0, boxWidth - 2 - DisplayWidth.Of(label));
+        yield return StyledLine.Of(
+            theme.BoxTopLeft + label + Repeat(theme.BoxHorizontal, topFill) + theme.BoxTopRight,
+            TextRole.Muted);
 
         foreach (var line in block.Lines)
         {
+            var text = theme.Truncate(line, inner);
+            var padding = Math.Max(0, inner - DisplayWidth.Of(text));
             yield return new StyledLine([
                 new StyledSpan(theme.BoxVertical + " ", TextRole.Muted),
-                new StyledSpan(line, TextRole.Code),
+                new StyledSpan(text, TextRole.Code),
+                new StyledSpan(new string(' ', padding) + " " + theme.BoxVertical, TextRole.Muted),
             ]);
         }
 
         if (block.IsClosed)
-            yield return StyledLine.Of(theme.BoxBottomLeft + Repeat(theme.BoxHorizontal, Math.Max(1, Math.Min(width - 1, 20))), TextRole.Muted);
+            yield return StyledLine.Of(
+                theme.BoxBottomLeft + Repeat(theme.BoxHorizontal, Math.Max(0, boxWidth - 2)) + theme.BoxBottomRight,
+                TextRole.Muted);
     }
 
     private static IEnumerable<StyledLine> ConvertTable(MarkdownBlock block, Theme theme, TextRole baseRole)
@@ -200,7 +215,11 @@ public static partial class MarkdownLineConverter
 
             if (isHeader)
             {
-                var rule = string.Join(theme.BoxCross, widths.Select(w => Repeat(theme.BoxHorizontal, w + 2)));
+                // The cross must sit on the same column as the row separator ("│ ") so the rule
+                // lines up with the columns above and below it.
+                var rule = string.Concat(widths.Select((w, c) =>
+                    (c > 0 ? theme.BoxCross + theme.BoxHorizontal : string.Empty) +
+                    Repeat(theme.BoxHorizontal, w)));
                 yield return StyledLine.Of(rule, TextRole.Muted);
             }
         }
@@ -221,6 +240,47 @@ public static partial class MarkdownLineConverter
 
     private static string Repeat(string text, int count) =>
         count <= 0 ? string.Empty : string.Concat(Enumerable.Repeat(text, count));
+
+    /// <summary>
+    /// Breaks styled spans into lines that fit <paramref name="width"/> display columns, keeping
+    /// per-span roles. Wrapping happens after inline parsing, so markup markers never split.
+    /// </summary>
+    private static List<StyledLine> Wrap(IReadOnlyList<StyledSpan> spans, int width)
+    {
+        var text = string.Concat(spans.Select(span => span.Text));
+        if (width <= 0 || DisplayWidth.Of(text) <= width)
+            return [new StyledLine(spans)];
+
+        var starts = new int[spans.Count];
+        var offset = 0;
+        for (var i = 0; i < spans.Count; i++)
+        {
+            starts[i] = offset;
+            offset += spans[i].Text.Length;
+        }
+
+        var lines = new List<StyledLine>();
+        foreach (var segment in TextWrap.Segments(text, width, width))
+        {
+            var segmentEnd = segment.Start + segment.Length;
+            var lineSpans = new List<StyledSpan>();
+            for (var i = 0; i < spans.Count; i++)
+            {
+                var span = spans[i];
+                var spanStart = starts[i];
+                var from = Math.Max(segment.Start, spanStart);
+                var to = Math.Min(segmentEnd, spanStart + span.Text.Length);
+                if (to <= from)
+                    continue;
+
+                lineSpans.Add(new StyledSpan(span.Text[(from - spanStart)..(to - spanStart)], span.Role, span.Style));
+            }
+
+            lines.Add(new StyledLine(lineSpans));
+        }
+
+        return lines;
+    }
 
     [GeneratedRegex(@"^\s*(#{1,6})\s+(.+?)\s*#*\s*$")]
     private static partial Regex HeadingRegex();

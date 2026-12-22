@@ -19,9 +19,10 @@
 
 | 决策点 | 结论 |
 |---|---|
-| 显示模式 | **Inline 模式**：保留终端原生 scrollback，不进入备用屏幕 |
+| 显示模式 | **FullScreen 分栏**：上方 `TranscriptView` 自绘消息并自滚动，底部输入/信息栏固定；不再依赖终端原生 scrollback（Inline 模式在追加输出时会把底部区域一起顶动） |
 | 旧路径 | **直接替换**，不保留 `--legacy-ui` 之类的回退开关 |
-| Markdown 渲染 | 自写统一转换器 `MarkdownLineConverter`，实时预览与 scrollback 共用 |
+| Markdown 渲染 | 自写统一转换器 `MarkdownLineConverter`，实时预览与 transcript 共用 |
+| 右侧面板 | 预留 `TuiHost.SidebarWidth`（当前为 0，折叠），后续用于后台运行信息 |
 
 ## 3. 实施结果（P0–P3）
 
@@ -77,13 +78,13 @@
 
 **尚未验证**：
 
-- Inline 实时区域在 Windows Terminal 与 conhost 中的显示、窗口缩放后的重绘、退出后的
-  光标与残留行。这需要在真实终端中手动测试。
-- `PrintAboveAsync` 之前的 `Invoke` 是否会在主循环启动后执行，以及 `Run` 在 `RequestStop`
-  后的返回语义。这些是基于文档的推断，尚未在真实终端中确认。
+- FullScreen 分栏在 Windows Terminal 与 conhost 中的显示、窗口缩放后的重绘、退出后的光标
+  与残留行。这需要在真实终端中手动测试。
+- `TranscriptView` 自绘内容的宽字符截断、滚轮与 PageUp/PageDown 的边界，以及 `Run` 在
+  `RequestStop` 后的返回语义。
 
 ## 6. 后续建议
 
-1. 在 Windows Terminal 与 conhost 中手动验证 inline 渲染、缩放与退出清理。
-2. 若 inline 实时区域在某些终端中错位，优先检查 `TuiHost` 的预览区高度计算。
+1. 在 Windows Terminal 与 conhost 中手动验证分栏渲染、缩放与退出清理。
+2. 右侧后台信息面板：把 `TuiHost.SidebarWidth` 调大并给 `_sidebar` 填内容即可。
 3. 评估是否需要把 `MarkdownLineConverter` 的表格与代码块渲染补全。

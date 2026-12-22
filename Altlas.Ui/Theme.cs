@@ -19,6 +19,10 @@ public sealed class Theme
     public string Prompt => string.Empty;
     public string Bullet => Unicode ? "• " : "* ";
     public string ToolArrow => Unicode ? "→ " : "-> ";
+    /// <summary>Arrow for a tool that takes agent input and acts on the workspace or user.</summary>
+    public string ToolArrowIn => Unicode ? "→" : "->";
+    /// <summary>Arrow for a tool that returns data to the agent (list, read, search).</summary>
+    public string ToolArrowOut => Unicode ? "←" : "<-";
     public string ResultOk => Unicode ? "✓ " : "OK ";
     public string ResultFail => Unicode ? "✗ " : "XX ";
     public string ResultWarn => Unicode ? "⚠ " : "!! ";

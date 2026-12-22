@@ -45,7 +45,8 @@ public sealed class TuiRenderer : IRenderer
 
     public Theme Theme { get; }
 
-    private int Width => Math.Max(20, Capabilities.Width);
+    // Leave the last column for the transcript scroll bar so wrapped text and box borders stay visible.
+    private int Width => Math.Max(20, Capabilities.Width - 1);
 
     // --------------------------------------------------------------- layout
 
@@ -571,8 +572,9 @@ public sealed class TuiRenderer : IRenderer
     {
         var spans = new List<StyledSpan>
         {
-            new("  "),
-            new(Theme.ToolArrow.TrimEnd(), TextRole.Accent, TextStyle.Bold),
+            // No leading indent: the result icon below starts at column 0, so the call arrow lines up.
+            // Read tools return data to the agent (left); action tools take input (right).
+            new(IsReadTool(toolName) ? Theme.ToolArrowOut : Theme.ToolArrowIn, TextRole.Accent, TextStyle.Bold),
             new(" "),
             new(toolName, TextRole.Body, TextStyle.Bold),
         };
@@ -585,6 +587,22 @@ public sealed class TuiRenderer : IRenderer
 
         return new StyledLine(spans);
     }
+
+    private static readonly HashSet<string> ReadTools = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ListDirectory",
+        "Glob",
+        "Grep",
+        "ReadFile",
+        "WebFetch",
+        "GetBackgroundCommandOutput",
+        "ListBackgroundCommands",
+        "ListSubagents",
+        "TodoList",
+    };
+
+    /// <summary>Read-only tools flow data out to the agent; everything else takes agent input.</summary>
+    private static bool IsReadTool(string toolName) => ReadTools.Contains(toolName);
 
     private StyledLine TableRow(IReadOnlyList<string> cells, int[] widths, TextRole role, TextStyle style)
     {

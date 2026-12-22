@@ -39,6 +39,29 @@ public sealed class CliCommandApproval : ICommandApproval
             // without this it alternates with the input row and the prompt flickers.
             using var promptScope = _renderer.BeginPrompt();
 
+            var details = new List<string>
+            {
+                $"Command: {Truncate(request.Command, 1000)}",
+                $"Working directory: {request.WorkingDirectory}",
+                "Why:",
+            };
+            foreach (var reason in request.Reasons)
+                details.Add($"  - {reason}");
+
+            // Prefer a real dialog; PlainPrompt returns null and falls back to a line read.
+            var decision = _input.Confirm($"{request.ToolName} needs confirmation", details);
+            if (decision is { } allowed)
+            {
+                if (allowed)
+                {
+                    _renderer.Info("Command approved.");
+                    return CommandApprovalResult.Allow;
+                }
+
+                _renderer.Info("Command denied.");
+                return CommandApprovalResult.Deny("The user denied the command.");
+            }
+
             _renderer.Warn($"{request.ToolName} needs confirmation before it runs:");
             _renderer.WriteLine($"    Command: {Truncate(request.Command, 1000)}");
             _renderer.WriteLine($"    Working directory: {request.WorkingDirectory}");

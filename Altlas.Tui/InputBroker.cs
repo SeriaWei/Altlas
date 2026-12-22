@@ -29,6 +29,12 @@ public sealed class InputBroker : IPrompt
     /// <summary>Footer text shown below the input box.</summary>
     public Func<PromptFooter>? FooterProvider { get; set; }
 
+    /// <summary>
+    /// Host confirmation UI (a modal dialog). Null keeps callers on the line-based fallback.
+    /// May be called from any thread and must block until the user answers.
+    /// </summary>
+    public Func<string, IReadOnlyList<string>, bool, bool?>? ConfirmHandler { get; set; }
+
     /// <summary>Ctrl+P: cycles to the next configured model.</summary>
     public Action? CycleModelRequested { get; set; }
 
@@ -123,6 +129,10 @@ public sealed class InputBroker : IPrompt
                 _stack[^1].Draft = text;
         }
     }
+
+    /// <summary>Shows the host's confirmation dialog, if one is attached.</summary>
+    public bool? Confirm(string title, IReadOnlyList<string> lines, bool defaultYes = false) =>
+        ConfirmHandler?.Invoke(title, lines, defaultYes);
 
     /// <summary>
     /// Routes ESC: a running turn gets the interrupt first; otherwise the active read is cancelled.

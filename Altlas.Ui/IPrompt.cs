@@ -44,4 +44,13 @@ public interface IPrompt
         Func<string, IEnumerable<string>>? complete = null,
         string? initialText = null,
         bool ignoreWake = false);
+
+    /// <summary>
+    /// Asks for a yes/no decision and returns the answer, or null when the host has no dedicated
+    /// confirmation UI and the caller should fall back to <see cref="Read"/>.
+    /// </summary>
+    /// <param name="title">Short heading, usually the action that needs confirmation.</param>
+    /// <param name="lines">Detail rows shown inside the confirmation UI.</param>
+    /// <param name="defaultYes">True when "allow" should be the default choice.</param>
+    bool? Confirm(string title, IReadOnlyList<string> lines, bool defaultYes = false) => null;
 }

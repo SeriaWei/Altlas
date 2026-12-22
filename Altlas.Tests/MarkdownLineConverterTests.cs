@@ -65,9 +65,9 @@ public class MarkdownLineConverterTests
         var openLines = MarkdownLineConverter.Convert(open, Theme, 80).Select(l => l.Text).ToList();
         var closedLines = MarkdownLineConverter.Convert(closed, Theme, 80).Select(l => l.Text).ToList();
 
-        Assert.Equal(["+- csharp", "| var x = 1;"], openLines);
+        Assert.Equal(["+ csharp ----+", "| var x = 1; |"], openLines);
         Assert.Equal(openLines.Count + 1, closedLines.Count);
-        Assert.StartsWith("+-", closedLines[^1]);
+        Assert.Equal("+------------+", closedLines[^1]);
     }
 
     [Fact]
@@ -82,7 +82,7 @@ public class MarkdownLineConverterTests
 
         var lines = MarkdownLineConverter.Convert(block, Theme, 80).Select(l => l.Text).ToList();
 
-        Assert.Equal(["name| qty", "------+-----", "a   |   7", "bb  | 120"], lines);
+        Assert.Equal(["name| qty", "----+----", "a   |   7", "bb  | 120"], lines);
     }
 
     [Fact]
