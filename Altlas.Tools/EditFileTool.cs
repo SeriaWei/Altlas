@@ -45,6 +45,12 @@ public sealed class EditFileTool : ToolBase
         if (oldString.Length == 0)
             return Task.FromResult("[ERROR] oldString must not be empty.");
 
+        if (string.Equals(oldString, newString, StringComparison.Ordinal))
+            return Task.FromResult("[ERROR] oldString and newString are identical; no change was made.");
+
+        if (_workspace.FileReads?.CheckCanModify(fullPath) is { } blocked)
+            return Task.FromResult(blocked);
+
         string content;
         try
         {
@@ -67,7 +73,8 @@ public sealed class EditFileTool : ToolBase
             if (!replaceAll && exactMatches.Count > 1)
             {
                 Log.Warning("file", $"EditFile: {exactMatches.Count} matches in {fullPath}; refused without replaceAll");
-                return Task.FromResult(MultipleMatchesError(fullPath, exactMatches.Count));
+                return Task.FromResult(MultipleMatchesError(
+                    fullPath, exactMatches.Count, exactMatches.Select(i => LineNumberAt(content, i)).ToList()));
             }
 
             result = replaceAll
@@ -81,7 +88,8 @@ public sealed class EditFileTool : ToolBase
             // mapped back onto the original content so only the matched ranges are
             // rewritten; the rest of the file keeps its original line endings.
             var normalizedOld = LineEndings.Normalize(oldString);
-            var normalizedMatches = FindAll(LineEndings.Normalize(content), normalizedOld);
+            var normalizedContent = LineEndings.Normalize(content);
+            var normalizedMatches = FindAll(normalizedContent, normalizedOld);
 
             if (normalizedMatches.Count == 0)
             {
@@ -89,14 +97,15 @@ public sealed class EditFileTool : ToolBase
                 Log.Warning("file",
                     $"EditFile: oldString ({oldString.Length} chars) not found in {fullPath} " +
                     $"({content.Length} chars)");
-                return Task.FromResult(StringNotFoundError(fullPath));
+                return Task.FromResult(StringNotFoundError(fullPath, normalizedContent, normalizedOld));
             }
 
             if (!replaceAll && normalizedMatches.Count > 1)
             {
                 Log.Warning("file",
                     $"EditFile: {normalizedMatches.Count} matches in {fullPath}; refused without replaceAll");
-                return Task.FromResult(MultipleMatchesError(fullPath, normalizedMatches.Count));
+                return Task.FromResult(MultipleMatchesError(
+                    fullPath, normalizedMatches.Count, normalizedMatches.Select(i => LineNumberAt(normalizedContent, i)).ToList()));
             }
 
             // Inserted text uses the file's dominant line ending to avoid mixing styles.
@@ -119,6 +128,7 @@ public sealed class EditFileTool : ToolBase
             return Task.FromResult($"[ERROR] Failed to write {fullPath}: {ex.Message}");
         }
 
+        _workspace.FileReads?.Record(fullPath);
         Log.Info("file",
             $"Edited {fullPath}: {replacements} replacement(s), {content.Length} -> {result.Length} chars");
 
@@ -196,17 +206,67 @@ public sealed class EditFileTool : ToolBase
         return result;
     }
 
-    private static string MultipleMatchesError(string fullPath, int count) =>
-        $"[ERROR] Found {count} occurrences of the string in {fullPath}. " +
-        $"Provide a more unique oldString (include surrounding context), " +
-        $"or use replaceAll=true to replace all.";
+    private static string MultipleMatchesError(string fullPath, int count, IReadOnlyList<int> lines)
+    {
+        var shown = string.Join(", ", lines.Take(5));
+        if (lines.Count > 5)
+            shown += ", ...";
+
+        return $"[ERROR] Found {count} occurrences of the string in {fullPath} (lines {shown}). " +
+               $"Provide a more unique oldString (include surrounding context), " +
+               $"or use replaceAll=true to replace all.";
+    }
 
     /// <summary>
     /// Not-found error without echoing oldString: the model already knows what
-    /// it searched for, and echoing a large needle would bloat the error.
+    /// it searched for, and echoing a large needle would bloat the error. Adds a
+    /// candidate line when only whitespace or case differs, which is the usual cause.
     /// </summary>
-    private static string StringNotFoundError(string fullPath) =>
-        $"[ERROR] String not found in {fullPath}. The oldString does not match the file content " +
-        "exactly (whitespace and indentation matter; line endings are matched leniently). " +
-        "Use ReadFile to inspect the current content, then retry with an oldString that matches it.";
+    private static string StringNotFoundError(string fullPath, string normalizedContent, string normalizedOld)
+    {
+        var message = $"[ERROR] String not found in {fullPath}. The oldString does not match the file content " +
+                      "exactly (whitespace and indentation matter; line endings are matched leniently). " +
+                      "Use ReadFile to inspect the current content, then retry with an oldString that matches it.";
+
+        var firstLine = normalizedOld.Split('\n').FirstOrDefault(line => !string.IsNullOrWhiteSpace(line));
+        var target = firstLine?.Trim();
+        if (string.IsNullOrEmpty(target) || target.Length < 3)
+            return message;
+
+        var contentLines = normalizedContent.Split('\n');
+        for (var i = 0; i < contentLines.Length; i++)
+        {
+            var trimmed = contentLines[i].Trim();
+            if (string.Equals(trimmed, target, StringComparison.Ordinal) ||
+                string.Equals(trimmed, target, StringComparison.OrdinalIgnoreCase))
+            {
+                var preview = trimmed.Length > 120 ? trimmed[..120] + "…" : trimmed;
+                return message + $" Closest match at line {i + 1}: {preview}";
+            }
+        }
+
+        return message;
+    }
+
+    /// <summary>1-based line number of a character offset, handling CRLF, CR and LF.</summary>
+    private static int LineNumberAt(string content, int index)
+    {
+        var line = 1;
+        var limit = Math.Min(index, content.Length);
+        for (var i = 0; i < limit; i++)
+        {
+            if (content[i] == '\r')
+            {
+                line++;
+                if (i + 1 < limit && content[i + 1] == '\n')
+                    i++;
+            }
+            else if (content[i] == '\n')
+            {
+                line++;
+            }
+        }
+
+        return line;
+    }
 }

@@ -26,7 +26,7 @@ public sealed class GrepTool : ToolBase
 
     public GrepTool(string workingDirectory) : this(new WorkspaceContext(workingDirectory)) { }
 
-    [Description("Search file contents by regex, recursively through subdirectories. Directories named bin, obj, node_modules, and .git are skipped by default. Output: file:line: content.")]
+    [Description("Search file contents by regex, recursively through subdirectories. Respects .gitignore and skips hidden files, plus directories named bin, obj, node_modules, and .git, by default. Output: file:line: content.")]
     public Task<string> Search(
         [Description("Regex to match on each line.")] string pattern,
         [Description("Directory or single file to search. Default: '.'.")] string path = ".",
@@ -37,7 +37,9 @@ public sealed class GrepTool : ToolBase
         [Description("Context lines before/after each hit. Default: 0.")] int context = 0,
         [Description("Return only file names. Default: false.")] bool filesOnly = false,
         [Description("Optional comma-separated glob patterns to exclude, e.g. '*.g.cs,*.min.js'. A bare pattern such as 'vendor' excludes that name at any depth.")] string? exclude = null,
-        [Description("Also search inside bin, obj, node_modules, and .git, which are skipped by default. Default: false.")] bool noDefaultExcludes = false)
+        [Description("Also search inside bin, obj, node_modules, and .git, which are skipped by default. Default: false.")] bool noDefaultExcludes = false,
+        [Description("Include hidden files and directories (names starting with '.'). Default: false.")] bool includeHidden = false,
+        [Description("Respect .gitignore files in the workspace. Default: true.")] bool respectGitIgnore = true)
     {
         var searchPath = _workspace.Resolve(path);
 
@@ -102,24 +104,34 @@ public sealed class GrepTool : ToolBase
             IgnoreInaccessible = true,
             MatchType = MatchType.Simple,
         };
+        var gitIgnore = !isSingleFile && respectGitIgnore
+            ? new GitIgnoreFilter(_workspace.BaseWorkspace, searchPath)
+            : null;
 
         IEnumerable<string> files = isSingleFile
             ? [searchPath]
-            : Directory.EnumerateFiles(searchPath, "*", options);
+            : SortedFiles(searchPath, options);
 
         foreach (var file in files)
         {
             if (hitCount >= maxResults || (filesOnly && matchedFiles.Count >= maxResults)) break;
 
-                var relativePath = Path.GetRelativePath(_workspace.CurrentDirectory, file).Replace('\\', '/');
+            var relativePath = Path.GetRelativePath(_workspace.CurrentDirectory, file).Replace('\\', '/');
 
-            // An explicitly named file is always searched; the include glob only
-            // narrows directory enumeration.
-            if (!isSingleFile && includeMatch != null && !includeMatch(relativePath))
-                continue;
-
-            if (!isSingleFile && isExcluded != null && isExcluded(relativePath))
-                continue;
+            // An explicitly named file is always searched; the filters only narrow
+            // directory enumeration.
+            if (!isSingleFile)
+            {
+                var scopeRelative = Path.GetRelativePath(searchPath, file).Replace('\\', '/');
+                if (!includeHidden && SearchPathRules.HasHiddenSegment(scopeRelative, allowGitDirectory: noDefaultExcludes))
+                    continue;
+                if (gitIgnore?.IsIgnored(file) == true)
+                    continue;
+                if (includeMatch != null && !includeMatch(relativePath))
+                    continue;
+                if (isExcluded != null && isExcluded(relativePath))
+                    continue;
+            }
 
             if (filesOnly && matchedFiles.Contains(relativePath))
                 continue;
@@ -262,6 +274,18 @@ public sealed class GrepTool : ToolBase
             output += $"\n[{results.Count} lines shown, capped at maxResults={maxResults} - there may be more matches; narrow the pattern or add filters, or raise maxResults]";
 
         return Task.FromResult(output);
+    }
+
+    /// <summary>Enumerates files in a stable path order so capped results are deterministic.</summary>
+    private static List<string> SortedFiles(string directory, EnumerationOptions options)
+    {
+        var files = Directory.EnumerateFiles(directory, "*", options).ToList();
+        files.Sort((left, right) =>
+        {
+            var result = string.Compare(left, right, StringComparison.OrdinalIgnoreCase);
+            return result != 0 ? result : string.CompareOrdinal(left, right);
+        });
+        return files;
     }
 
     /// <summary>One matched line with its surrounding context, collected while streaming.</summary>

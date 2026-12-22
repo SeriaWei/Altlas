@@ -25,7 +25,7 @@ public sealed class ListDirectoryTool : ToolBase
     [Description("List files and folders directly inside a directory (like ls).")]
     public Task<string> List(
         [Description("Directory to list. Default: '.'.")] string path = ".",
-        [Description("Include hidden entries. Default: false.")] bool includeHidden = false,
+        [Description("Include hidden entries (dot-prefixed or marked Hidden). Default: false.")] bool includeHidden = false,
         [Description("Max entries to return across files and directories. Default: 200.")] int maxEntries = 200)
     {
         var searchPath = _workspace.Resolve(path);
@@ -45,8 +45,6 @@ public sealed class ListDirectoryTool : ToolBase
         {
             var directories = new List<string>();
             var files = new List<(string Name, long Size)>();
-            var omittedDirs = 0;
-            var omittedFiles = 0;
 
             if (isSingleFile)
             {
@@ -57,38 +55,21 @@ public sealed class ListDirectoryTool : ToolBase
             {
                 // Enumerate entries in one pass rather than via EnumerateDirectories +
                 // EnumerateFiles: a single snapshot avoids the race between the two
-                // calls, and filtering by name here keeps hidden-entry counting
-                // correct (Windows does not set the Hidden attribute on ".git", so
-                // relying on AttributesToSkip alone silently drops entries before they
-                // are counted).
+                // calls. Filter hidden entries before counting so the totals describe
+                // what is actually visible.
                 var entries = Directory.GetFileSystemEntries(searchPath);
                 Array.Sort(entries, StringComparer.OrdinalIgnoreCase);
 
                 foreach (var entry in entries)
                 {
                     var name = Path.GetFileName(entry);
-                    if (!includeHidden && name.StartsWith('.'))
+                    if (!includeHidden && IsHidden(entry, name))
                         continue;
 
-                    var isDir = IsDirectory(entry);
-                    if (isDir)
-                    {
-                        if (directories.Count >= maxEntries)
-                        {
-                            omittedDirs++;
-                            continue;
-                        }
+                    if (IsDirectory(entry))
                         directories.Add(name + "/");
-                        continue;
-                    }
-
-                    if (directories.Count + files.Count >= maxEntries)
-                    {
-                        omittedFiles++;
-                        continue;
-                    }
-
-                    files.Add((name, LengthOrZero(new FileInfo(entry))));
+                    else
+                        files.Add((name, LengthOrZero(new FileInfo(entry))));
                 }
             }
 
@@ -96,31 +77,56 @@ public sealed class ListDirectoryTool : ToolBase
             // share the same parent prefix, so both lists are already in name
             // order - no second sort needed.
 
+            var totalDirs = directories.Count;
+            var totalFiles = files.Count;
+
+            // Keep the displayed total within maxEntries while reserving at least one
+            // slot for files when both kinds exist, so a directory with many folders
+            // cannot hide every file behind the cap.
+            var dirBudget = maxEntries;
+            if (totalFiles > 0)
+                dirBudget = maxEntries > 1 ? Math.Min(totalDirs, maxEntries - 1) : 0;
+
+            var shownDirs = directories.Take(Math.Min(dirBudget, totalDirs)).ToList();
+            var fileBudget = Math.Max(0, maxEntries - shownDirs.Count);
+            var shownFiles = files.Take(Math.Min(fileBudget, totalFiles)).ToList();
+            var omittedDirs = totalDirs - shownDirs.Count;
+            var omittedFiles = totalFiles - shownFiles.Count;
+
             var sb = new StringBuilder();
-            sb.AppendLine($"Directory: {searchPath}");
-
-            // Report the total, not just what fit: "Files (0)" next to a directory
-            // full of files is indistinguishable from a genuinely empty folder.
-            sb.AppendLine($"Subdirectories ({directories.Count + omittedDirs}):");
-            if (directories.Count == 0)
-                sb.AppendLine("  (none)");
-            else
-                foreach (var dir in directories)
-                    sb.AppendLine($"  {dir}");
-
-            sb.AppendLine($"Files ({files.Count + omittedFiles}):");
-            if (files.Count == 0)
-                sb.AppendLine("  (none)");
-            else
-                foreach (var (name, size) in files)
-                    sb.AppendLine($"  {name}  ({FormatSize(size)})");
-
-            if (omittedDirs > 0 || omittedFiles > 0)
+            if (isSingleFile)
             {
-                var parts = new List<string>();
-                if (omittedDirs > 0) parts.Add($"{omittedDirs} directories");
-                if (omittedFiles > 0) parts.Add($"{omittedFiles} files");
-                sb.AppendLine($"[{string.Join(" and ", parts)} omitted (maxEntries={maxEntries})]");
+                sb.AppendLine($"File: {searchPath}");
+                foreach (var (name, size) in shownFiles)
+                    sb.AppendLine($"  {name}  ({FormatSize(size)})");
+            }
+            else
+            {
+                sb.AppendLine($"Directory: {searchPath}");
+
+                // Report the total, not just what fit: "Files (0)" next to a directory
+                // full of files is indistinguishable from a genuinely empty folder.
+                sb.AppendLine($"Subdirectories ({totalDirs}):");
+                if (shownDirs.Count == 0)
+                    sb.AppendLine("  (none)");
+                else
+                    foreach (var dir in shownDirs)
+                        sb.AppendLine($"  {dir}");
+
+                sb.AppendLine($"Files ({totalFiles}):");
+                if (shownFiles.Count == 0)
+                    sb.AppendLine("  (none)");
+                else
+                    foreach (var (name, size) in shownFiles)
+                        sb.AppendLine($"  {name}  ({FormatSize(size)})");
+
+                if (omittedDirs > 0 || omittedFiles > 0)
+                {
+                    var parts = new List<string>();
+                    if (omittedDirs > 0) parts.Add($"{omittedDirs} directories");
+                    if (omittedFiles > 0) parts.Add($"{omittedFiles} files");
+                    sb.AppendLine($"[{string.Join(" and ", parts)} omitted (maxEntries={maxEntries})]");
+                }
             }
 
             return Task.FromResult(sb.ToString().TrimEnd());
@@ -128,6 +134,25 @@ public sealed class ListDirectoryTool : ToolBase
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
             return Task.FromResult($"[ERROR] List directory failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Hidden means dot-prefixed (the Unix convention, and how .git etc. appear on
+    /// Windows) or the Windows Hidden attribute.
+    /// </summary>
+    private static bool IsHidden(string path, string name)
+    {
+        if (name.StartsWith('.'))
+            return true;
+
+        try
+        {
+            return (File.GetAttributes(path) & FileAttributes.Hidden) != 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return false;
         }
     }
 
@@ -186,6 +211,15 @@ public sealed class ListDirectoryTool : ToolBase
             return str;
 
         var lines = str.Split('\n', StringSplitOptions.TrimEntries);
+
+        if (lines.Length > 0 && lines[0].StartsWith("File: "))
+        {
+            var filePath = lines[0].Replace("File: ", "");
+            var entry = lines.Skip(1).FirstOrDefault()?.Trim() ?? string.Empty;
+            var fileText = string.IsNullOrEmpty(entry) ? filePath : $"{filePath} — {entry}";
+            return fileText.Length > 240 ? fileText[..239] + "…" : fileText;
+        }
+
         var directory = lines.Length > 0 ? lines[0].Replace("Directory: ", "") : "?";
 
         var dirCount = lines.FirstOrDefault(l => l.StartsWith("Subdirectories ("))?

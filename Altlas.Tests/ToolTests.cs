@@ -1397,7 +1397,7 @@ public class ListDirectoryToolTests
 
         Assert.Contains("Files (10)", result);
         Assert.Contains("Subdirectories (1)", result);
-        Assert.Contains("7 files omitted", result);
+        Assert.Contains("8 files omitted", result);
     }
 
     [Fact]
@@ -1413,9 +1413,10 @@ public class ListDirectoryToolTests
         var tool = new ListDirectoryTool(_testDir);
         var result = await tool.List(maxEntries: 3);
 
-        // Budget is shared, but the counts still tell the truth about what exists.
+        // Budget is shared, but files keep at least one slot and counts still tell the truth.
         Assert.Contains("Files (3)", result);
         Assert.Contains("Subdirectories (5)", result);
+        Assert.Contains("file0.txt", result);
         Assert.Contains("omitted", result);
     }
 
@@ -1446,7 +1447,7 @@ public class ListDirectoryToolTests
 
         Assert.DoesNotContain("[ERROR]", result);
         Assert.Contains("target.txt", result);
-        Assert.Contains("Files (1)", result);
+        Assert.Contains("File:", result);
     }
 
     [Fact]

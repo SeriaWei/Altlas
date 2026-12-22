@@ -143,6 +143,7 @@ public sealed class ReadFileTool : ToolBase
                 // Re-reading the same window would truncate this line again, so
                 // the hint skips past it rather than looping.
                 sb.AppendLine($"[{shown.Count} lines shown, total {totalLines} lines - line {truncatedLineNo} exceeded the {MaxChars}-character per-call limit and was truncated; use offset={truncatedLineNo + 1} to continue]");
+                _workspace.FileReads?.Record(fullPath);
                 return Task.FromResult(sb.ToString());
             }
 
@@ -156,6 +157,7 @@ public sealed class ReadFileTool : ToolBase
                 sb.AppendLine($"[{shown.Count} lines shown, total {totalLines} lines]");
             }
 
+            _workspace.FileReads?.Record(fullPath);
             return Task.FromResult(sb.ToString());
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)

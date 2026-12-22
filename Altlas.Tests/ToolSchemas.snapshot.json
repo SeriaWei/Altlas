@@ -194,7 +194,7 @@
   },
   {
     "Name": "Glob",
-    "Description": "Find files by glob pattern, recursively through subdirectories (supports **, *, ?, {a,b}). Directories named bin, obj, node_modules, and .git are skipped by default.",
+    "Description": "Find files by glob pattern, recursively through subdirectories (supports **, *, ?, {a,b}). Respects .gitignore and skips hidden files, plus directories named bin, obj, node_modules, and .git, by default.",
     "JsonSchema": {
       "type": "object",
       "properties": {
@@ -229,6 +229,16 @@
           "description": "Also search inside bin, obj, node_modules, and .git, which are skipped by default. Default: false.",
           "type": "boolean",
           "default": false
+        },
+        "includeHidden": {
+          "description": "Include hidden files and directories (names starting with \u0027.\u0027). Default: false.",
+          "type": "boolean",
+          "default": false
+        },
+        "respectGitIgnore": {
+          "description": "Respect .gitignore files in the workspace. Default: true.",
+          "type": "boolean",
+          "default": true
         }
       },
       "required": [
@@ -238,7 +248,7 @@
   },
   {
     "Name": "Grep",
-    "Description": "Search file contents by regex, recursively through subdirectories. Directories named bin, obj, node_modules, and .git are skipped by default. Output: file:line: content.",
+    "Description": "Search file contents by regex, recursively through subdirectories. Respects .gitignore and skips hidden files, plus directories named bin, obj, node_modules, and .git, by default. Output: file:line: content.",
     "JsonSchema": {
       "type": "object",
       "properties": {
@@ -293,6 +303,16 @@
           "description": "Also search inside bin, obj, node_modules, and .git, which are skipped by default. Default: false.",
           "type": "boolean",
           "default": false
+        },
+        "includeHidden": {
+          "description": "Include hidden files and directories (names starting with \u0027.\u0027). Default: false.",
+          "type": "boolean",
+          "default": false
+        },
+        "respectGitIgnore": {
+          "description": "Respect .gitignore files in the workspace. Default: true.",
+          "type": "boolean",
+          "default": true
         }
       },
       "required": [
@@ -336,7 +356,7 @@
           "default": "."
         },
         "includeHidden": {
-          "description": "Include hidden entries. Default: false.",
+          "description": "Include hidden entries (dot-prefixed or marked Hidden). Default: false.",
           "type": "boolean",
           "default": false
         },

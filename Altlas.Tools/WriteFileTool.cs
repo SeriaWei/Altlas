@@ -25,6 +25,9 @@ public sealed class WriteFileTool : ToolBase
     {
         var fullPath = _workspace.Resolve(path);
 
+        if (_workspace.FileReads?.CheckCanModify(fullPath) is { } blocked)
+            return Task.FromResult(blocked);
+
         try
         {
             var dir = Path.GetDirectoryName(fullPath);
@@ -43,6 +46,7 @@ public sealed class WriteFileTool : ToolBase
             return Task.FromResult($"[ERROR] Failed to write {fullPath}: {ex.Message}");
         }
 
+        _workspace.FileReads?.Record(fullPath);
         Log.Info("file", $"Wrote {content.Length} chars to {fullPath}");
         return Task.FromResult($"[OK] Written {content.Length} chars to {fullPath}");
     }

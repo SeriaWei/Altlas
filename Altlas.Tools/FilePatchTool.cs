@@ -40,6 +40,9 @@ public sealed class FilePatchTool : ToolBase
             return Task.FromResult($"[ERROR] File not found: {fullPath}");
         }
 
+        if (_workspace.FileReads?.CheckCanModify(fullPath) is { } blocked)
+            return Task.FromResult(blocked);
+
         if (startLine < 1 || endLine < startLine)
         {
             Log.Warning("file", $"FilePatch: invalid line range start={startLine}, end={endLine} in {fullPath}");
@@ -106,6 +109,7 @@ public sealed class FilePatchTool : ToolBase
             return Task.FromResult($"[ERROR] Failed to write {fullPath}: {ex.Message}");
         }
 
+        _workspace.FileReads?.Record(fullPath);
         Log.Info("file",
             $"Patched {fullPath}: lines {startLine}-{endLine} ({endLine - startLine + 1} lines) " +
             $"replaced by {newLines.Length}; {totalLines} -> {allLines.Count} lines");

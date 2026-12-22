@@ -12,7 +12,8 @@ public static class AgentInstructions
         "executes the tools you call, and appends their results.\n" +
         "We do not restrict how you complete the task; your goal is to complete it as efficiently and accurately as possible, " +
         "giving it your best effort.\n" +
-        "Please try to complete the task within the workspace directory, and do not access external directories unless necessary.";
+        "Please try to complete the task within the workspace directory, and do not access external directories unless necessary.\n" +
+        "Read a file with ReadFile before editing or overwriting it; file edit tools reject edits to files that have not been read or that changed since they were last read.";
 
     /// <summary>
     /// Tells the model when the plan is worth writing down. Without this the tools exist but

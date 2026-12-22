@@ -405,6 +405,7 @@ public sealed class AgentRuntime : IDisposable
             modelId: Model.Id);
         _transcriptObserver.Session = Session;
         _snapshots.Clear();
+        Workspace.FileReads?.Clear();
         SessionId = StartSessionId();
         _resetAgentSession = true;
         BuildEngine();
@@ -453,6 +454,7 @@ public sealed class AgentRuntime : IDisposable
         // here on belong to 'id' and are written to that session's log file.
         Log.UseRunId(id);
         _snapshots.Clear();
+        Workspace.FileReads?.Clear();
 
         // Put the tools back in the directory the session was saved in. A worktree that
         // has since been removed falls back to the base workspace instead of failing.

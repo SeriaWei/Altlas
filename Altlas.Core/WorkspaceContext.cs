@@ -26,6 +26,12 @@ public sealed class WorkspaceContext
     /// <summary>Directory tools currently resolve relative paths against.</summary>
     public string CurrentDirectory => _currentDirectory;
 
+    /// <summary>
+    /// Shared read-before-edit state. Null for standalone tool instances that do not take
+    /// part in an agent session; <c>ToolRegistry</c> enables it for the runtime tools.
+    /// </summary>
+    public FileReadTracker? FileReads { get; set; }
+
     /// <summary>Raised after <see cref="TrySet"/> changes the directory.</summary>
     public event Action<string>? Changed;
 

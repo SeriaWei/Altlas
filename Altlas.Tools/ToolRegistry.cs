@@ -66,6 +66,10 @@ public static class ToolRegistry
         IQuestionPrompt? questionPrompt = null,
         Func<TodoList>? todos = null)
     {
+        // File tools share one tracker so ReadFile can authorize later Edit/Write/Patch
+        // calls in the same session.
+        workspace.FileReads ??= new FileReadTracker();
+
         var background = backgroundManager ?? new BackgroundCommandManager(workspace);
 
         // The todo tools all edit one list, so the plan the model writes is the plan the

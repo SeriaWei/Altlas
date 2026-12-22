@@ -25,14 +25,16 @@ public sealed class GlobTool : ToolBase
 
     public GlobTool(string workingDirectory) : this(new WorkspaceContext(workingDirectory)) { }
 
-    [Description("Find files by glob pattern, recursively through subdirectories (supports **, *, ?, {a,b}). Directories named bin, obj, node_modules, and .git are skipped by default.")]
+    [Description("Find files by glob pattern, recursively through subdirectories (supports **, *, ?, {a,b}). Respects .gitignore and skips hidden files, plus directories named bin, obj, node_modules, and .git, by default.")]
     public Task<string> Search(
         [Description("Glob pattern. A bare pattern like '*.cs' matches at any depth; include a directory like 'src/*.cs' to narrow it.")] string pattern,
         [Description("Directory to search. Default: '.'.")] string path = ".",
         [Description("Max paths to return. Default: 50.")] int maxResults = 50,
         [Description("Optional comma-separated glob patterns to exclude, e.g. '**/obj/**,**/bin/**,*.g.cs'. A bare pattern such as 'bin' excludes that name at any depth, and a directory pattern excludes everything beneath it.")] string? exclude = null,
         [Description("Match case-insensitively. Default: true.")] bool ignoreCase = true,
-        [Description("Also search inside bin, obj, node_modules, and .git, which are skipped by default. Default: false.")] bool noDefaultExcludes = false)
+        [Description("Also search inside bin, obj, node_modules, and .git, which are skipped by default. Default: false.")] bool noDefaultExcludes = false,
+        [Description("Include hidden files and directories (names starting with '.'). Default: false.")] bool includeHidden = false,
+        [Description("Respect .gitignore files in the workspace. Default: true.")] bool respectGitIgnore = true)
     {
         var searchPath = _workspace.Resolve(path);
 
@@ -70,13 +72,28 @@ public sealed class GlobTool : ToolBase
                 IgnoreInaccessible = true,
                 MatchType = MatchType.Simple,
             };
+            var gitIgnore = respectGitIgnore
+                ? new GitIgnoreFilter(_workspace.BaseWorkspace, searchPath)
+                : null;
 
-            foreach (var file in Directory.EnumerateFiles(searchPath, "*", options))
+            var files = Directory.EnumerateFiles(searchPath, "*", options).ToList();
+            files.Sort((left, right) =>
+            {
+                var result = string.Compare(left, right, StringComparison.OrdinalIgnoreCase);
+                return result != 0 ? result : string.CompareOrdinal(left, right);
+            });
+
+            foreach (var file in files)
             {
                 if (results.Count >= maxResults) break;
 
                 var relativePath = Path.GetRelativePath(_workspace.CurrentDirectory, file)
                     .Replace('\\', '/');
+                var scopeRelative = Path.GetRelativePath(searchPath, file).Replace('\\', '/');
+                if (!includeHidden && SearchPathRules.HasHiddenSegment(scopeRelative, allowGitDirectory: noDefaultExcludes))
+                    continue;
+                if (gitIgnore?.IsIgnored(file) == true)
+                    continue;
                 if (!isMatch(relativePath)) continue;
                 if (isExcluded is not null && isExcluded(relativePath)) continue;
 
