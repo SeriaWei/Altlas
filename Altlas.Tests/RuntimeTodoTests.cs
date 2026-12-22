@@ -93,11 +93,6 @@ public class RuntimeTodoTests
 
         var writer = new StringWriter();
         using var renderer = new Altlas.Ui.SpectreRenderer(Altlas.Ui.ConsoleCapabilities.Plain, writer);
-        using var editor = new Altlas.Ui.LineEditor(
-            Altlas.Ui.ConsoleCapabilities.Plain,
-            renderer.Theme,
-            writer,
-            input: new FakeConsoleInput());
 
         var history = new Altlas.Ui.HistoryStore(
             System.IO.Path.Combine(dir.Path, "history.txt"));
@@ -108,7 +103,7 @@ public class RuntimeTodoTests
             var parts = expression.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToList();
             var command = registry.Find(parts[0])!;
             await command.Handler(new Altlas.Cli.CommandContext(
-                renderer, runtime, editor, parts.Skip(1).ToList()));
+                renderer, runtime, () => false, parts.Skip(1).ToList()));
             renderer.Flush();
         }
 

@@ -5,6 +5,7 @@ using Altlas.Core.Configuration;
 using Altlas.Core.Logging;
 using Altlas.Core.Subagents;
 using Altlas.Tools;
+using Altlas.Tui;
 using Altlas.Ui;
 
 namespace Altlas.Cli;
@@ -17,10 +18,9 @@ namespace Altlas.Cli;
 /// </summary>
 public sealed class Repl : IDisposable
 {
-    private const string Version = "0.2.0";
-
     private readonly IRenderer _renderer;
-    private readonly LineEditor _editor;
+    private readonly IPrompt _input;
+    private readonly InputBroker? _broker;
     private readonly AgentRuntime _runtime;
     private readonly CommandRegistry _commands;
     private readonly HistoryStore _history;
@@ -36,25 +36,27 @@ public sealed class Repl : IDisposable
 
     // Background subagent notification plumbing. Completions and mid-run help requests
     // are queued by the manager's events (fired on worker threads) and drained on the
-    // main loop thread, so nothing is printed from a non-main thread and the editor can
+    // main loop thread, so nothing is printed from a non-main thread and the prompt can
     // be woken.
     private readonly ConcurrentQueue<PendingSubagentEvent> _pendingNotifications = new();
-    private int _wakeRequested;
 
     /// <summary>A queued subagent notification: a finished task or a mid-run help request.</summary>
     private readonly record struct PendingSubagentEvent(SubagentTask Task, bool IsHelp, string? HelpMessage);
 
-    public Repl(IRenderer renderer, AgentRuntime runtime, LineEditor editor, HistoryStore history)
+    /// <param name="input">Line input: the inline TUI prompt, or a plain stdin reader.</param>
+    /// <param name="broker">
+    /// The TUI's prompt broker when the inline UI is active; null for plain input. Enables the
+    /// live status, footer, model cycling, ESC-to-interrupt and background wake-ups.
+    /// </param>
+    public Repl(IRenderer renderer, AgentRuntime runtime, IPrompt input, HistoryStore history, InputBroker? broker = null)
     {
         _renderer = renderer;
         _runtime = runtime;
         _history = history;
-        _editor = editor;
-        _editor.CancelRequested = () => _cancelRequested;
-        _editor.WakeRequested = () => Interlocked.Exchange(ref _wakeRequested, 0) == 1;
-        _editor.TurnInterruptRequested = TryInterruptTurn;
+        _input = input;
+        _broker = broker;
 
-        // Single delivery path: queue every completion and wake the editor so the idle
+        // Single delivery path: queue every completion and wake the prompt so the idle
         // REPL notices promptly instead of waiting for the next keypress. No printing
         // happens here - the worker thread must never touch the renderer; the drain loop
         // on the main thread does all rendering and session mutation.
@@ -76,31 +78,27 @@ public sealed class Repl : IDisposable
 
         _commands = CommandLibrary.Build(runtime, history);
 
-        // Live indicator at the prompt: how many background subagents and commands are
-        // still running. The editor repaints the row several times a second, so the
-        // suffix (and the elapsed time it carries) updates on its own.
-        _editor.StatusProvider = BuildRunningSuffix;
-        _editor.FooterProvider = BuildFooter;
+        if (_broker is not null)
+        {
+            // Live indicator at the prompt: how many background subagents and commands are
+            // still running. The prompt repaints several times a second, so the suffix (and
+            // the elapsed time it carries) updates on its own.
+            _broker.StatusProvider = BuildRunningSuffix;
+            _broker.FooterProvider = BuildFooter;
 
-        // Ctrl+P cycles through the configured models without leaving the prompt.
-        _editor.CycleModelRequested = CycleModel;
+            // Ctrl+P cycles through the configured models without leaving the prompt.
+            _broker.CycleModelRequested = CycleModel;
+
+            // ESC interrupts a running turn first; otherwise it cancels the edit line.
+            _broker.EscapeRequested = TryInterruptTurn;
+        }
 
         Log.Info("repl",
             $"REPL ready | model {_runtime.ModelRef}, working directory '{_runtime.WorkingDirectory}'");
     }
 
     /// <summary>Prints the welcome banner.</summary>
-    public void ShowBanner()
-    {
-        _renderer.Banner(new BannerInfo(
-            Title: "Altlas Agent",
-            Version: Version,
-            Model: _runtime.Model.DisplayName,
-            ModelRef: _runtime.ModelRef,
-            Thinking: _runtime.ThinkingEffort ?? "off",
-            WorkingDirectory: _runtime.WorkingDirectory,
-            ConfigPath: _runtime.ConfigLocation.Path));
-    }
+    public void ShowBanner() => _renderer.Banner();
 
     /// <summary>Runs the read-eval-print loop until the user exits.</summary>
     public async Task<int> RunAsync()
@@ -135,7 +133,7 @@ public sealed class Repl : IDisposable
                     if (_queuedInputs.Count > 0)
                     {
                         var next = _queuedInputs.Dequeue();
-                        EchoUserInput(next);
+                        _renderer.UserMessage(next);
                         var queuedOutcome = await HandleInputAsync(next);
                         if (queuedOutcome == CommandOutcome.Exit)
                             break;
@@ -144,7 +142,7 @@ public sealed class Repl : IDisposable
                     }
                 }
 
-                var read = _editor.Read(_renderer.Theme.Prompt, complete: CompleteInput, initialText: resumeDraft);
+                var read = _input.Read(_renderer.Theme.Prompt, complete: CompleteInput, initialText: resumeDraft);
                 resumeDraft = null;
 
                 if (read.Status == LineReadStatus.Eof)
@@ -166,7 +164,7 @@ public sealed class Repl : IDisposable
                 // resume waiting without discarding the user's draft.
                 if (read.Status == LineReadStatus.Interrupted)
                 {
-                    resumeDraft = _editor.InterruptedDraft;
+                    resumeDraft = read.Text;
                     continue;
                 }
 
@@ -184,7 +182,7 @@ public sealed class Repl : IDisposable
                     continue;
                 }
 
-                EchoUserInput(input);
+                _renderer.UserMessage(input);
                 var outcome = await HandleInputAsync(input);
                 if (outcome == CommandOutcome.Exit)
                     break;
@@ -197,26 +195,6 @@ public sealed class Repl : IDisposable
         }
 
         return 0;
-    }
-
-    /// <summary>
-    /// Prints the submitted user message into the transcript. In the full-screen layout the
-    /// edit box is cleared on submit, so without this echo the user's own line would be
-    /// invisible in the conversation.
-    /// </summary>
-    private void EchoUserInput(string input)
-    {
-        var prompt = _renderer.Theme.Prompt.TrimEnd();
-        if (prompt.Length == 0)
-        {
-            _renderer.WriteLine(input);
-            return;
-        }
-
-        var line = _renderer.Capabilities.Ansi
-            ? $"{Ansi.BoldCyan(prompt)} {input}"
-            : $"{prompt} {input}";
-        _renderer.WriteLine(line);
     }
 
     /// <summary>Handles one submitted line (a slash command, a bare command, or a prompt).</summary>
@@ -254,7 +232,7 @@ public sealed class Repl : IDisposable
                 : await _runtime.Engine.RunTurnAsync(input, token));
 
         _ = _turnTask.ContinueWith(
-            _ => Interlocked.Exchange(ref _wakeRequested, 1),
+            _ => _broker?.Wake(),
             CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default);
@@ -405,6 +383,16 @@ public sealed class Repl : IDisposable
     private void OnCancelKeyPress(object? sender, ConsoleCancelEventArgs e)
     {
         e.Cancel = true;
+        RequestExit();
+    }
+
+    /// <summary>
+    /// Ends the session: cancels any in-flight turn and subagents, and makes the read loop exit.
+    /// Called by the Ctrl+C handler, and by the inline TUI host (raw-mode Ctrl+C never raises
+    /// <see cref="Console.CancelKeyPress"/>).
+    /// </summary>
+    public void RequestExit()
+    {
         _exitRequested = true;
 
         if (_turnCts is { } cts && !cts.IsCancellationRequested)
@@ -413,7 +401,7 @@ public sealed class Repl : IDisposable
             CancelAllSubagents();
         }
 
-        // Wake the editor so an idle REPL notices the exit immediately.
+        // Lets the command context and the read loop notice the exit immediately.
         _cancelRequested = true;
     }
 
@@ -453,7 +441,7 @@ public sealed class Repl : IDisposable
         var context = new CommandContext(
             _renderer,
             _runtime,
-            _editor,
+            () => _cancelRequested,
             parts.Skip(1).ToList());
 
         try
@@ -577,8 +565,8 @@ public sealed class Repl : IDisposable
 
     /// <summary>
     /// Cycles to the next configured model (Ctrl+P), wrapping back to the first after the
-    /// last. Runs on the editor's read loop thread; the edit row is cleared before printing
-    /// so the confirmation does not get glued onto the half-typed prompt.
+    /// last. Runs on the input thread; the live prompt is cleared before printing so the
+    /// confirmation does not get glued onto the half-typed prompt.
     /// </summary>
     private void CycleModel()
     {
@@ -598,10 +586,6 @@ public sealed class Repl : IDisposable
             _renderer.Warn(error ?? "Unknown model.");
             return;
         }
-
-        // The active model is already shown in the fixed footer under the input box, so
-        // cycling with Ctrl+P needs no transient notice above the box.
-        _editor.Notice = null;
 
         if (_runtime.LastConfigWriteError is { } writeError)
             _renderer.Warn($"Could not save the selected model: {writeError}");
@@ -633,7 +617,7 @@ public sealed class Repl : IDisposable
     /// <summary>
     /// Live indicator appended to the prompt line: how many background subagents and
     /// commands are still running plus the longest elapsed time, and the todo progress
-    /// with the task being worked on. The editor repaints the row several times a second,
+    /// with the task being worked on. The live prompt repaints several times a second,
     /// so it updates on its own.
     /// </summary>
     private string BuildRunningSuffix()
@@ -694,13 +678,13 @@ public sealed class Repl : IDisposable
 
     /// <summary>
     /// Called on a worker thread when a background subagent finishes. It only queues the
-    /// task and flags the editor to wake; all rendering and session mutation happens on
+    /// task and wakes the input prompt; all rendering and session mutation happens on
     /// the main loop thread in <see cref="TryDrainSubagentNotifications"/>.
     /// </summary>
     private void OnSubagentCompleted(SubagentTask task)
     {
         _pendingNotifications.Enqueue(new PendingSubagentEvent(task, IsHelp: false, null));
-        Interlocked.Exchange(ref _wakeRequested, 1);
+        _broker?.Wake();
     }
 
     /// <summary>
@@ -710,7 +694,7 @@ public sealed class Repl : IDisposable
     private void OnSubagentNotified(SubagentTask task, string message)
     {
         _pendingNotifications.Enqueue(new PendingSubagentEvent(task, IsHelp: true, message));
-        Interlocked.Exchange(ref _wakeRequested, 1);
+        _broker?.Wake();
     }
 
     /// <summary>
@@ -731,10 +715,6 @@ public sealed class Repl : IDisposable
 
         if (delivered.Count == 0)
             return false;
-
-        // The editor's row still shows the half-typed prompt in the inline layout; clear
-        // it so the notification does not get glued onto it.
-        _editor.ClearInputRow();
 
         var completions = delivered.Where(d => !d.IsHelp).Select(d => d.Task).ToList();
         var helps = delivered.Where(d => d.IsHelp).ToList();

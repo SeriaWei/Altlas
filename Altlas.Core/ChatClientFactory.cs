@@ -90,7 +90,9 @@ public static class ChatClientFactory
 
         IChatClient msChatClient = provider.Api switch
         {
-            "openai-responses" => CreateResponsesClient(openAIClient, model.Id),
+            // Responses returns a server-side conversation id; history stays local, so drop it.
+            "openai-responses" => new LocalHistoryChatClient(
+                CreateResponsesClient(openAIClient, model.Id)),
             _ => OpenAIClientExtensions.AsIChatClient(
                 openAIClient.GetChatClient(model.Id)),
         };

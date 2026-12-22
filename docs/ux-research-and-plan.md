@@ -192,7 +192,7 @@ Altlas **已做得不错、应保持**的部分：AGENTS.md 层级加载、多 p
 
 | 项目 | 内容 |
 |---|---|
-| **新项目 `Altlas.Ui`** | 表现层：`ConsoleCapabilities`、`IRenderer`/`SpectreRenderer`、`MarkdownStreamRenderer`、`DiffView`、`LineEditor`、`HistoryStore`、`Theme` |
+| **新项目 `Altlas.Ui`** | 表现层：`ConsoleCapabilities`、`IRenderer`/`SpectreRenderer`、`MarkdownStreamRenderer`、`DiffView`、`IPrompt`/`PlainPrompt`、`HistoryStore`、`Theme` |
 | **Core** | `AgentEngine` 加流式文本 + `TurnResult` + 取消；`SessionManager` 加 token 估算/压缩报告/结构化工具历史；新增 `SessionStore`、`FileSnapshotStore`、`ToolGuard`、`ToolApproval`、`ToolArguments`、`ToolRecords` |
 | **Tools** | `ExecuteCommandTool` 重写（`-EncodedCommand`、超时/取消杀进程树、不抛异常、优先 `pwsh`）；`Glob`/`Grep` 结果压成单行 |
 | **Cli** | `Program` 重写（参数、`init`、一次性模式、友好错误 + 退出码）；新增 `CliOptions`、`ConfigLocator`、`AgentRuntime`、`Repl`、`CommandRegistry`、`ApprovalPrompt`、`ToolPresentation` |
@@ -212,7 +212,7 @@ Altlas **已做得不错、应保持**的部分：AGENTS.md 层级加载、多 p
 |---|---|
 | Markdig | **未引入**。流式渲染需要逐行输出，Markdig 的整文档解析模型不匹配；改为自写 `MarkdownStreamRenderer`（标题/列表/引用/代码块/表格/行内样式），依赖更少 |
 | DiffPlex | 镜像上没有；`DiffView` 自写（公共前后缀裁剪 + LCS + 上下文折叠） |
-| ReadLine 包 | 未引入；`LineEditor` 自写（约 420 行，含 `IConsoleInput` 抽象以便测试） |
+| ReadLine 包 | 未引入；早期自写 `LineEditor` 已在 Terminal.Gui 迁移中删除，交互输入改由 `Altlas.Tui` 承担（见 [tui-terminal-gui-plan.md](./tui-terminal-gui-plan.md)） |
 | "长输出按 `d` 展开" | **未实现**（需要渲染期的键盘监听与另一条输入通路）；已做截断 + `(+N more)` 提示 |
 
 ### 验收对照

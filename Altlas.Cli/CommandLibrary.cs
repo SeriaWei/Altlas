@@ -824,7 +824,7 @@ public static class CommandLibrary
         {
             await Task.Delay(400);
 
-            if (ctx.Editor.CancelRequested?.Invoke() == true)
+            if (ctx.CancelRequested())
             {
                 ctx.Renderer.Warn("Stopped following.");
                 return;

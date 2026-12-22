@@ -9,7 +9,7 @@ namespace Altlas.Ui;
 /// </summary>
 /// <param name="Ansi">ANSI escape sequences are honoured.</param>
 /// <param name="Unicode">The console can render box-drawing characters and icons.</param>
-/// <param name="Interactive">Standard input is a terminal, so <see cref="Console.ReadKey"/> works.</param>
+/// <param name="Interactive">Standard input is a terminal, so interactive prompts can be shown.</param>
 /// <param name="Width">Usable console width in columns.</param>
 /// <param name="Height">Usable console height in rows.</param>
 public sealed record ConsoleCapabilities(
@@ -166,10 +166,8 @@ public sealed record ConsoleCapabilities(
 /// </summary>
 internal static class VirtualTerminal
 {
-    private const int StdInputHandle = -10;
     private const int StdOutputHandle = -11;
     private const uint EnableVirtualTerminalProcessing = 0x0004;
-    private const uint EnableVirtualTerminalInput = 0x0200;
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern IntPtr GetStdHandle(int nStdHandle);
@@ -199,42 +197,4 @@ internal static class VirtualTerminal
         }
     }
 
-    /// <summary>
-    /// Enables VT input on stdin so bracketed paste and SGR mouse reports arrive as escape
-    /// sequences through ReadKey instead of being translated into alternate-scroll arrow
-    /// keys. Returns the previous mode for restoring on exit.
-    /// </summary>
-    public static uint? TryEnableInput()
-    {
-        try
-        {
-            var handle = GetStdHandle(StdInputHandle);
-            if (handle == IntPtr.Zero || handle == new IntPtr(-1))
-                return null;
-
-            if (!GetConsoleMode(handle, out var mode))
-                return null;
-
-            return SetConsoleMode(handle, mode | EnableVirtualTerminalInput) ? mode : null;
-        }
-        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
-        {
-            return null;
-        }
-    }
-
-    public static void RestoreInput(uint mode)
-    {
-        try
-        {
-            var handle = GetStdHandle(StdInputHandle);
-            if (handle == IntPtr.Zero || handle == new IntPtr(-1))
-                return;
-
-            SetConsoleMode(handle, mode);
-        }
-        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
-        {
-        }
-    }
 }

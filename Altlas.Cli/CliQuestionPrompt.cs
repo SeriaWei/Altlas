@@ -10,20 +10,20 @@ namespace Altlas.Cli;
 public sealed class CliQuestionPrompt : IQuestionPrompt
 {
     private readonly IRenderer _renderer;
-    private readonly LineEditor _editor;
+    private readonly IPrompt _input;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
-    public CliQuestionPrompt(IRenderer renderer, LineEditor editor)
+    public CliQuestionPrompt(IRenderer renderer, IPrompt input)
     {
         _renderer = renderer;
-        _editor = editor;
+        _input = input;
     }
 
     public async Task<QuestionResult> AskAsync(QuestionRequest request, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
 
-        if (!_editor.Interactive)
+        if (!_renderer.Interactive)
         {
             _renderer.Warn(
                 "AskQuestion requires an interactive terminal, but standard input is not interactive.");
@@ -90,7 +90,7 @@ public sealed class CliQuestionPrompt : IQuestionPrompt
         {
             ct.ThrowIfCancellationRequested();
 
-            var read = _editor.Read($"  {hint} ", ignoreWake: true);
+            var read = _input.Read($"  {hint} ", ignoreWake: true);
             if (read.Status == LineReadStatus.Cancelled)
             {
                 if (ct.IsCancellationRequested)

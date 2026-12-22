@@ -275,22 +275,15 @@ public class RendererTests
     }
 
     [Fact]
-    public void Banner_ContainsSessionIdentity()
+    public void Banner_RendersPixelWordmarkOnly()
     {
         var (renderer, writer) = Create();
 
-        var text = Output(renderer, writer, r => r.Banner(new BannerInfo(
-            Title: "Altlas Agent",
-            Version: "0.2.0",
-            Model: "GPT 6 Luna",
-            ModelRef: "foundry:gpt-6-luna",
-            Thinking: "high",
-            WorkingDirectory: @"D:\proj",
-            ConfigPath: @"D:\proj\appsettings.json")));
+        var text = Output(renderer, writer, r => r.Banner());
 
-        Assert.Contains("Altlas Agent", text);
-        Assert.Contains("foundry:gpt-6-luna", text);
-        Assert.Contains(@"D:\proj", text);
+        Assert.Contains(AltlasLogo.Lines(renderer.Theme.Unicode, renderer.Capabilities.Width)[0].TrimEnd(), text);
+        Assert.DoesNotContain("Working dir", text);
+        Assert.DoesNotContain("Model", text);
     }
 
     [Fact]

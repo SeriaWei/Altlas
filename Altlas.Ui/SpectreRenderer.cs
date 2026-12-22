@@ -115,26 +115,15 @@ public sealed class SpectreRenderer : IRenderer
 
     // ---------------------------------------------------------------- layout
 
-    public void Banner(BannerInfo info)
+    public void Banner()
     {
-        var lines = new List<string>
+        var logo = AltlasLogo.Lines(Theme.Unicode, Capabilities.Width);
+        SafeWrite(() =>
         {
-            $"[bold]Model[/]      {MarkupEscape(info.ModelRef)}",
-            $"[bold]Thinking[/]   {MarkupEscape(info.Thinking)}",
-            $"[bold]Working dir[/] {MarkupEscape(info.WorkingDirectory)}",
-            $"[bold]Config[/]     {MarkupEscape(info.ConfigPath)}",
-        };
-
-        var panel = new Panel(new Rows(lines.Select(line => (IRenderable)new Markup(line))))
-        {
-            Header = new PanelHeader($"{Theme.Accent}{MarkupEscape(info.Title)} {MarkupEscape(info.Version)}"),
-            Border = BoxBorder.Rounded,
-            Padding = new Padding(1, 0, 1, 0),
-            Expand = false,
-        };
-
-        SafeWrite(() => _console.Write(panel));
-        WriteLineSpinnerSafe(string.Empty);
+            foreach (var line in logo)
+                _out.WriteLine(Ansi.BoldCyan(line));
+            _out.WriteLine(string.Empty);
+        });
         _out.Flush();
     }
 

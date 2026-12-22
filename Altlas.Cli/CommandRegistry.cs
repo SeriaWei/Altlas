@@ -13,12 +13,12 @@ public enum CommandOutcome
 /// <summary>Everything a command handler may touch.</summary>
 /// <param name="Renderer">Console output.</param>
 /// <param name="Runtime">Agent/session state.</param>
-/// <param name="Editor">Line editor, used for confirmation prompts.</param>
+/// <param name="CancelRequested">Reports whether the user asked to exit (Ctrl+C).</param>
 /// <param name="Arguments">Tokens after the command name.</param>
 public sealed record CommandContext(
     Altlas.Ui.IRenderer Renderer,
     AgentRuntime Runtime,
-    Altlas.Ui.LineEditor Editor,
+    Func<bool> CancelRequested,
     IReadOnlyList<string> Arguments);
 
 /// <summary>A REPL command.</summary>

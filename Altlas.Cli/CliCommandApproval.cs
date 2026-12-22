@@ -5,25 +5,25 @@ namespace Altlas.Cli;
 
 /// <summary>
 /// Console implementation of <see cref="ICommandApproval"/>: prints why a command needs
-/// confirmation and waits for a y/N answer on the same line editor the REPL uses.
+/// confirmation and waits for a y/N answer on the REPL's input.
 /// </summary>
 public sealed class CliCommandApproval : ICommandApproval
 {
     private readonly IRenderer _renderer;
-    private readonly LineEditor _editor;
+    private readonly IPrompt _input;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
-    public CliCommandApproval(IRenderer renderer, LineEditor editor)
+    public CliCommandApproval(IRenderer renderer, IPrompt input)
     {
         _renderer = renderer;
-        _editor = editor;
+        _input = input;
     }
 
     public async Task<CommandApprovalResult> RequestAsync(
         CommandApprovalRequest request,
         CancellationToken ct = default)
     {
-        if (!_editor.Interactive)
+        if (!_renderer.Interactive)
         {
             _renderer.Warn(
                 $"{request.ToolName} requires confirmation, but standard input is not interactive; " +
@@ -46,7 +46,7 @@ public sealed class CliCommandApproval : ICommandApproval
             foreach (var reason in request.Reasons)
                 _renderer.WriteLine($"      - {reason}");
 
-            var read = _editor.Read("  Allow this command? [y/N] ", ignoreWake: true);
+            var read = _input.Read("  Allow this command? [y/N] ", ignoreWake: true);
             if (read.Status != LineReadStatus.Submitted)
                 return CommandApprovalResult.Deny("Confirmation was cancelled.");
 

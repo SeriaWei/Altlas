@@ -23,9 +23,9 @@
 | `SubagentManager` / `BackgroundCommandManager` | Core / Tools | 无 | ✅ 事件驱动，GUI 可订阅 |
 | `AgentRuntime` | Altlas.Cli | **无**（仅依赖 Core/Tools，不引用 Altlas.Ui） | ✅ 但需要搬家（见 1.3） |
 | `ConfigLocator` / `ModelManager` / `SubagentFactory` | Altlas.Cli | 无 | ✅ 同上，需要搬家 |
-| `Repl` | Altlas.Cli | 深（LineEditor 同步阻塞读键） | ❌ 不复用，GUI 重写交互循环 |
-| `CommandLibrary` / `CommandRegistry` | Altlas.Cli | 中（`CommandContext` 携带 `IRenderer`+`LineEditor`） | ⚠️ 部分思想复用，命令改为 ViewModel 方法 |
-| `IRenderer` / `SpectreRenderer` / `LineEditor` / `MarkdownStreamRenderer` | Altlas.Ui | 全是控制台 | ❌ 不复用 |
+| `Repl` | Altlas.Cli | 深（输入通过 `IPrompt` 注入，终端实现为 Terminal.Gui 的 `InputBroker`） | ❌ 不复用，GUI 重写交互循环 |
+| `CommandLibrary` / `CommandRegistry` | Altlas.Cli | 中（`CommandContext` 携带 `IRenderer`、`AgentRuntime` 与取消回调） | ⚠️ 部分思想复用，命令改为 ViewModel 方法 |
+| `IRenderer` / `SpectreRenderer` / `IPrompt` / `MarkdownStreamRenderer` | Altlas.Ui | 全是控制台 | ❌ 不复用 |
 
 ### 1.2 引擎已经是"推模式"接口，天然适配 GUI 事件循环
 

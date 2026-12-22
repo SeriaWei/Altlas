@@ -2,6 +2,7 @@ using Altlas.Cli;
 using Altlas.Core;
 using Altlas.Core.Logging;
 using Altlas.Core.Configuration;
+using Altlas.Tui;
 using Altlas.Ui;
 
 namespace Altlas.Cli;
@@ -54,8 +55,9 @@ public static class Application
             capabilities.Unicode.ToString(),
             capabilities.Interactive.ToString());
 
-        using var screen = new TerminalScreen(capabilities, Console.Out);
-        using var renderer = new SpectreRenderer(capabilities, screen.Writer);
+        // Output before the REPL (help, configuration checks, one-shot runs) uses the ordinary
+        // renderer. The interactive REPL swaps in the inline TUI once it is known to be needed.
+        using var renderer = new SpectreRenderer(capabilities, Console.Out);
 
         if (options.ShowHelp)
         {
@@ -148,12 +150,30 @@ public static class Application
 
         // --- UI + runtime ------------------------------------------------------
         var history = new HistoryStore();
-        using var editor = new LineEditor(capabilities, renderer.Theme, output: screen.Writer, history: history);
+
+        // The interactive REPL runs inline: a live region at the bottom holds the prompt and
+        // status, and output scrolls above it into the normal terminal scrollback. One-shot and
+        // piped runs keep the ordinary line-oriented output.
+        var useTui = capabilities.Interactive && capabilities.Ansi && string.IsNullOrWhiteSpace(options.Prompt);
+        InputBroker? broker = null;
+        TuiHost? host = null;
+        IRenderer ui = renderer;
+        IPrompt input = new PlainPrompt(Console.Out);
+        if (useTui)
+        {
+            broker = new InputBroker();
+            host = new TuiHost(broker, () => history.Entries, new Theme(capabilities));
+            ui = new TuiRenderer(host, capabilities);
+            input = broker;
+        }
+
+        // Safety net for the early returns below; disposing the host twice is harmless.
+        using var hostLease = host;
 
         // The observer needs the todo list, which only exists once the runtime (and with
         // it the session) does: relay through a holder wired up right after construction.
         AgentRuntime? todoHolder = null;
-        var toolObserver = new RendererToolObserver(renderer, () => todoHolder?.Todos);
+        var toolObserver = new RendererToolObserver(ui, () => todoHolder?.Todos);
 
         AgentRuntime runtime;
         try
@@ -167,15 +187,16 @@ public static class Application
                 // A 429 backoff can take tens of seconds; announce it and tick the
                 // remaining seconds on one live line instead of letting the turn look
                 // frozen until the provider finally answers (or gives up).
-                onRateLimitRetry: info => renderer.RateLimitRetry(info),
-                onToolProgress: info => renderer.ToolProgress(info),
+                onRateLimitRetry: info => ui.RateLimitRetry(info),
+                onToolProgress: info => ui.ToolProgress(info),
                 sessionId: sessionId,
-                commandApproval: new CliCommandApproval(renderer, editor),
-                questionPrompt: new CliQuestionPrompt(renderer, editor));
+                commandApproval: new CliCommandApproval(ui, input),
+                questionPrompt: new CliQuestionPrompt(ui, input));
         }
         catch (Exception ex) when (ex is InvalidOperationException or System.Net.Http.HttpRequestException)
         {
             Log.Error("app", "Runtime could not be initialized", ex);
+            host?.Dispose();
             renderer.Error(ex.Message);
             renderer.Info("Run /model inside Altlas to see what is configured.");
             return 1;
@@ -195,96 +216,106 @@ public static class Application
         }
 
         // --- Session selection -------------------------------------------------
-        using var repl = new Repl(renderer, runtime, editor, history);
+        using var repl = new Repl(ui, runtime, input, history, broker);
 
-        // The interactive REPL runs on the alternate screen with a fixed input box at
-        // the bottom. One-shot and piped runs keep the ordinary line-oriented output.
-        var useTui = capabilities.Interactive && capabilities.Ansi && string.IsNullOrWhiteSpace(options.Prompt);
-        if (useTui)
+        // Resuming, the banner and the REPL print through the same renderer. In TUI mode they
+        // run inside the live app so their output stays in order with the prompt.
+        var showGoodbye = false;
+        async Task<int> RunSessionAsync()
         {
-            screen.Activate();
-            editor.AttachScreen(screen);
-        }
-
-        if (options.ResumeSession is { } resumeId)
-        {
-            if (!runtime.ResumeSession(resumeId))
+            if (options.ResumeSession is { } resumeId)
             {
-                Log.Error("app", $"Session '{resumeId}' was not found");
-                renderer.Error($"Session '{resumeId}' not found.");
-                return 1;
+                if (!runtime.ResumeSession(resumeId))
+                {
+                    Log.Error("app", $"Session '{resumeId}' was not found");
+                    ui.Error($"Session '{resumeId}' not found.");
+                    return 1;
+                }
+
+                if (!options.Quiet)
+                {
+                    ui.Success($"Resumed session {resumeId}: {runtime.Session.OriginalHistory.Count} message(s)");
+                    ui.RenderSession(runtime.Session);
+                }
+            }
+            else if (options.ContinueLatest)
+            {
+                var latest = runtime.Store.Latest();
+                if (latest is null)
+                {
+                    Log.Warning("app", "--continue was given but no saved session exists; starting fresh");
+                    ui.Warn("No saved sessions found; starting fresh.");
+                }
+                else if (!string.Equals(latest.Id, runtime.SessionId, StringComparison.Ordinal))
+                {
+                    // ResolveSessionId already found the latest session unreadable and picked a
+                    // fresh id before logging started, so there is nothing to resume.
+                    Log.Warning("app", $"Could not load the most recent session '{latest.Id}'; starting fresh");
+                    ui.Warn($"Could not load session '{latest.Id}'; starting fresh.");
+                }
+                else if (!runtime.ResumeSession(latest.Id))
+                {
+                    // The runtime adopted latest.Id at construction. If loading still fails, move
+                    // to a fresh session so saving cannot overwrite the conversation that failed
+                    // to load, and the log follows the session that is actually running.
+                    runtime.NewSession();
+                    Log.Warning("app", $"Could not load the most recent session '{latest.Id}'; starting fresh as '{runtime.SessionId}'");
+                    ui.Warn($"Could not load session '{latest.Id}'; starting fresh.");
+                }
+                else if (!options.Quiet)
+                {
+                    ui.Success($"Continuing session {latest.Id}: {runtime.Session.OriginalHistory.Count} message(s)");
+                    ui.RenderSession(runtime.Session);
+                }
             }
 
             if (!options.Quiet)
+                repl.ShowBanner();
+
+            // --- One-shot prompt -----------------------------------------------
+            if (!string.IsNullOrWhiteSpace(options.Prompt))
             {
-                renderer.Success($"Resumed session {resumeId}: {runtime.Session.OriginalHistory.Count} message(s)");
-                renderer.RenderSession(runtime.Session);
+                var outcome = await RunOneShotAsync(ui, runtime, options.Prompt);
+                await SaveSessionAsync(ui, runtime, quiet: true);
+                Log.Info("app", $"One-shot run finished with exit code {outcome}");
+                return outcome;
             }
+
+            if (!ui.Interactive)
+            {
+                Log.Info("app", "Standard input is not a terminal; reading commands from stdin");
+                ui.Warn("Standard input is not a terminal; reading commands from stdin.");
+                ui.Info("Shell commands that need confirmation will be blocked on non-interactive input; /undo reverts file changes.");
+            }
+
+            showGoodbye = true;
+            var code = await repl.RunAsync();
+            await SaveSessionAsync(ui, runtime, quiet: options.Quiet);
+            return code;
         }
-        else if (options.ContinueLatest)
+
+        int exitCode;
+        if (host is null)
         {
-            var latest = runtime.Store.Latest();
-            if (latest is null)
-            {
-                Log.Warning("app", "--continue was given but no saved session exists; starting fresh");
-                renderer.Warn("No saved sessions found; starting fresh.");
-            }
-            else if (!string.Equals(latest.Id, runtime.SessionId, StringComparison.Ordinal))
-            {
-                // ResolveSessionId already found the latest session unreadable and picked a
-                // fresh id before logging started, so there is nothing to resume.
-                Log.Warning("app", $"Could not load the most recent session '{latest.Id}'; starting fresh");
-                renderer.Warn($"Could not load session '{latest.Id}'; starting fresh.");
-            }
-            else if (!runtime.ResumeSession(latest.Id))
-            {
-                // The runtime adopted latest.Id at construction. If loading still fails, move
-                // to a fresh session so saving cannot overwrite the conversation that failed
-                // to load, and the log follows the session that is actually running.
-                runtime.NewSession();
-                Log.Warning("app", $"Could not load the most recent session '{latest.Id}'; starting fresh as '{runtime.SessionId}'");
-                renderer.Warn($"Could not load session '{latest.Id}'; starting fresh.");
-            }
-            else if (!options.Quiet)
-            {
-                renderer.Success($"Continuing session {latest.Id}: {runtime.Session.OriginalHistory.Count} message(s)");
-                renderer.RenderSession(runtime.Session);
-            }
+            exitCode = await RunSessionAsync();
         }
-
-        if (!options.Quiet)
-            repl.ShowBanner();
-
-        // --- One-shot prompt ---------------------------------------------------
-        if (!string.IsNullOrWhiteSpace(options.Prompt))
+        else
         {
-            var outcome = await RunOneShotAsync(renderer, runtime, options.Prompt);
-            await SaveSessionAsync(renderer, runtime, quiet: true);
-            Log.Info("app", $"One-shot run finished with exit code {outcome}");
-            return outcome;
+            // Raw mode turns Ctrl+C into a key press rather than a process signal, so the host
+            // forwards it to the REPL, which cancels the turn or exits as it would on a signal.
+            host.CtrlCPressed = repl.RequestExit;
+            exitCode = 1;
+            host.Run(async () => { exitCode = await RunSessionAsync(); });
+            // Leave the live region before printing the shutdown message so it stays in the
+            // shell's normal scrollback.
+            host.Dispose();
         }
 
-        if (!renderer.Interactive)
-        {
-            Log.Info("app", "Standard input is not a terminal; reading commands from stdin");
-            renderer.Warn("Standard input is not a terminal; reading commands from stdin.");
-            renderer.Info("Shell commands that need confirmation will be blocked on non-interactive input; /undo reverts file changes.");
-        }
-
-        var code = await repl.RunAsync();
-
-        // Leave the alternate screen before printing the shutdown messages so they stay
-        // visible in the shell's normal scrollback.
-        if (useTui)
-            screen.Deactivate();
-
-        await SaveSessionAsync(renderer, runtime, quiet: options.Quiet);
-
-        if (!options.Quiet)
+        if (showGoodbye && !options.Quiet)
             renderer.WriteLine("Goodbye!");
 
-        Log.Info("app", $"Altlas exiting with code {code}");
-        return code;
+        Log.Info("app", $"Altlas exiting with code {exitCode}");
+        return exitCode;
     }
 
     private static async Task<int> RunOneShotAsync(IRenderer renderer, AgentRuntime runtime, string prompt)

@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Terminal.Gui" Version="2.6.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Altlas.Core\Altlas.Core.csproj" />
+    <ProjectReference Include="..\Altlas.Host\Altlas.Host.csproj" />
+    <ProjectReference Include="..\Altlas.Markdown\Altlas.Markdown.csproj" />
+    <ProjectReference Include="..\Altlas.Ui\Altlas.Ui.csproj" />
+  </ItemGroup>
+
+</Project>

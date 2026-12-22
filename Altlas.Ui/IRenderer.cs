@@ -2,28 +2,6 @@ using Altlas.Core;
 
 namespace Altlas.Ui;
 
-/// <summary>Everything the welcome banner needs to know about the running session.</summary>
-/// <param name="Title">Product name.</param>
-/// <param name="Version">Version string.</param>
-/// <param name="Model">Display name of the active model.</param>
-/// <param name="ModelRef">Full <c>provider:model</c> reference.</param>
-/// <param name="Thinking">Active thinking effort, or "off".</param>
-/// <param name="WorkingDirectory">Absolute working directory.</param>
-/// <param name="ConfigPath">Config file actually loaded.</param>
-/// <remarks>
-/// Deliberately narrow: the banner only carries the session identity. The tool inventory and
-/// the AGENTS.md report are reachable on demand (<c>/tools</c>, <c>/agents</c>), so they are
-/// not repeated on every start.
-/// </remarks>
-public sealed record BannerInfo(
-    string Title,
-    string Version,
-    string Model,
-    string ModelRef,
-    string Thinking,
-    string WorkingDirectory,
-    string ConfigPath);
-
 /// <summary>
 /// The console UI contract. The REPL talks only to this interface, which makes the
 /// whole presentation layer swappable and testable (see <see cref="SpectreRenderer"/>
@@ -40,8 +18,8 @@ public interface IRenderer : IDisposable
 
     // --- Layout ---
 
-    /// <summary>Prints the welcome banner.</summary>
-    void Banner(BannerInfo info);
+    /// <summary>Prints the welcome banner: the pixel-art wordmark. Session details already live in the footer.</summary>
+    void Banner();
 
     /// <summary>Prints a titled horizontal rule.</summary>
     void Rule(string title);
@@ -126,4 +104,20 @@ public interface IRenderer : IDisposable
 
     /// <summary>Flushes buffered output.</summary>
     void Flush();
+
+    /// <summary>Echoes a submitted user line into the conversation.</summary>
+    void UserMessage(string input)
+    {
+        var prompt = Theme.Prompt.TrimEnd();
+        if (prompt.Length == 0)
+        {
+            WriteLine(input);
+            return;
+        }
+
+        var line = Capabilities.Ansi
+            ? $"{Ansi.BoldCyan(prompt)} {input}"
+            : $"{prompt} {input}";
+        WriteLine(line);
+    }
 }

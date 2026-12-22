@@ -6,5 +6,6 @@
   <Project Path="Altlas.Markdown/Altlas.Markdown.csproj" />
   <Project Path="Altlas.Tests/Altlas.Tests.csproj" />
   <Project Path="Altlas.Tools/Altlas.Tools.csproj" />
+  <Project Path="Altlas.Tui/Altlas.Tui.csproj" />
   <Project Path="Altlas.Ui/Altlas.Ui.csproj" />
 </Solution>

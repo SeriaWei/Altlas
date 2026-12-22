@@ -150,14 +150,28 @@ public class CliQuestionPromptTests
     private static readonly ConsoleCapabilities Caps =
         new(Ansi: true, Unicode: false, Interactive: true, Width: 100, Height: 30);
 
+    /// <summary>Returns the queued reads in order; reports end of input once they run out.</summary>
+    private sealed class ScriptedPrompt(params LineRead[] reads) : IPrompt
+    {
+        private readonly Queue<LineRead> _reads = new(reads);
+
+        public LineRead Read(
+            string prompt,
+            Func<string, IEnumerable<string>>? complete = null,
+            string? initialText = null,
+            bool ignoreWake = false) =>
+            _reads.Count > 0 ? _reads.Dequeue() : new LineRead(LineReadStatus.Eof, string.Empty);
+    }
+
+    private static LineRead Line(string text) => new(LineReadStatus.Submitted, text);
+
     private static (CliQuestionPrompt Prompt, StringWriter Output) Create(
         ConsoleCapabilities caps,
-        FakeConsoleInput input)
+        IPrompt input)
     {
         var writer = new StringWriter();
         var renderer = new SpectreRenderer(caps, writer);
-        var editor = new LineEditor(caps, new Theme(caps), writer, input: input);
-        return (new CliQuestionPrompt(renderer, editor), writer);
+        return (new CliQuestionPrompt(renderer, input), writer);
     }
 
     private static QuestionRequest Request() => new(
@@ -175,9 +189,7 @@ public class CliQuestionPromptTests
     [Fact]
     public async Task Ask_NumberedSelections_ForSingleAndMultiSelect()
     {
-        var input = new FakeConsoleInput()
-            .Add("2").Add(ConsoleKey.Enter)
-            .Add("1,3").Add(ConsoleKey.Enter);
+        var input = new ScriptedPrompt(Line("2"), Line("1,3"));
         var (prompt, _) = Create(Caps, input);
 
         var result = await prompt.AskAsync(Request());
@@ -191,9 +203,7 @@ public class CliQuestionPromptTests
     [Fact]
     public async Task Ask_CustomText_IsAccepted()
     {
-        var input = new FakeConsoleInput()
-            .Add("my own answer").Add(ConsoleKey.Enter)
-            .Add("only auth").Add(ConsoleKey.Enter);
+        var input = new ScriptedPrompt(Line("my own answer"), Line("only auth"));
         var (prompt, _) = Create(Caps, input);
 
         var result = await prompt.AskAsync(Request());
@@ -206,10 +216,7 @@ public class CliQuestionPromptTests
     [Fact]
     public async Task Ask_SingleSelectRejectsMultipleNumbers()
     {
-        var input = new FakeConsoleInput()
-            .Add("1,2").Add(ConsoleKey.Enter)
-            .Add("1").Add(ConsoleKey.Enter)
-            .Add("2").Add(ConsoleKey.Enter);
+        var input = new ScriptedPrompt(Line("1,2"), Line("1"), Line("2"));
         var (prompt, output) = Create(Caps, input);
 
         var result = await prompt.AskAsync(Request());
@@ -223,7 +230,7 @@ public class CliQuestionPromptTests
     [Fact]
     public async Task Ask_Escape_ReturnsUnanswered()
     {
-        var input = new FakeConsoleInput().Add(ConsoleKey.Escape);
+        var input = new ScriptedPrompt(new LineRead(LineReadStatus.Cancelled, string.Empty));
         var (prompt, _) = Create(Caps, input);
 
         var result = await prompt.AskAsync(Request());
@@ -235,7 +242,7 @@ public class CliQuestionPromptTests
     [Fact]
     public async Task Ask_NonInteractive_ReturnsUnanswered()
     {
-        var input = new FakeConsoleInput();
+        var input = new ScriptedPrompt();
         var (prompt, _) = Create(ConsoleCapabilities.Plain, input);
 
         var result = await prompt.AskAsync(Request());
