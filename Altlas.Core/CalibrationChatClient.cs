@@ -7,20 +7,20 @@ namespace Altlas.Core;
 /// Calibrates the token estimator against the provider's own usage numbers.
 ///
 /// <para>
-/// This client sits directly above the raw provider client, which is the only place
-/// where the pairing between "what we estimated" and "what the provider billed" is
-/// exact. The session-level estimate cannot be used for this: by the time a response
-/// arrives the turn's messages have been appended to the history, so the session total
-/// describes a <em>different, larger</em> request than the one that was billed. Fitting
-/// a ratio across that mismatch would inflate the calibration factor on every turn.
+/// This client sits directly above the provider-facing layer, below request compaction
+/// and deterministic elision, which is the only place where the pairing between "what we
+/// estimated" and "what the provider billed" is exact. The session-level estimate cannot
+/// be used for this: by the time a response arrives the turn's messages have been
+/// appended to the history, so the session total describes a <em>different, larger</em>
+/// request than the one that was billed. Fitting a ratio across that mismatch would
+/// inflate the calibration factor on every turn.
 /// </para>
 ///
 /// <para>
-/// The estimate is taken from the messages this client actually receives, which is also
-/// before <see cref="ToolResultElisionChatClient"/> below it rewrites them. That matters:
-/// the provider bills the full tool results, so the estimate must describe the full
-/// results too. Measuring after elision would teach the counter that a truncated payload
-/// is the whole payload and drive the factor down.
+/// The estimate is taken from the messages this client actually receives, i.e. after
+/// <see cref="RequestCompactionChatClient"/> and <see cref="ToolResultElisionChatClient"/>
+/// rewrote the request. The provider bills that rewritten list, so measuring before it
+/// would compare a larger estimate with a smaller bill and drive the factor down.
 /// </para>
 ///
 /// <para>

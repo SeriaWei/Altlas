@@ -59,6 +59,7 @@ public class AgentEngine
     private readonly IChatClient _chatClient;
     private readonly TurnTrackingChatClient _turnTracker;
     private readonly CalibrationChatClient _calibration;
+    private readonly RequestCompactionChatClient _requestCompaction;
     private readonly SessionManager _session;
     private readonly ChatClientAgent _agent;
     private readonly ToolRecorder _recorder;
@@ -150,15 +151,21 @@ public class AgentEngine
         // they are invoked like any other call and the loop keeps going.
         var textToolCalls = new TextToolCallChatClient(chatClient);
 
-        // Guard each individual request against tool output that grew past the window
-        // inside one turn. The session-level summary still runs between turns.
-        var sizeGuard = new ToolResultElisionChatClient(textToolCalls, session);
+        // Calibration sits directly above the provider-facing text-tool layer, so it
+        // measures the exact message list that is sent (after request compaction and
+        // deterministic elision) and pairs it with the provider's reported usage.
+        _calibration = new CalibrationChatClient(textToolCalls, session);
 
-        // Calibration measures the request this client sees, before the elision layer
-        // below truncates it, and pairs it with the usage the provider reports back.
-        _calibration = new CalibrationChatClient(sizeGuard, session);
+        // Deterministic hard guard: keeps every individual request inside the window even
+        // when summarization fails or a single tool result is oversized.
+        var sizeGuard = new ToolResultElisionChatClient(_calibration, session);
 
-        _turnTracker = new TurnTrackingChatClient(_calibration);
+        // Request-time compaction: a single turn can contain an unbounded tool-calling
+        // loop whose in-flight messages never reach the session's between-turn compaction
+        // check. This layer summarizes older in-flight messages before each model call.
+        _requestCompaction = new RequestCompactionChatClient(sizeGuard, session, _rawChatClient);
+
+        _turnTracker = new TurnTrackingChatClient(_requestCompaction);
         _chatClient = onThinking is null
             ? _turnTracker
             : new ThinkingRevealChatClient(_turnTracker, onThinking, extraReasoningFields);
@@ -378,6 +385,9 @@ public class AgentEngine
         }
 
         var runOptions = BuildRunOptions();
+        // The framework rebuilds its in-flight message list from the (possibly just
+        // compacted) session on this run, so request-level compaction starts fresh.
+        _requestCompaction.Reset();
         var agentSession = await GetSessionAsync(ct).ConfigureAwait(false);
 
         var responseText = new StringBuilder();

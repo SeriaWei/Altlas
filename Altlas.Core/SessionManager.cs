@@ -525,23 +525,7 @@ public sealed class SessionManager
             toCompress.Add(_originalHistory[i]);
 
         var summary = await SummarizeAsync(chatClient, _compressionSummary, toCompress, focus, ct);
-
-        // A failed/empty summary must never cost the user their history.
-        if (string.IsNullOrWhiteSpace(summary))
-            throw new CompressionException(
-                "The model returned an empty summary; the conversation was left unchanged.");
-
-        summary = summary.Trim();
-        if (summary.Length < MinSummaryLength)
-            throw new CompressionException(
-                $"The model returned a summary that is too short ({summary.Length} characters); " +
-                "the conversation was left unchanged.");
-
-        // Keep the summary proportional to the window; a 12k-character brief would
-        // consume a small model's entire context on its own.
-        var summaryLimit = Math.Min(MaxSummaryChars, Math.Max(256, _maxContextTokens));
-        if (summary.Length > summaryLimit)
-            summary = summary[..summaryLimit] + "\n... [summary truncated]";
+        summary = ValidateSummary(summary);
 
         _compressionSummary = summary;
         _compactionThrough = cut;
@@ -704,10 +688,37 @@ public sealed class SessionManager
 
 
     /// <summary>
+    /// Validates a model-produced summary and trims it to a size proportional to the
+    /// context window. Throws <see cref="CompressionException"/> when the summary is
+    /// unusable, so callers can leave the existing history untouched.
+    /// </summary>
+    internal string ValidateSummary(string? summary)
+    {
+        // A failed/empty summary must never cost the user their history.
+        if (string.IsNullOrWhiteSpace(summary))
+            throw new CompressionException(
+                "The model returned an empty summary; the conversation was left unchanged.");
+
+        summary = summary.Trim();
+        if (summary.Length < MinSummaryLength)
+            throw new CompressionException(
+                $"The model returned a summary that is too short ({summary.Length} characters); " +
+                "the conversation was left unchanged.");
+
+        // Keep the summary proportional to the window; a 12k-character brief would
+        // consume a small model's entire context on its own.
+        var summaryLimit = Math.Min(MaxSummaryChars, Math.Max(256, _maxContextTokens));
+        if (summary.Length > summaryLimit)
+            summary = summary[..summaryLimit] + "\n... [summary truncated]";
+
+        return summary;
+    }
+
+    /// <summary>
     /// How many tokens of recent conversation to keep verbatim after a compaction.
     /// Proportional to the window, with a floor small enough for tiny local models.
     /// </summary>
-    private int CalculateKeepBudget()
+    internal int CalculateKeepBudget()
     {
         if (_maxContextTokens <= 0)
             return 4_000;
@@ -718,8 +729,11 @@ public sealed class SessionManager
     }
 
     /// <summary>
-    /// Chooses where to split the history so the retained tail fits the budget and
-    /// starts at a user message. A tool result is never left without its call.
+    /// Chooses where to split the history so the retained tail fits the budget. The
+    /// preferred boundary is a user message, but a long single-user tool loop has no
+    /// later user turn: in that case an assistant (tool-call) boundary is kept instead
+    /// of walking all the way back to the prompt and compacting nothing. A tool result
+    /// is never left without its call.
     /// </summary>
     internal static int FindSafeCut(
         IReadOnlyList<ChatMessage> history,
@@ -746,40 +760,60 @@ public sealed class SessionManager
             cut--;
         }
 
-        // Prefer a real turn boundary. Starting with an assistant or tool message is
-        // usually legal but confusing, and a leading tool result is rejected by many APIs.
-        if (cut < history.Count && history[cut].Role != ChatRole.User)
+        if (cut >= history.Count)
+            cut = Math.Max(from, history.Count - 1);
+
+        // Prefer a real turn boundary, but only when the preceding user message is
+        // close enough to stay in the same order of magnitude as the keep budget.
+        // Walking back through a whole long tool loop would defeat compaction entirely.
+        if (cut > from && cut < history.Count && history[cut].Role != ChatRole.User)
         {
+            var user = -1;
             for (var i = cut - 1; i >= from; i--)
             {
                 if (history[i].Role == ChatRole.User)
                 {
-                    cut = i;
+                    user = i;
                     break;
                 }
             }
-        }
 
-        // The scan kept no complete turn: fall back to the last user message, or at
-        // least the final message, so a compaction always leaves some live context.
-        if (cut >= history.Count)
-        {
-            var lastUser = -1;
-            for (var i = history.Count - 1; i >= from; i--)
+            if (user >= 0)
             {
-                if (history[i].Role == ChatRole.User)
-                {
-                    lastUser = i;
-                    break;
-                }
-            }
+                var expanded = 0;
+                for (var i = user; i < history.Count; i++)
+                    expanded += counter.CountMessage(history[i]);
 
-            cut = lastUser >= from ? lastUser : Math.Max(from, history.Count - 1);
+                if (expanded <= Math.Max(keepBudgetTokens * 2, keepBudgetTokens + 256))
+                    cut = user;
+            }
         }
 
-        // Defensive: never begin the retained tail with an orphaned tool result.
-        while (cut < history.Count && history[cut].Role == ChatRole.Tool)
-            cut++;
+        // Never begin the retained tail with an orphaned tool result. Dropping the
+        // results of a call that fell into the compacted prefix is safe; if the tail
+        // consists only of those results, retain the preceding assistant call instead.
+        if (cut < history.Count && history[cut].Role == ChatRole.Tool)
+        {
+            var next = cut;
+            while (next < history.Count && history[next].Role == ChatRole.Tool)
+                next++;
+
+            if (next < history.Count)
+            {
+                cut = next;
+            }
+            else
+            {
+                var call = cut - 1;
+                while (call >= from && history[call].Role != ChatRole.Assistant)
+                    call--;
+
+                if (call >= from)
+                    cut = call;
+                else
+                    cut = history.Count;
+            }
+        }
 
         return Math.Clamp(cut, from, history.Count);
     }
@@ -789,7 +823,7 @@ public sealed class SessionManager
     /// compactions accumulate instead of replacing earlier context. Very large inputs
     /// are summarized in parts and merged, keeping each request inside the window.
     /// </summary>
-    private async Task<string> SummarizeAsync(
+    internal async Task<string> SummarizeAsync(
         IChatClient chatClient,
         string? existingSummary,
         IReadOnlyList<ChatMessage> messages,
