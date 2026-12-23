@@ -42,7 +42,7 @@ public static class ChatClientFactory
         ModelEntry model,
         int maxRetries = RetryingChatClient.DefaultMaxRetries,
         TimeSpan? baseDelay = null,
-        Action<RateLimitRetryInfo>? onRetry = null,
+        Action<RetryInfo>? onRetry = null,
         Action<ToolProgressInfo>? onToolProgress = null,
         Func<string, ToolProgressSpec?>? toolProgressSpecs = null)
     {

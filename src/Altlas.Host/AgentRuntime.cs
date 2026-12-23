@@ -21,8 +21,10 @@ public sealed class AgentRuntime : IDisposable
     private readonly FileSnapshotStore _snapshots;
     private readonly SessionStore _store;
     private readonly SubagentFactory _subagentFactory;
+    private readonly LocalMcpServerManager _mcpServers;
     private AgentEngine? _engine;
     private bool _resetAgentSession;
+    private readonly Action<RetryInfo>? _onRetry;
 
     /// <param name="sessionId">
     /// Id for the session about to start. Passed in when the caller already named it (the CLI
@@ -39,7 +41,7 @@ public sealed class AgentRuntime : IDisposable
         CredentialResolution credentials,
         string workingDirectory,
         IToolObserver? toolObserver = null,
-        Action<RateLimitRetryInfo>? onRateLimitRetry = null,
+        Action<RetryInfo>? onRetry = null,
         Action<ToolProgressInfo>? onToolProgress = null,
         string? sessionId = null,
         SessionStore? store = null,
@@ -51,6 +53,7 @@ public sealed class AgentRuntime : IDisposable
         Credentials = credentials;
         Workspace = new WorkspaceContext(workingDirectory);
         _toolObserver = toolObserver;
+        _onRetry = onRetry;
 
         // Owned here so Dispose can stop background tasks when the CLI exits.
         Background = new BackgroundCommandManager(Workspace);
@@ -58,7 +61,7 @@ public sealed class AgentRuntime : IDisposable
         // Build subagent infrastructure via the factory
         _subagentFactory = new SubagentFactory(config, Workspace)
         {
-            OnRateLimitRetry = onRateLimitRetry,
+            OnRetry = onRetry,
         };
         var subagentDefinitions = _subagentFactory.BuildDefinitions();
         var subagentRunner = _subagentFactory.BuildRunner();
@@ -68,7 +71,7 @@ public sealed class AgentRuntime : IDisposable
         // (they edit its todo list), so the model is initialized first.
         _models = new ModelManager(config)
         {
-            OnRateLimitRetry = onRateLimitRetry,
+            OnRetry = onRetry,
             OnToolProgress = onToolProgress,
             // Resolved when the stream is parsed, by which time Tools is populated below.
             ToolProgressSpecs = ResolveToolProgressSpec,
@@ -90,37 +93,51 @@ public sealed class AgentRuntime : IDisposable
             modelId: _models.Model.Id);
         _transcriptObserver.Session = Session;
 
-        Tools = ToolRegistry.CreateTools(
-            Workspace, Background, Subagents, subagentDefinitions, config,
-            onWorkingDirectoryChanged: OnWorkingDirectoryChangedByTool,
-            questionPrompt: questionPrompt,
-            // Resolved per call, so the tools follow the session that is open now: a
-            // resume brings its own plan and a model switch keeps the current one.
-            todos: () => Session.Todos);
-        _snapshots = new FileSnapshotStore();
-        _store = store ?? new SessionStore(workspaceDirectory: Workspace.BaseWorkspace);
+        var mcpServers = McpConfigLocator.Load(Workspace.CurrentDirectory);
+        _mcpServers = LocalMcpServerManager.Connect(mcpServers, Workspace.CurrentDirectory);
+        try
+        {
+            _subagentFactory.McpTools = _mcpServers.Tools;
+            Tools = ToolRegistry.CreateTools(
+                Workspace, Background, Subagents, subagentDefinitions, config,
+                onWorkingDirectoryChanged: OnWorkingDirectoryChangedByTool,
+                questionPrompt: questionPrompt,
+                // Resolved per call, so the tools follow the session that is open now: a
+                // resume brings its own plan and a model switch keeps the current one.
+                todos: () => Session.Todos)
+                .Concat(_mcpServers.Tools)
+                .ToList();
+            _snapshots = new FileSnapshotStore();
+            _store = store ?? new SessionStore(workspaceDirectory: Workspace.BaseWorkspace);
 
-        // Every file a mutating tool touches is snapshotted so /undo can restore it.
-        // Shell commands that the heuristic sandbox flags wait for user confirmation.
-        Guard = new ToolGuard(_snapshots, ResolvePath, Workspace, commandApproval)
-            .AddObserver(_recorder)
-            .AddObserver(_transcriptObserver);
+            // Every file a mutating tool touches is snapshotted so /undo can restore it.
+            // Shell commands that the heuristic sandbox flags wait for user confirmation.
+            Guard = new ToolGuard(_snapshots, ResolvePath, Workspace, commandApproval)
+                .AddObserver(_recorder)
+                .AddObserver(_transcriptObserver);
 
-        if (toolObserver is not null)
-            Guard.AddObserver(toolObserver);
+            if (toolObserver is not null)
+                Guard.AddObserver(toolObserver);
 
-        // Save after every tool result so a long turn that is killed mid-work still
-        // leaves the tool traffic it already produced on disk.
-        _transcriptObserver.OnToolResultRecorded = TryCheckpoint;
+            // Save after every tool result so a long turn that is killed mid-work still
+            // leaves the tool traffic it already produced on disk.
+            _transcriptObserver.OnToolResultRecorded = TryCheckpoint;
 
+            SessionId = string.IsNullOrWhiteSpace(sessionId) ? StartSessionId() : AdoptSessionId(sessionId);
+            Instructions = ComposeInstructions();
+            BuildEngine();
 
-        SessionId = string.IsNullOrWhiteSpace(sessionId) ? StartSessionId() : AdoptSessionId(sessionId);
-        Instructions = ComposeInstructions();
-        BuildEngine();
-
-        Log.Info("runtime",
-            $"Runtime ready | working directory '{workingDirectory}', model {ModelRef}, " +
-            $"instructions {Instructions.Length} chars, {Tools.Count} tool(s) registered");
+            Log.Info("runtime",
+                $"Runtime ready | working directory '{workingDirectory}', model {ModelRef}, " +
+                $"instructions {Instructions.Length} chars, {Tools.Count} tool(s) registered");
+        }
+        catch
+        {
+            // MCP child processes are already running by this point. Ensure constructor
+            // failures after discovery do not leave those processes orphaned.
+            _mcpServers.Dispose();
+            throw;
+        }
     }
 
     public AppConfig Config { get; }
@@ -152,6 +169,10 @@ public sealed class AgentRuntime : IDisposable
     /// <summary>Directory tools currently operate in; can change at run time.</summary>
     public string WorkingDirectory => Workspace.CurrentDirectory;
     public IList<ITool> Tools { get; }
+
+    /// <summary>Local MCP tools successfully discovered and registered for this runtime.</summary>
+    public IReadOnlyList<LoadedMcpTool> McpTools => _mcpServers.LoadedTools;
+
     public FileSnapshotStore Snapshots => _snapshots;
     public SessionStore Store => _store;
     public ToolGuard Guard { get; }
@@ -229,19 +250,16 @@ public sealed class AgentRuntime : IDisposable
     private Action<string>? _onThinking;
     private Action<string>? _onText;
     private Action<CompressionReport>? _onCompression;
-    private Action<EmptyResponseRetryInfo>? _onEmptyResponseRetry;
 
     /// <summary>Wires the streaming callbacks the engine uses (safe to call after construction).</summary>
     public void SetCallbacks(
         Action<string>? onThinking,
         Action<string>? onText,
-        Action<CompressionReport>? onCompression,
-        Action<EmptyResponseRetryInfo>? onEmptyResponseRetry = null)
+        Action<CompressionReport>? onCompression)
     {
         _onThinking = onThinking;
         _onText = onText;
         _onCompression = onCompression;
-        _onEmptyResponseRetry = onEmptyResponseRetry;
     }
 
     /// <summary>Rebuilds the agent engine, preserving the session and the framework session.</summary>
@@ -277,7 +295,9 @@ public sealed class AgentRuntime : IDisposable
             agentSession: agentSession,
             supportsReasoningSummary: string.Equals(Provider.Api, "openai-responses", StringComparison.OrdinalIgnoreCase),
             onCheckpoint: TryCheckpoint,
-            onEmptyResponseRetry: info => _onEmptyResponseRetry?.Invoke(info));
+            emptyReplyMaxRetries: Config.EffectiveRateLimitMaxRetries,
+            emptyReplyBaseDelay: Config.EffectiveRateLimitBaseDelay,
+            onRetry: info => _onRetry?.Invoke(info));
 
         engine.ThinkingEffort = Model.ThinkingEffort;
         engine.SupportedEfforts = Model.ThinkingEfforts;
@@ -601,6 +621,7 @@ public sealed class AgentRuntime : IDisposable
         _models.DisposeClient();
         Background.Dispose();
         Subagents.Dispose();
+        _mcpServers.Dispose();
     }
 
     /// <summary>

@@ -58,6 +58,9 @@ public sealed class SubagentFactory
     private readonly WorkspaceContext _workspace;
     private SessionStore? _subagentStore;
 
+    /// <summary>Shared local MCP tools made available to each subagent's whitelist.</summary>
+    public IReadOnlyList<ITool> McpTools { get; set; } = Array.Empty<ITool>();
+
     public SubagentFactory(AppConfig config, WorkspaceContext workspace)
     {
         _config = config;
@@ -71,7 +74,7 @@ public sealed class SubagentFactory
     /// Invoked before each rate-limit retry of a subagent's model so the front end can
     /// show the wait. May fire on a worker thread.
     /// </summary>
-    public Action<RateLimitRetryInfo>? OnRateLimitRetry { get; set; }
+    public Action<RetryInfo>? OnRetry { get; set; }
 
     /// <summary>
     /// Builds subagent definitions from configuration, keyed by name (case-insensitive).
@@ -161,7 +164,7 @@ public sealed class SubagentFactory
                     subagentModel,
                     _config.EffectiveRateLimitMaxRetries,
                     _config.EffectiveRateLimitBaseDelay,
-                    OnRateLimitRetry);
+                    OnRetry);
                 session = new SessionManager(
                     _config.CompressionThreshold,
                     subagentModel.EffectiveMaxContextTokens,
@@ -172,7 +175,9 @@ public sealed class SubagentFactory
                     SeedFromPreviousRun(session, task, sourceId, subagentModel.Id);
 
                 // Build tools for the subagent (filtered by AllowedTools if specified).
-                var allTools = ToolRegistry.CreateTools(_workspace, background);
+                var allTools = ToolRegistry.CreateTools(_workspace, background)
+                    .Concat(McpTools)
+                    .ToList();
                 var filteredTools = task.Definition.AllowedTools is { Count: > 0 }
                     ? allTools
                         .Where(t => task.Definition.AllowedTools.Contains(t.Name, StringComparer.OrdinalIgnoreCase))
@@ -216,7 +221,10 @@ public sealed class SubagentFactory
                     guard: guard,
                     extraReasoningFields: subagentProvider.Compat?.ReasoningFields,
                     supportsReasoningSummary: string.Equals(
-                        subagentProvider.Api, "openai-responses", StringComparison.OrdinalIgnoreCase));
+                        subagentProvider.Api, "openai-responses", StringComparison.OrdinalIgnoreCase),
+                    emptyReplyMaxRetries: _config.EffectiveRateLimitMaxRetries,
+                    emptyReplyBaseDelay: _config.EffectiveRateLimitBaseDelay,
+                    onRetry: OnRetry);
 
                 engine.ThinkingEffort = subagentModel.ThinkingEffort;
                 engine.SupportedEfforts = subagentModel.ThinkingEfforts;

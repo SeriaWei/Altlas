@@ -110,6 +110,31 @@ public class RuntimeTodoTests
         Assert.Equal("Survives the switch", runtime.Todos.Snapshot.Items.Single().Content);
     }
 
+    [Fact]
+    public async Task ToolsCommand_ShowsToolSourcesAndAvailableBuiltInTools()
+    {
+        var dir = TempDirectory.Create();
+        using var server = new FakeOpenAiEndpoint(0, "{}", OkBody);
+        server.Start();
+        using var runtime = NewRuntime(server, dir.Path, "test-model");
+
+        var writer = new StringWriter();
+        using var renderer = new Altlas.Ui.SpectreRenderer(Altlas.Ui.ConsoleCapabilities.Plain, writer);
+        var history = new Altlas.Ui.HistoryStore(System.IO.Path.Combine(dir.Path, "history.txt"));
+        var registry = Altlas.Cli.CommandLibrary.Build(runtime, history);
+        var command = registry.Find("tools");
+        Assert.NotNull(command);
+
+        await command!.Handler(new Altlas.Cli.CommandContext(renderer, runtime, () => false, []));
+        renderer.Flush();
+
+        var output = Altlas.Ui.Ansi.Strip(writer.ToString());
+        Assert.Contains("Tools", output);
+        Assert.Contains("Source", output);
+        Assert.Contains("Built-in", output);
+        Assert.Contains("ReadFile", output);
+    }
+
     /// <summary>
     /// Drives the real <c>/todo</c> command through the CLI's command registry, so the
     /// hand-editing path is covered end to end rather than by inspection.

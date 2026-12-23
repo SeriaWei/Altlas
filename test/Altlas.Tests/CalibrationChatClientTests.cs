@@ -119,6 +119,39 @@ public class CalibrationChatClientTests
     }
 
     [Fact]
+    public async Task EstimatedTokens_FollowsEachRequestDuringATurn()
+    {
+        // Tool results of a running turn are only stored in the history when the run ends,
+        // so the displayed size must come from the payload of the request being sent.
+        var session = new SessionManager(maxContextTokens: 128_000, modelId: "gpt-4o");
+        var client = new CalibrationChatClient(new UsageReportingChatClient(null), session);
+        var baseline = session.EstimatedTokens;
+
+        var request = new List<ChatMessage>
+        {
+            new(ChatRole.User, "run the task"),
+            new(ChatRole.Assistant, [new FunctionCallContent("c1", "run_command")]),
+            new(ChatRole.Tool, [new FunctionResultContent("c1", new string('x', 4_000))]),
+        };
+        await foreach (var _ in client.GetStreamingResponseAsync(request)) { }
+
+        Assert.Equal(session.TokenCounter.CountMessages(request), session.EstimatedTokens);
+        var afterFirst = session.EstimatedTokens;
+        Assert.True(afterFirst > baseline);
+
+        // The next tool round grows the payload, and the display must follow it.
+        request.Add(new ChatMessage(ChatRole.Assistant, [new FunctionCallContent("c2", "read_file")]));
+        request.Add(new ChatMessage(ChatRole.Tool, [new FunctionResultContent("c2", new string('y', 4_000))]));
+        await foreach (var _ in client.GetStreamingResponseAsync(request)) { }
+
+        Assert.True(session.EstimatedTokens > afterFirst);
+
+        // Once the run is stored, the stored history is what is counted again.
+        session.FinishTurn();
+        Assert.Equal(baseline, session.EstimatedTokens);
+    }
+
+    [Fact]
     public async Task MissingUsage_LeavesCalibrationUntouched()
     {
         var session = new SessionManager(maxContextTokens: 128_000, modelId: "gpt-4o");

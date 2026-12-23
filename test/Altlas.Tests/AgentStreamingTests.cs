@@ -164,7 +164,11 @@ public class AgentStreamingTests
     {
         var client = new ToolCallingChatClient(finishWithText: false);
         var session = new SessionManager();
-        var engine = new AgentEngine(client, session, ToolRegistry.CreateTools(Path.GetTempPath()));
+        var engine = new AgentEngine(
+            client,
+            session,
+            ToolRegistry.CreateTools(Path.GetTempPath()),
+            emptyReplyBaseDelay: TimeSpan.Zero);
 
         await engine.RunTurnAsync("only tool calls");
 

@@ -26,7 +26,7 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
     /// <summary>Drives the live seconds on the newest rate-limit notice.</summary>
     private DispatcherTimer? _retryCountdown;
     private SystemMessageItem? _retryCountdownItem;
-    private RateLimitRetryInfo? _retryCountdownInfo;
+    private RetryInfo? _retryCountdownInfo;
     private bool _disposed;
     private TaskCompletionSource<CommandApprovalResult>? _approvalTcs;
     private TaskCompletionSource<QuestionResult>? _questionTcs;
@@ -212,17 +212,17 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
 
             // The runtime (and therefore its chat clients) is built before the view model
             // exists, so relay rate-limit notices through a holder wired up right below.
-            Action<RateLimitRetryInfo>? relay = null;
+            Action<RetryInfo>? relay = null;
             var runtime = new AgentRuntime(
                 config,
                 location,
                 credentials,
                 workingDirectory,
-                onRateLimitRetry: info => relay?.Invoke(info),
+                onRetry: info => relay?.Invoke(info),
                 sessionId: Program.SessionId);
             var service = new AgentSessionService(runtime);
             var vm = new MainViewModel(service);
-            relay = info => vm.AddRateLimitNotice(info);
+            relay = info => vm.AddRetryNotice(info);
             vm.Initialize();
             return vm;
         }
@@ -249,7 +249,6 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
         s.ThinkingChunk += OnThinkingChunk;
         s.TextChunk += OnTextChunk;
         s.Compressed += OnCompressed;
-        s.EmptyResponseRetry += OnEmptyResponseRetry;
         s.SubagentCompleted += OnSubagentCompleted;
         s.SubagentStarted += OnSubagentStarted;
         s.SubagentNotified += OnSubagentNotified;
@@ -296,14 +295,14 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
         Items.Add(new SystemMessageItem(text, kind)));
 
     /// <summary>
-    /// Adds a rate-limit notice whose text ticks down the remaining seconds on a timer, so the
+    /// Adds a retry notice whose text ticks down the remaining seconds on a timer, so the
     /// wait is visibly counting rather than a frozen "retry 1/5 in 5s". Replaces any countdown
     /// already running (consecutive retries supersede each other), settling the old notice on
     /// its full-delay wording so it does not linger on a stale partial second. The timer is
     /// re-armed for the next whole-second boundary instead of polling, so it wakes once per
     /// visible tick.
     /// </summary>
-    public void AddRateLimitNotice(RateLimitRetryInfo info) => OnUi(() =>
+    public void AddRetryNotice(RetryInfo info) => OnUi(() =>
     {
         FinishRetryCountdown();
 
@@ -323,7 +322,7 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
 
         void ScheduleNext(DateTimeOffset at)
         {
-            var delay = RateLimitCountdown.DelayUntilNextTick(deadline, at);
+            var delay = RetryCountdown.DelayUntilNextTick(deadline, at);
             if (delay <= TimeSpan.Zero)
             {
                 FinishRetryCountdown();
@@ -344,13 +343,13 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
             }
 
             var at = DateTimeOffset.UtcNow;
-            if (RateLimitCountdown.Remaining(deadline, at) <= TimeSpan.Zero)
+            if (RetryCountdown.Remaining(deadline, at) <= TimeSpan.Zero)
             {
                 FinishRetryCountdown();
                 return;
             }
 
-            item.Text = RateLimitCountdown.Text(info, deadline, at);
+            item.Text = RetryCountdown.Text(info, deadline, at);
             ScheduleNext(at);
         };
 
@@ -432,9 +431,6 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
         }
         match.Complete(result.Summary, result.RawResult, result.Elapsed, result.Outcome);
     });
-
-    private void OnEmptyResponseRetry(EmptyResponseRetryInfo info) =>
-        AddSystemNotice(info.ToNotice(), SystemNoticeKind.Warning);
 
     private void OnCompressed(CompressionReport report) => OnUi(() =>
     {

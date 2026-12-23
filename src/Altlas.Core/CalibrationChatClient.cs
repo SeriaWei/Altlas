@@ -52,6 +52,7 @@ public sealed class CalibrationChatClient : DelegatingChatClient
     {
         var list = messages as IReadOnlyList<ChatMessage> ?? messages.ToList();
         var observe = ShouldObserve();
+        _session.RecordRequest(list);
 
         var response = await base.GetResponseAsync(messages, options, ct).ConfigureAwait(false);
 
@@ -68,6 +69,9 @@ public sealed class CalibrationChatClient : DelegatingChatClient
     {
         var list = messages as IReadOnlyList<ChatMessage> ?? messages.ToList();
         var observe = ShouldObserve();
+        // Every request of a tool loop is recorded, not only the observed first one, so the
+        // displayed context keeps up with the in-flight messages.
+        _session.RecordRequest(list);
         UsageDetails? usage = null;
 
         await foreach (var update in base

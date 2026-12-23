@@ -74,8 +74,7 @@ public sealed class Repl : IDisposable
                         $"Compacted history: {report.MessagesBefore} -> {report.MessagesAfter} messages, " +
                         $"~{report.TokensBefore:N0} -> ~{report.TokensAfter:N0} tokens");
                 }
-            },
-            onEmptyResponseRetry: info => _renderer.Warn(info.ToNotice()));
+            });
 
         _commands = CommandLibrary.Build(runtime, history);
 

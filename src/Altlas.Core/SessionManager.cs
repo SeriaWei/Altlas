@@ -94,6 +94,12 @@ public sealed class SessionManager
     private int _fixedOverheadTokens;
 
     /// <summary>
+    /// Size of the request most recently sent during the running turn, or -1 when no turn
+    /// is in flight. Written by <see cref="RecordRequest"/> on a worker thread.
+    /// </summary>
+    private int _liveRequestTokens = -1;
+
+    /// <summary>
     /// Cached history token count. Recomputing it runs the tokenizer over the whole
     /// conversation, which costs ~176 ms on a 600-message session; the status bar asks
     /// for it on every REPL iteration, so it must not be recomputed each time.
@@ -151,9 +157,28 @@ public sealed class SessionManager
     /// Everything in this sum is resent on <em>every</em> turn — the history is not
     /// incremental — so the number grows with the conversation rather than per message.
     /// </para>
+    /// <para>
+    /// While a turn is running, the stored history lags behind the conversation (tool
+    /// calls and results are only stored when the run ends), so this reports the payload of
+    /// the latest request instead. See <see cref="RecordRequest"/>.
+    /// </para>
     /// </summary>
-    public int EstimatedTokens =>
-        _fixedOverheadTokens + HistoryTokens;
+    public int EstimatedTokens
+    {
+        get
+        {
+            var live = Volatile.Read(ref _liveRequestTokens);
+            return live >= 0 ? live : _fixedOverheadTokens + HistoryTokens;
+        }
+    }
+
+    /// <summary>
+    /// Records the exact message list of a model request that is being sent, so
+    /// <see cref="EstimatedTokens"/> follows a long tool loop request by request. Cleared
+    /// once the run's messages are stored.
+    /// </summary>
+    public void RecordRequest(IReadOnlyList<ChatMessage> request)
+        => Volatile.Write(ref _liveRequestTokens, _fixedOverheadTokens + _tokens.CountMessages(request));
 
     /// <summary>
     /// Token count of the request view (summary + retained history), cached until the
@@ -281,6 +306,8 @@ public sealed class SessionManager
             _compressedHistory.Add(message);
             InvalidateTokenCache();
         }
+
+        Volatile.Write(ref _liveRequestTokens, -1);
     }
 
     /// <summary>
@@ -407,6 +434,7 @@ public sealed class SessionManager
     {
         FlushThinking();
         FlushAssistant();
+        Volatile.Write(ref _liveRequestTokens, -1);
     }
 
     /// <summary>Records a tool call. Called from the runtime's tool observer.</summary>

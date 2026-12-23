@@ -6,7 +6,7 @@ namespace Altlas.Tests;
 
 public class RateLimitCountdownTests
 {
-    private static readonly RateLimitRetryInfo Info =
+    private static readonly RetryInfo Info =
         new(1, 5, TimeSpan.FromSeconds(5), "quota_exceeded_error: 8");
 
     private static readonly DateTimeOffset Start = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
@@ -16,13 +16,13 @@ public class RateLimitCountdownTests
     {
         var deadline = Start + TimeSpan.FromSeconds(5);
 
-        Assert.Contains("in 5s", RateLimitCountdown.Text(Info, deadline, Start));
-        Assert.Contains("in 5s", RateLimitCountdown.Text(Info, deadline, Start + TimeSpan.FromMilliseconds(100)));
-        Assert.Contains("in 4s", RateLimitCountdown.Text(Info, deadline, Start + TimeSpan.FromSeconds(1)));
-        Assert.Contains("in 1s", RateLimitCountdown.Text(Info, deadline, deadline - TimeSpan.FromMilliseconds(400)));
+        Assert.Contains("in 5s", RetryCountdown.Text(Info, deadline, Start));
+        Assert.Contains("in 5s", RetryCountdown.Text(Info, deadline, Start + TimeSpan.FromMilliseconds(100)));
+        Assert.Contains("in 4s", RetryCountdown.Text(Info, deadline, Start + TimeSpan.FromSeconds(1)));
+        Assert.Contains("in 1s", RetryCountdown.Text(Info, deadline, deadline - TimeSpan.FromMilliseconds(400)));
 
         // Once the wait is over the notice settles on its full-delay wording, never "in 0s".
-        var done = RateLimitCountdown.Text(Info, deadline, deadline);
+        var done = RetryCountdown.Text(Info, deadline, deadline);
         Assert.Contains("in 5s", done);
         Assert.DoesNotContain("0s", done);
     }
@@ -32,12 +32,12 @@ public class RateLimitCountdownTests
     {
         var deadline = Start + TimeSpan.FromSeconds(5);
 
-        Assert.Equal(TimeSpan.FromSeconds(1), RateLimitCountdown.DelayUntilNextTick(deadline, Start));
+        Assert.Equal(TimeSpan.FromSeconds(1), RetryCountdown.DelayUntilNextTick(deadline, Start));
         Assert.Equal(TimeSpan.FromMilliseconds(500),
-            RateLimitCountdown.DelayUntilNextTick(deadline, Start + TimeSpan.FromMilliseconds(500)));
+            RetryCountdown.DelayUntilNextTick(deadline, Start + TimeSpan.FromMilliseconds(500)));
         Assert.Equal(TimeSpan.FromMilliseconds(100),
-            RateLimitCountdown.DelayUntilNextTick(deadline, deadline - TimeSpan.FromMilliseconds(100)));
-        Assert.Equal(TimeSpan.Zero, RateLimitCountdown.DelayUntilNextTick(deadline, deadline));
+            RetryCountdown.DelayUntilNextTick(deadline, deadline - TimeSpan.FromMilliseconds(100)));
+        Assert.Equal(TimeSpan.Zero, RetryCountdown.DelayUntilNextTick(deadline, deadline));
     }
 
     [Fact]

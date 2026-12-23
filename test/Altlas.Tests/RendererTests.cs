@@ -326,7 +326,7 @@ public class RendererTests
         var (renderer, writer) = Create();
 
         var text = Output(renderer, writer, r =>
-            r.RateLimitRetry(new RateLimitRetryInfo(1, 5, TimeSpan.FromSeconds(5), "quota_exceeded_error: 8")));
+            r.Retry(new RetryInfo(1, 5, TimeSpan.FromSeconds(5), "quota_exceeded_error: 8")));
 
         Assert.Contains("Rate limited (HTTP 429) — retry 1/5 in 5s: quota_exceeded_error: 8", text);
     }
@@ -341,8 +341,8 @@ public class RendererTests
             writer,
             time);
 
-        renderer.RateLimitRetry(
-            new RateLimitRetryInfo(2, 5, TimeSpan.FromSeconds(2), "quota_exceeded_error: 8"));
+        renderer.Retry(
+            new RetryInfo(2, 5, TimeSpan.FromSeconds(2), "quota_exceeded_error: 8"));
 
         WaitFor.Output(writer, s => s.Contains("retry 2/5 in 2s"), "the initial 2s frame");
 
@@ -379,8 +379,8 @@ public class RendererTests
             writer,
             time);
 
-        renderer.RateLimitRetry(
-            new RateLimitRetryInfo(1, 5, TimeSpan.FromSeconds(3), "quota_exceeded_error: 8"));
+        renderer.Retry(
+            new RetryInfo(1, 5, TimeSpan.FromSeconds(3), "quota_exceeded_error: 8"));
 
         WaitFor.Output(writer, s => s.Contains("retry 1/5 in 3s"), "the 3s frame");
         var screen = VirtualScreen.Render(writer.ToString(), width: 100);
@@ -406,8 +406,8 @@ public class RendererTests
             time);
 
         renderer.WriteLine("  -> ReadFile a.cs");
-        renderer.RateLimitRetry(
-            new RateLimitRetryInfo(2, 5, TimeSpan.FromSeconds(3), "quota_exceeded_error: 8"));
+        renderer.Retry(
+            new RetryInfo(2, 5, TimeSpan.FromSeconds(3), "quota_exceeded_error: 8"));
 
         var seen = new List<string>();
         void Capture(string expected)
@@ -450,7 +450,7 @@ public class RendererTests
             writer,
             time);
 
-        renderer.RateLimitRetry(new RateLimitRetryInfo(
+        renderer.Retry(new RetryInfo(
             1, 5,
             TimeSpan.FromSeconds(2),
             string.Concat(Enumerable.Repeat("配额已超出", 40))));
@@ -477,8 +477,8 @@ public class RendererTests
             time);
 
         // A delay long enough for several whole-second ticks.
-        renderer.RateLimitRetry(
-            new RateLimitRetryInfo(1, 5, TimeSpan.FromSeconds(3), "quota_exceeded_error: 8"));
+        renderer.Retry(
+            new RetryInfo(1, 5, TimeSpan.FromSeconds(3), "quota_exceeded_error: 8"));
 
         WaitFor.Output(writer, s => s.Contains("retry 1/5 in 3s"), "the 3s frame");
         time.Advance(TimeSpan.FromSeconds(1));
@@ -507,7 +507,7 @@ public class RendererTests
             writer,
             time);
 
-        renderer.RateLimitRetry(new RateLimitRetryInfo(
+        renderer.Retry(new RetryInfo(
             1, 5,
             TimeSpan.FromSeconds(2),
             new string('x', 200)));

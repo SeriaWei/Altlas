@@ -187,7 +187,7 @@ public static class Application
                 // A 429 backoff can take tens of seconds; announce it and tick the
                 // remaining seconds on one live line instead of letting the turn look
                 // frozen until the provider finally answers (or gives up).
-                onRateLimitRetry: info => ui.RateLimitRetry(info),
+                onRetry: info => ui.Retry(info),
                 onToolProgress: info => ui.ToolProgress(info),
                 sessionId: sessionId,
                 commandApproval: new CliCommandApproval(ui, input),
@@ -318,12 +318,6 @@ public static class Application
     private static async Task<int> RunOneShotAsync(IRenderer renderer, AgentRuntime runtime, string prompt)
     {
         runtime.Snapshots.BeginTurn();
-
-        runtime.SetCallbacks(
-            null,
-            null,
-            null,
-            onEmptyResponseRetry: info => renderer.Warn(info.ToNotice()));
 
         try
         {

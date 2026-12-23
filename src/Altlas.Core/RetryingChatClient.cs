@@ -8,15 +8,32 @@ using Altlas.Core.Logging;
 
 namespace Altlas.Core;
 
+/// <summary>What caused a retry; decides the wording of its notice.</summary>
+public enum RetryReason
+{
+    /// <summary>The provider answered HTTP 429.</summary>
+    RateLimited,
+
+    /// <summary>The model answered the results of tool calls with no text and no tool call.</summary>
+    EmptyReply,
+}
+
 /// <summary>
-/// Details of one rate-limit retry, handed to the UI right before the delay elapses so
-/// the user sees what is happening instead of a silent pause.
+/// Details of one retry, handed to the UI right before the delay elapses so the user sees
+/// what is happening instead of a silent pause. Rate-limit and empty-reply retries share
+/// this shape, so both show the same countdown.
 /// </summary>
 /// <param name="Attempt">1-based retry number (1 = first retry after the failed request).</param>
-/// <param name="MaxRetries">Total retries configured for this client.</param>
+/// <param name="MaxRetries">Total retries configured for this kind of retry.</param>
 /// <param name="Delay">How long the client will wait before the next attempt.</param>
 /// <param name="Detail">Provider message behind the 429, when one could be extracted.</param>
-public sealed record RateLimitRetryInfo(int Attempt, int MaxRetries, TimeSpan Delay, string? Detail)
+/// <param name="Reason">What triggered the retry.</param>
+public sealed record RetryInfo(
+    int Attempt,
+    int MaxRetries,
+    TimeSpan Delay,
+    string? Detail,
+    RetryReason Reason = RetryReason.RateLimited)
 {
     /// <summary>
     /// One-line status shown by both front ends, e.g.
@@ -36,6 +53,9 @@ public sealed record RateLimitRetryInfo(int Attempt, int MaxRetries, TimeSpan De
         var shown = seconds >= 10
             ? seconds.ToString("0", CultureInfo.InvariantCulture)
             : seconds.ToString("0.#", CultureInfo.InvariantCulture);
+
+        if (Reason == RetryReason.EmptyReply)
+            return $"Empty reply after tool results \u2014 retry {Attempt}/{MaxRetries} in {shown}s";
 
         var notice = $"Rate limited (HTTP 429) \u2014 retry {Attempt}/{MaxRetries} in {shown}s";
         return string.IsNullOrWhiteSpace(Detail) ? notice : $"{notice}: {Detail}";
@@ -69,7 +89,7 @@ public sealed class RetryingChatClient : DelegatingChatClient
     /// configured limit, the delay about to be applied, and the provider's message.
     /// May fire on a worker thread.
     /// </summary>
-    public Action<RateLimitRetryInfo>? OnRetry { get; set; }
+    public Action<RetryInfo>? OnRetry { get; set; }
 
     /// <param name="innerClient">The client to wrap.</param>
     /// <param name="maxRetries">Maximum number of retries after the initial attempt.</param>
@@ -206,7 +226,7 @@ public sealed class RetryingChatClient : DelegatingChatClient
     private async Task DelayBeforeRetryAsync(int attempt, Exception ex, CancellationToken ct)
     {
         var delay = GetDelay(attempt, ex);
-        var info = new RateLimitRetryInfo(attempt + 1, _maxRetries, delay, Summarize(ex));
+        var info = new RetryInfo(attempt + 1, _maxRetries, delay, Summarize(ex));
 
         // A 429 storm is the single most common reason a run stalls, so the provider's own
         // message and the backoff being applied are always recorded.
@@ -226,15 +246,19 @@ public sealed class RetryingChatClient : DelegatingChatClient
     {
         var delay = GetRetryAfter(ex) is { } retryAfter
             ? retryAfter
-            : ExponentialDelay(attempt);
+            : Backoff(_baseDelay, attempt);
 
         // Neither a provider-supplied Retry-After nor our own backoff may outrun MaxDelay.
         return delay > MaxDelay ? MaxDelay : delay;
     }
 
-    private TimeSpan ExponentialDelay(int attempt)
+    /// <summary>
+    /// Exponential backoff: <paramref name="baseDelay"/> doubled per attempt, capped at
+    /// <see cref="MaxDelay"/>. Shared with the empty-reply retry so both wait the same way.
+    /// </summary>
+    internal static TimeSpan Backoff(TimeSpan baseDelay, int attempt)
     {
-        var ticks = _baseDelay.Ticks * Math.Pow(2, attempt);
+        var ticks = baseDelay.Ticks * Math.Pow(2, attempt);
         return TimeSpan.FromTicks((long)Math.Min(ticks, MaxDelay.Ticks));
     }
 

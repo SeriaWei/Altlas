@@ -23,7 +23,7 @@ public sealed class ModelManager
     /// Invoked before each rate-limit retry so the front end can show the wait.
     /// Set before <see cref="Initialize"/>; may fire on a worker thread.
     /// </summary>
-    public Action<RateLimitRetryInfo>? OnRateLimitRetry { get; set; }
+    public Action<RetryInfo>? OnRetry { get; set; }
 
     /// <summary>
     /// Invoked while a streaming tool call's arguments arrive, before the tool is invoked.
@@ -45,7 +45,7 @@ public sealed class ModelManager
             model,
             _config.EffectiveRateLimitMaxRetries,
             _config.EffectiveRateLimitBaseDelay,
-            OnRateLimitRetry,
+            OnRetry,
             observeToolProgress ? OnToolProgress : null,
             observeToolProgress ? ToolProgressSpecs : null);
 

@@ -1,8 +1,8 @@
 # Configuration reference
 
-Altlas is configured by a single JSON file. This document is the complete reference;
-everything below maps 1:1 to `AppConfig` in
-`src/Altlas.Core/Configuration/ModelConfig.cs`.
+Altlas uses a main JSON config file for providers and agent settings, plus separate MCP
+configuration files. This document covers the main config and the standalone MCP files;
+main-config settings map to `AppConfig` in `src/Altlas.Core/Configuration/ModelConfig.cs`.
 
 ## Locating the file
 
@@ -14,7 +14,9 @@ First match wins:
 4. the `appsettings.json` shipped next to the executable
 
 Edit the file that is actually loaded — `/config` inside Altlas prints its path.
-`altlas init [--force]` writes a starter template (including a `Subagents` section).
+`altlas init [--force]` writes a starter template (including a `Subagents` section). MCP
+servers are loaded separately from `~/.altlas/mcp.json` and the project root's `.mcp.json`;
+they are never configured in the main config file.
 
 ## Top-level keys
 
@@ -24,8 +26,8 @@ Edit the file that is actually loaded — `/config` inside Altlas prints its pat
 | `DefaultModel` | string | `""` | Model reference for the main session, `"provider:model"` or bare `"model"` |
 | `CompressionThreshold` | number | `0.7` | Context usage ratio (0–1) that triggers compaction |
 | `CompactionModel` | string? | null | Cheaper model used for compaction summaries; null = active model |
-| `RateLimitMaxRetries` | number | `5` | Retries after the initial attempt when a provider answers HTTP 429; `0` disables retrying |
-| `RateLimitBaseDelaySeconds` | number | `5` | Seconds to wait before the first 429 retry; the wait doubles each retry (5s, 10s, 20s, …) |
+| `RateLimitMaxRetries` | number | `5` | Retries after the initial attempt when a provider answers HTTP 429 or the model gives an empty reply after tool results; `0` disables both |
+| `RateLimitBaseDelaySeconds` | number | `5` | Seconds to wait before the first retry; the wait doubles each retry (5s, 10s, 20s, …) |
 | `WorkingDirectory` | string | `.` | Base directory for file/shell tools and AGENTS.md discovery |
 | `Subagents` | array | `[]` | Named subagent definitions (see below) |
 
@@ -88,6 +90,16 @@ Tune the behaviour with `RateLimitMaxRetries` and `RateLimitBaseDelaySeconds` (d
 5 seconds, giving waits of 5s, 10s, 20s, 40s, 80s). Retries in a running subagent are announced
 the same way. A 429 that arrives after the model has already streamed part of its answer is
 **not** retried, because replaying the request would duplicate the output.
+
+### Empty replies after tool results
+
+Sometimes the model answers the results of tool calls with nothing: no text and no tool call.
+That reply would end the turn silently, so Altlas resends the same request after the same
+backoff and shows the same countdown, with the wording "Empty reply after tool results — retry
+1/5 in 5s". The retry count and base delay are the `RateLimitMaxRetries` and
+`RateLimitBaseDelaySeconds` settings above, and `RateLimitMaxRetries: 0` disables both kinds
+of retry. Each kind has its own budget. If every resend is also empty, the turn ends with the
+usual "stopped after N tool call(s) without a reply" notice.
 
 ## Provider / model fields
 
@@ -187,6 +199,59 @@ Never commit a real key. Resolution order (highest first):
 
 Expansion (`${VAR}`, `${VAR:-default}`) also applies to `BaseUrl` and headers.
 Run `model` (no argument) to see where each provider's key came from.
+
+## Local MCP servers
+
+MCP servers are configured separately from the main `config.json`:
+
+- `~/.altlas/mcp.json` applies to all projects for this user.
+- `<project-root>/.mcp.json` applies to the project. The project root is the runtime working
+  directory (`WorkingDirectory`, or the directory selected with `--cwd`).
+
+Both files are optional. Global servers load first; project entries with a matching name replace
+the entire global server entry. A malformed file is logged and ignored. MCP process startup/tool
+discovery failures are also logged and skipped, so an unavailable server does not block Altlas.
+Connections close when the runtime shuts down. Only local stdio servers are supported; remote
+HTTP/SSE transports are not configured here.
+
+Each file uses an `mcpServers` object keyed by a descriptive server name. Example
+`~/.altlas/mcp.json` (the project file has the same shape):
+
+```json
+{
+  "mcpServers": {
+    "github": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-github"],
+      "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_TOKEN}" },
+      "allowedTools": ["search_repositories", "get_file_contents"],
+      "startupTimeoutSeconds": 30
+    }
+  }
+}
+```
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `enabled` | bool | `true` | Set false to skip a configured server |
+| `command` | string | `""` | Executable to launch (required for a connection) |
+| `args` | string[] | `[]` | Arguments passed to the executable |
+| `startupTimeoutSeconds` | int | `30` | Limit in seconds for starting the process and discovering tools; clamped to 1–3600 |
+| `env` | object | `{}` | Additional/overriding child-process environment variables |
+| `workingDirectory` | string? | runtime working directory | Process working directory; relative paths resolve from the runtime working directory |
+| `allowedTools` | string[]? | null | Server-side tool-name allowlist; null or empty exposes all discovered tools |
+
+Property names are case-insensitive. Environment placeholders such as `"${GITHUB_TOKEN}"` expand
+in the command, arguments, and `env` values. An unresolved variable causes that server to be
+skipped. Put secret placeholders in `env` and supply their values through the process environment,
+not as literal secrets in a project file.
+
+MCP tools are exposed as `mcp_<server>_<tool>` names (characters other than ASCII letters, digits,
+`_`, and `-` are replaced with `_`, and names are capped at 64 characters). Calls use Altlas's
+normal tool execution and logging pipeline. Use `/tools` in the CLI to list all available tools,
+including successfully loaded MCP tools and their source server. Subagents can use MCP tools too;
+when a subagent has an `AllowedTools` list in the main `config.json`, include the full
+model-facing tool name there, e.g. `"mcp_github_search_repositories"`.
 
 ## Subagents
 

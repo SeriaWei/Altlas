@@ -80,11 +80,11 @@ public interface IRenderer : IDisposable
     void TodoList(TodoSnapshot todos, bool detailed);
 
     /// <summary>
-    /// Announces a rate-limit retry. An ANSI terminal gets a live countdown on one line
+    /// Announces a retry (rate limit or empty reply). An ANSI terminal gets a live countdown on one line
     /// ("retry 1/5 in 5s" redrawn every tick until the wait elapses); anything else gets
     /// the static one-line notice.
     /// </summary>
-    void RateLimitRetry(RateLimitRetryInfo info);
+    void Retry(RetryInfo info);
 
     // --- Messages ---
 

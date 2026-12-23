@@ -5,48 +5,33 @@ using Altlas.Core.Logging;
 namespace Altlas.Core;
 
 /// <summary>
-/// Details of one empty-reply retry, handed to the UI right before the request is sent again.
-/// </summary>
-/// <param name="Attempt">1-based retry number (1 = first resend after the empty reply).</param>
-/// <param name="MaxRetries">Total resends allowed for one empty reply.</param>
-public sealed record EmptyResponseRetryInfo(int Attempt, int MaxRetries)
-{
-    /// <summary>One-line status shown by both front ends.</summary>
-    public string ToNotice() =>
-        $"The model returned an empty reply after tool results \u2014 retrying {Attempt}/{MaxRetries}";
-}
-
-/// <summary>
 /// Resends a request when the model answers the results of tool calls with nothing: no
 /// text and no tool call. Such a reply ends the turn silently, so the identical request is
-/// sent again a bounded number of times. Requests whose last message is not a tool result
-/// are passed through untouched.
+/// sent again after the same kind of backoff as a rate-limit retry, bounded by the same
+/// retry limit. Each retry is reported as a <see cref="RetryInfo"/> with
+/// <see cref="RetryReason.EmptyReply"/>, so the UI shows the same countdown. Requests whose
+/// last message is not a tool result are passed through untouched.
 /// </summary>
 public sealed class EmptyResponseRetryChatClient : DelegatingChatClient
 {
-    /// <summary>Resends allowed after the first empty reply.</summary>
-    public const int DefaultMaxRetries = 2;
-
-    /// <summary>Pause before each resend, giving a transient provider glitch time to clear.</summary>
-    public static readonly TimeSpan DefaultDelay = TimeSpan.FromSeconds(1);
-
     private readonly int _maxRetries;
-    private readonly TimeSpan _delay;
+    private readonly TimeSpan _baseDelay;
     private readonly Func<TimeSpan, CancellationToken, Task> _wait;
 
     /// <summary>
-    /// Optional callback invoked before each resend. May fire on a worker thread.
+    /// Optional callback invoked before each resend, carrying the delay about to be applied.
+    /// May fire on a worker thread.
     /// </summary>
-    public Action<EmptyResponseRetryInfo>? OnRetry { get; set; }
+    public Action<RetryInfo>? OnRetry { get; set; }
 
     /// <param name="innerClient">The client to wrap.</param>
-    /// <param name="maxRetries">Maximum number of resends after the empty reply.</param>
-    /// <param name="delay">Pause before each resend.</param>
+    /// <param name="maxRetries">Maximum number of resends after the empty reply; 0 disables resending.</param>
+    /// <param name="baseDelay">Initial backoff delay; doubles on each subsequent resend.</param>
     /// <param name="wait">Delay implementation; tests inject a no-op to avoid waiting.</param>
     public EmptyResponseRetryChatClient(
         IChatClient innerClient,
-        int maxRetries = DefaultMaxRetries,
-        TimeSpan? delay = null,
+        int maxRetries = RetryingChatClient.DefaultMaxRetries,
+        TimeSpan? baseDelay = null,
         Func<TimeSpan, CancellationToken, Task>? wait = null)
         : base(innerClient)
     {
@@ -54,7 +39,7 @@ public sealed class EmptyResponseRetryChatClient : DelegatingChatClient
             throw new ArgumentOutOfRangeException(nameof(maxRetries));
 
         _maxRetries = maxRetries;
-        _delay = delay ?? DefaultDelay;
+        _baseDelay = baseDelay ?? RetryingChatClient.DefaultBaseDelay;
         _wait = wait ?? ((d, ct) => Task.Delay(d, ct));
     }
 
@@ -132,14 +117,15 @@ public sealed class EmptyResponseRetryChatClient : DelegatingChatClient
 
     private async Task PrepareRetryAsync(int attempt, int messageCount, CancellationToken ct)
     {
-        var info = new EmptyResponseRetryInfo(attempt + 1, _maxRetries);
+        var delay = RetryingChatClient.Backoff(_baseDelay, attempt);
+        var info = new RetryInfo(attempt + 1, _maxRetries, delay, null, RetryReason.EmptyReply);
 
         Log.Warning("model",
-            $"Empty reply after tool results ({messageCount} message(s)): retry {info.Attempt}/{info.MaxRetries}");
+            $"Empty reply after tool results ({messageCount} message(s)): retry {info.Attempt}/{info.MaxRetries} in {delay.TotalSeconds:0.#}s");
 
         OnRetry?.Invoke(info);
 
-        await _wait(_delay, ct).ConfigureAwait(false);
+        await _wait(delay, ct).ConfigureAwait(false);
     }
 
     private void LogGaveUp(int messageCount) =>

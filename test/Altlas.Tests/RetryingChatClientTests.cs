@@ -122,7 +122,7 @@ public class RetryingChatClientTests
             ? throw RateLimited()
             : new ChatResponse(new ChatMessage(ChatRole.Assistant, "ok")));
 
-        var notices = new List<RateLimitRetryInfo>();
+        var notices = new List<RetryInfo>();
         var client = new RetryingChatClient(
             inner,
             maxRetries: 4,
@@ -142,9 +142,9 @@ public class RetryingChatClientTests
     }
 
     [Fact]
-    public void RateLimitRetryInfo_FormatsNoticeForTheUi()
+    public void RetryInfo_FormatsNoticeForTheUi()
     {
-        var info = new RateLimitRetryInfo(
+        var info = new RetryInfo(
             2, 5, TimeSpan.FromSeconds(4), "HTTP 429 (quota_exceeded_error: 8)");
 
         Assert.Equal(
@@ -153,7 +153,7 @@ public class RetryingChatClientTests
 
         Assert.Equal(
             "Rate limited (HTTP 429) \u2014 retry 1/5 in 1.5s",
-            new RateLimitRetryInfo(1, 5, TimeSpan.FromSeconds(1.5), null).ToNotice());
+            new RetryInfo(1, 5, TimeSpan.FromSeconds(1.5), null).ToNotice());
     }
 
     [Fact]

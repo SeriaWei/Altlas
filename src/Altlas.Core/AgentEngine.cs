@@ -138,7 +138,9 @@ public class AgentEngine
         AgentSession? agentSession = null,
         bool supportsReasoningSummary = false,
         Action? onCheckpoint = null,
-        Action<EmptyResponseRetryInfo>? onEmptyResponseRetry = null)
+        int emptyReplyMaxRetries = RetryingChatClient.DefaultMaxRetries,
+        TimeSpan? emptyReplyBaseDelay = null,
+        Action<RetryInfo>? onRetry = null)
     {
         // Compaction may be configured to use a cheaper model; fall back to the active one.
         _rawChatClient = compactionChatClient ?? chatClient;
@@ -215,9 +217,9 @@ public class AgentEngine
         // into tool invocations, so it imposes no iteration budget of its own.
         // The empty-reply retry sits directly below the loop: a resend is the identical
         // request, and it still passes the turn budget above.
-        var emptyReplyRetry = new EmptyResponseRetryChatClient(_chatClient)
+        var emptyReplyRetry = new EmptyResponseRetryChatClient(_chatClient, emptyReplyMaxRetries, emptyReplyBaseDelay)
         {
-            OnRetry = onEmptyResponseRetry,
+            OnRetry = onRetry,
         };
         var functionLoop = new FunctionInvokingChatClient(emptyReplyRetry)
         {

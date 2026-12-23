@@ -271,16 +271,21 @@ public static class CommandLibrary
             "",
             ctx =>
             {
+                var mcpTools = ctx.Runtime.McpTools.ToDictionary(
+                    tool => tool.ToolName, StringComparer.OrdinalIgnoreCase);
                 var rows = ctx.Runtime.Tools
-                    .Select(t => new[]
+                    .Select(tool => new[]
                     {
-                        t.Name,
-                        ToolPolicy.IsMutating(t.Name) ? "yes" : "no",
-                        Truncate(t.Description, 60),
+                        tool.Name,
+                        mcpTools.TryGetValue(tool.Name, out var mcpTool)
+                            ? $"MCP ({mcpTool.ServerName})"
+                            : "Built-in",
+                        ToolPolicy.IsMutating(tool.Name) ? "yes" : "no",
+                        Truncate(tool.Description, 60),
                     })
                     .ToList<IReadOnlyList<string>>();
 
-                ctx.Renderer.Table("Tools", ["Tool", "Modifies files", "Description"], rows);
+                ctx.Renderer.Table("Tools", ["Tool", "Source", "Modifies files", "Description"], rows);
                 return Task.FromResult(CommandOutcome.Continue);
             }));
 
@@ -394,6 +399,8 @@ public static class CommandLibrary
                 ctx.Renderer.Rule("Configuration");
                 ctx.Renderer.WriteLine($"  config file : {ctx.Runtime.ConfigLocation.Path} ({ctx.Runtime.ConfigLocation.Source})");
                 ctx.Renderer.WriteLine($"  user config : {ConfigLocator.UserConfigPath}");
+                ctx.Renderer.WriteLine($"  user MCP    : {McpConfigLocator.UserMcpConfigPath}");
+                ctx.Renderer.WriteLine($"  project MCP : {Path.Combine(ctx.Runtime.Workspace.BaseWorkspace, ".mcp.json")}");
                 ctx.Renderer.WriteLine($"  working dir : {ctx.Runtime.WorkingDirectory}");
                 ctx.Renderer.WriteLine($"  history     : {history.FilePath}");
                 ctx.Renderer.WriteLine($"  sessions    : {ctx.Runtime.Store.DirectoryPath}");

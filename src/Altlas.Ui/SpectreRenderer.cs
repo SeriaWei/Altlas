@@ -41,7 +41,7 @@ public sealed class SpectreRenderer : IRenderer
     private DateTime _lastActivityUtc = DateTime.UtcNow;
 
     private ITimer? _rateLimitTimer;
-    private RateLimitRetryInfo? _rateLimitInfo;
+    private RetryInfo? _rateLimitInfo;
     private DateTimeOffset _rateLimitDeadline;
     private int _rateLimitLastShown = -1;
     private bool _rateLimitLineOpen;
@@ -593,7 +593,7 @@ public sealed class SpectreRenderer : IRenderer
 
     public void Warn(string message) => Emit(message, Theme.ResultWarn.TrimEnd(), Capabilities.Ansi ? Ansi.BoldYellow : PlainText);
 
-    public void RateLimitRetry(RateLimitRetryInfo info)
+    public void Retry(RetryInfo info)
     {
         // No ANSI (redirected output, plain console): a redrawing line would corrupt the
         // log, so show the static notice instead.
@@ -688,13 +688,13 @@ public sealed class SpectreRenderer : IRenderer
     /// Arms the timer that redraws the rate-limit line once per whole second and closes it
     /// when the wait elapses. Caller must hold the gate.
     /// </summary>
-    private void StartRateLimitCountdown(RateLimitRetryInfo info)
+    private void StartRateLimitCountdown(RetryInfo info)
     {
         _rateLimitInfo = info;
         _rateLimitDeadline = _time.GetUtcNow() + info.Delay;
         _rateLimitLastShown = (int)Math.Ceiling(info.Delay.TotalSeconds);
 
-        var delay = RateLimitCountdown.DelayUntilNextTick(_rateLimitDeadline, _time.GetUtcNow());
+        var delay = RetryCountdown.DelayUntilNextTick(_rateLimitDeadline, _time.GetUtcNow());
         if (delay <= TimeSpan.Zero)
             delay = TimeSpan.FromMilliseconds(1);
 
@@ -715,7 +715,7 @@ public sealed class SpectreRenderer : IRenderer
                     return;
 
                 var now = _time.GetUtcNow();
-                var remaining = RateLimitCountdown.Remaining(_rateLimitDeadline, now);
+                var remaining = RetryCountdown.Remaining(_rateLimitDeadline, now);
                 if (remaining <= TimeSpan.Zero)
                 {
                     FinalizeRateLimitLocked();
@@ -732,9 +732,9 @@ public sealed class SpectreRenderer : IRenderer
                 // Wake once at the next whole-second boundary rather than polling: the
                 // reading only changes when the remaining time crosses a whole second. The
                 // floor keeps a clock that returns the same instant from spinning.
-                var delay = RateLimitCountdown.DelayUntilNextTick(_rateLimitDeadline, now);
+                var delay = RetryCountdown.DelayUntilNextTick(_rateLimitDeadline, now);
                 _rateLimitTimer.Change(
-                    delay > TimeSpan.Zero ? delay : RateLimitCountdown.PollInterval,
+                    delay > TimeSpan.Zero ? delay : RetryCountdown.PollInterval,
                     Timeout.InfiniteTimeSpan);
             }
         }
@@ -753,7 +753,7 @@ public sealed class SpectreRenderer : IRenderer
     /// line and read like a new message every second.
     /// </summary>
     /// <param name="remaining">Seconds still to wait, or null for the initial (full-delay) notice.</param>
-    private void WriteRateLimitLocked(RateLimitRetryInfo info, TimeSpan? remaining)
+    private void WriteRateLimitLocked(RetryInfo info, TimeSpan? remaining)
     {
         // The icon stays fully visible; only the notice is clipped, so the wait is still
         // recognizable even on a very narrow console.

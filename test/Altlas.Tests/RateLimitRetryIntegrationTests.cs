@@ -35,7 +35,7 @@ public class RateLimitRetryIntegrationTests
         using var server = new FakeOpenAiEndpoint(99, QuotaBody, OkBody);
         server.Start();
 
-        var retries = new List<RateLimitRetryInfo>();
+        var retries = new List<RetryInfo>();
         var client = ChatClientFactory.CreateChatClient(
             Provider(server.Url),
             new ModelEntry { Id = "test-model" },
@@ -67,7 +67,7 @@ public class RateLimitRetryIntegrationTests
         using var server = new FakeOpenAiEndpoint(4, QuotaBody, OkBody);
         server.Start();
 
-        var retries = new List<RateLimitRetryInfo>();
+        var retries = new List<RetryInfo>();
         var client = ChatClientFactory.CreateChatClient(
             Provider(server.Url),
             new ModelEntry { Id = "test-model" },
@@ -101,13 +101,13 @@ public class RateLimitRetryIntegrationTests
             Models = { new ModelEntry { Id = "test-model" } },
         };
 
-        var retries = new List<RateLimitRetryInfo>();
+        var retries = new List<RetryInfo>();
         using var runtime = new AgentRuntime(
             config,
             new ConfigLocation("test.json", "test"),
             new CredentialResolution([], UserAuthStore.Load("missing-test-auth.json")),
             Path.GetTempPath(),
-            onRateLimitRetry: retries.Add);
+            onRetry: retries.Add);
 
         await Assert.ThrowsAsync<ClientResultException>(
             () => runtime.ChatClient.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")]));

@@ -28,7 +28,7 @@ public sealed class TuiRenderer : IRenderer
     private readonly StringBuilder _partial = new();
     private bool _thinkingActive;
     private bool _answerActive;
-    private RateLimitState? _rateLimit;
+    private RetryState? _rateLimit;
     private bool _disposed;
 
     public TuiRenderer(TuiHost host, ConsoleCapabilities capabilities)
@@ -307,7 +307,7 @@ public sealed class TuiRenderer : IRenderer
         }
     }
 
-    public void RateLimitRetry(RateLimitRetryInfo info)
+    public void Retry(RetryInfo info)
     {
         lock (_gate)
         {
@@ -318,10 +318,10 @@ public sealed class TuiRenderer : IRenderer
             EndRateLimitLocked();
 
             var now = DateTimeOffset.UtcNow;
-            var state = new RateLimitState(info, now + info.Delay);
-            state.Timer = new System.Threading.Timer(OnRateLimitTick, state, RateLimitCountdown.PollInterval, RateLimitCountdown.PollInterval);
+            var state = new RetryState(info, now + info.Delay);
+            state.Timer = new System.Threading.Timer(OnRateLimitTick, state, RetryCountdown.PollInterval, RetryCountdown.PollInterval);
             _rateLimit = state;
-            state.LastText = RateLimitCountdown.Text(info, state.Deadline, now);
+            state.LastText = RetryCountdown.Text(info, state.Deadline, now);
             _host.SetPreview([Line(state.LastText, TextRole.Warning)]);
         }
     }
@@ -537,7 +537,7 @@ public sealed class TuiRenderer : IRenderer
     {
         lock (_gate)
         {
-            if (_disposed || state is not RateLimitState current || !ReferenceEquals(current, _rateLimit))
+            if (_disposed || state is not RetryState current || !ReferenceEquals(current, _rateLimit))
                 return;
 
             var now = DateTimeOffset.UtcNow;
@@ -548,7 +548,7 @@ public sealed class TuiRenderer : IRenderer
                 return;
             }
 
-            var text = RateLimitCountdown.Text(current.Info, current.Deadline, now);
+            var text = RetryCountdown.Text(current.Info, current.Deadline, now);
             if (string.Equals(text, current.LastText, StringComparison.Ordinal))
                 return;
 
@@ -645,9 +645,9 @@ public sealed class TuiRenderer : IRenderer
     private static StyledLine Line(string text, TextRole role, TextStyle style = TextStyle.None) =>
         StyledLine.Of(text, role, style);
 
-    private sealed class RateLimitState(RateLimitRetryInfo info, DateTimeOffset deadline)
+    private sealed class RetryState(RetryInfo info, DateTimeOffset deadline)
     {
-        public RateLimitRetryInfo Info { get; } = info;
+        public RetryInfo Info { get; } = info;
 
         public DateTimeOffset Deadline { get; } = deadline;
 

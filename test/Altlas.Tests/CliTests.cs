@@ -211,6 +211,7 @@ public class ConfigLocatorTests : IDisposable
         var content = File.ReadAllText(path);
         Assert.Contains("Providers", content);
         Assert.Contains("DefaultModel", content);
+        Assert.DoesNotContain("McpServers", content, StringComparison.OrdinalIgnoreCase);
     }
 
     public void Dispose()

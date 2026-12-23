@@ -22,8 +22,9 @@ public class EmptyResponseRetryTests
     public async Task GetResponseAsync_ResendsEmptyReplyAfterToolResults()
     {
         var inner = new ScriptedChatClient(string.Empty, "done");
-        var notices = new List<EmptyResponseRetryInfo>();
-        var client = new EmptyResponseRetryChatClient(inner, delay: TimeSpan.Zero, wait: NoWait)
+        var notices = new List<RetryInfo>();
+        var delays = new List<TimeSpan>();
+        var client = new EmptyResponseRetryChatClient(inner, baseDelay: TimeSpan.FromSeconds(2), wait: RecordDelay(delays))
         {
             OnRetry = notices.Add,
         };
@@ -32,19 +33,40 @@ public class EmptyResponseRetryTests
 
         Assert.Equal("done", response.Text);
         Assert.Equal(2, inner.Requests);
-        Assert.Equal([new EmptyResponseRetryInfo(1, EmptyResponseRetryChatClient.DefaultMaxRetries)], notices);
+        Assert.Equal([TimeSpan.FromSeconds(2)], delays);
+        Assert.Equal(
+            [new RetryInfo(1, RetryingChatClient.DefaultMaxRetries, TimeSpan.FromSeconds(2), null, RetryReason.EmptyReply)],
+            notices);
     }
 
     [Fact]
-    public async Task GetResponseAsync_GivesUpAfterMaxRetries()
+    public async Task GetResponseAsync_BacksOffExponentiallyAndGivesUpAfterMaxRetries()
     {
         var inner = new ScriptedChatClient(string.Empty);
-        var client = new EmptyResponseRetryChatClient(inner, maxRetries: 2, wait: NoWait);
+        var delays = new List<TimeSpan>();
+        var client = new EmptyResponseRetryChatClient(
+            inner,
+            maxRetries: 2,
+            baseDelay: TimeSpan.FromSeconds(1),
+            wait: RecordDelay(delays));
 
         var response = await client.GetResponseAsync(AfterToolResults);
 
         Assert.Equal(string.Empty, response.Text);
         Assert.Equal(3, inner.Requests); // initial request + 2 resends
+        Assert.Equal([TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2)], delays);
+    }
+
+    [Fact]
+    public async Task GetResponseAsync_ZeroRetriesDisablesResending()
+    {
+        var inner = new ScriptedChatClient(string.Empty, "done");
+        var client = new EmptyResponseRetryChatClient(inner, maxRetries: 0, wait: NoWait);
+
+        var response = await client.GetResponseAsync(AfterToolResults);
+
+        Assert.Equal(string.Empty, response.Text);
+        Assert.Equal(1, inner.Requests);
     }
 
     [Fact]
@@ -63,7 +85,7 @@ public class EmptyResponseRetryTests
     public async Task GetStreamingResponseAsync_ResendsEmptyStreamAfterToolResults()
     {
         var inner = new ScriptedChatClient(string.Empty, "done");
-        var notices = new List<EmptyResponseRetryInfo>();
+        var notices = new List<RetryInfo>();
         var client = new EmptyResponseRetryChatClient(inner, wait: NoWait) { OnRetry = notices.Add };
 
         var text = new List<string>();
@@ -100,12 +122,13 @@ public class EmptyResponseRetryTests
             new ChatResponse(new ChatMessage(ChatRole.Assistant, [new FunctionCallContent("call-1", "ReadFile", arguments)])),
             new ChatResponse(new ChatMessage(ChatRole.Assistant, string.Empty)),
             new ChatResponse(new ChatMessage(ChatRole.Assistant, "the answer")));
-        var notices = new List<EmptyResponseRetryInfo>();
+        var notices = new List<RetryInfo>();
         var engine = new AgentEngine(
             inner,
             new SessionManager(),
             new List<ITool> { new FunctionTool(readFile) },
-            onEmptyResponseRetry: notices.Add);
+            emptyReplyBaseDelay: TimeSpan.Zero,
+            onRetry: notices.Add);
 
         var result = await engine.RunTurnAsync("read a.cs");
 
@@ -113,10 +136,27 @@ public class EmptyResponseRetryTests
         Assert.Equal(1, result.ToolCalls);
         Assert.Equal("the answer", result.Text);
         Assert.Equal(3, inner.Requests);
-        Assert.Single(notices);
+        Assert.Equal(RetryReason.EmptyReply, Assert.Single(notices).Reason);
+    }
+
+    [Fact]
+    public void EmptyReplyNotice_UsesTheCountdownWording()
+    {
+        var info = new RetryInfo(2, 5, TimeSpan.FromSeconds(10), null, RetryReason.EmptyReply);
+
+        Assert.Equal(
+            "Empty reply after tool results \u2014 retry 2/5 in 10s",
+            info.ToNotice());
     }
 
     private static Task NoWait(TimeSpan delay, CancellationToken ct) => Task.CompletedTask;
+
+    private static Func<TimeSpan, CancellationToken, Task> RecordDelay(List<TimeSpan> delays) =>
+        (delay, _) =>
+        {
+            delays.Add(delay);
+            return Task.CompletedTask;
+        };
 
     /// <summary>Answers one request per script entry; the last entry repeats once the script runs out.</summary>
     private sealed class ScriptedChatClient : IChatClient

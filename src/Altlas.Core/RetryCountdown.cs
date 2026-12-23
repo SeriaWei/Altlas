@@ -1,12 +1,12 @@
 namespace Altlas.Core;
 
 /// <summary>
-/// Timing and text for a live HTTP 429 retry countdown, shared by the CLI renderer and the
+/// Retry countdown text shared by the CLI renderer and the
 /// GUI so both show the same reading at the same moment. Every method takes "now" as a
 /// parameter, so callers can drive the countdown from a background timer, a UI dispatcher
 /// timer or a test clock without duplicating the rounding rules.
 /// </summary>
-public static class RateLimitCountdown
+public static class RetryCountdown
 {
     /// <summary>
     /// Longest a poller should sleep between checks for a changed reading. Used by the CLI
@@ -23,7 +23,7 @@ public static class RateLimitCountdown
     /// or the full-delay notice once the wait is over, so a transcript entry settles on a
     /// complete statement of what was waited for instead of freezing on a partial second.
     /// </summary>
-    public static string Text(RateLimitRetryInfo info, DateTimeOffset deadline, DateTimeOffset now)
+    public static string Text(RetryInfo info, DateTimeOffset deadline, DateTimeOffset now)
     {
         var remaining = deadline - now;
         return remaining > TimeSpan.Zero ? info.ToNotice(remaining) : info.ToNotice();
