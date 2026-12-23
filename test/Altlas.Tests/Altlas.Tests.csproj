@@ -23,13 +23,13 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\Altlas.Core\Altlas.Core.csproj" />
-    <ProjectReference Include="..\Altlas.Host\Altlas.Host.csproj" />
-    <ProjectReference Include="..\Altlas.Markdown\Altlas.Markdown.csproj" />
-    <ProjectReference Include="..\Altlas.Tools\Altlas.Tools.csproj" />
-    <ProjectReference Include="..\Altlas.Tui\Altlas.Tui.csproj" />
-    <ProjectReference Include="..\Altlas.Ui\Altlas.Ui.csproj" />
-    <ProjectReference Include="..\Altlas.Cli\Altlas.Cli.csproj" />
+    <ProjectReference Include="..\..\src\Altlas.Core\Altlas.Core.csproj" />
+    <ProjectReference Include="..\..\src\Altlas.Host\Altlas.Host.csproj" />
+    <ProjectReference Include="..\..\src\Altlas.Markdown\Altlas.Markdown.csproj" />
+    <ProjectReference Include="..\..\src\Altlas.Tools\Altlas.Tools.csproj" />
+    <ProjectReference Include="..\..\src\Altlas.Tui\Altlas.Tui.csproj" />
+    <ProjectReference Include="..\..\src\Altlas.Ui\Altlas.Ui.csproj" />
+    <ProjectReference Include="..\..\src\Altlas.Cli\Altlas.Cli.csproj" />
   </ItemGroup>
 
   <ItemGroup>

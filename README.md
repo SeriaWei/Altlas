@@ -33,16 +33,16 @@ A general-purpose AI Agent CLI built on .NET 10, C#, and Microsoft Agent Framewo
 dotnet build
 
 # Run
-dotnet run --project Altlas.Cli
+dotnet run --project src/Altlas.Cli
 
 # Run the desktop GUI (Avalonia)
-dotnet run --project Altlas.Gui
+dotnet run --project src/Altlas.Gui
 
 # One-shot (no REPL)
-dotnet run --project Altlas.Cli -- -p "summarize README.md"
+dotnet run --project src/Altlas.Cli -- -p "summarize README.md"
 
 # Create a user-level configuration (~/.altlas/config.json)
-dotnet run --project Altlas.Cli -- init
+dotnet run --project src/Altlas.Cli -- init
 ```
 
 Run `altlas --help` for the full option list.

@@ -257,10 +257,10 @@ summary / elapsed / outcome（`ToolResultInfo` 已带全部字段，`RawResult` 
 
 | 模块 | 文件 |
 |---|---|
-| 引擎门面（事件流） | `Altlas.Gui/Services/AgentSessionService.cs` |
-| 聊天流 / 会话 / 模型 / diff VM | `Altlas.Gui/ViewModels/MainViewModel.cs` |
-| 消息项层次 | `Altlas.Gui/Models/`（User / Assistant / Thinking / ToolCall / System） |
-| 主窗口布局 | `Altlas.Gui/Views/MainWindow.axaml` |
+| 引擎门面（事件流） | `src/Altlas.Gui/Services/AgentSessionService.cs` |
+| 聊天流 / 会话 / 模型 / diff VM | `src/Altlas.Gui/ViewModels/MainViewModel.cs` |
+| 消息项层次 | `src/Altlas.Gui/Models/`（User / Assistant / Thinking / ToolCall / System） |
+| 主窗口布局 | `src/Altlas.Gui/Views/MainWindow.axaml` |
 | 依赖 | Avalonia 12.2.1 + Markdown.Avalonia.Tight 12.0.2 + CommunityToolkit.Mvvm 8.4.2 |
 
 ### 8.3 后续

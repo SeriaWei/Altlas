@@ -8,7 +8,7 @@
             "name": "C#: Altlas.Cli",
             "type": "dotnet",
             "request": "launch",
-            "projectPath": "${workspaceFolder}\\Altlas.Cli\\Altlas.Cli.csproj",
+            "projectPath": "${workspaceFolder}\\src\\Altlas.Cli\\Altlas.Cli.csproj",
             "launchConfigurationId": "Altlas.Cli"
         }
     ]

@@ -1,11 +1,11 @@
 <Solution>
-  <Project Path="Altlas.Cli/Altlas.Cli.csproj" />
-  <Project Path="Altlas.Core/Altlas.Core.csproj" />
-  <Project Path="Altlas.Gui/Altlas.Gui.csproj" />
-  <Project Path="Altlas.Host/Altlas.Host.csproj" />
-  <Project Path="Altlas.Markdown/Altlas.Markdown.csproj" />
-  <Project Path="Altlas.Tests/Altlas.Tests.csproj" />
-  <Project Path="Altlas.Tools/Altlas.Tools.csproj" />
-  <Project Path="Altlas.Tui/Altlas.Tui.csproj" />
-  <Project Path="Altlas.Ui/Altlas.Ui.csproj" />
+  <Project Path="src/Altlas.Cli/Altlas.Cli.csproj" />
+  <Project Path="src/Altlas.Core/Altlas.Core.csproj" />
+  <Project Path="src/Altlas.Gui/Altlas.Gui.csproj" />
+  <Project Path="src/Altlas.Host/Altlas.Host.csproj" />
+  <Project Path="src/Altlas.Markdown/Altlas.Markdown.csproj" />
+  <Project Path="src/Altlas.Tools/Altlas.Tools.csproj" />
+  <Project Path="src/Altlas.Tui/Altlas.Tui.csproj" />
+  <Project Path="src/Altlas.Ui/Altlas.Ui.csproj" />
+  <Project Path="test/Altlas.Tests/Altlas.Tests.csproj" />
 </Solution>

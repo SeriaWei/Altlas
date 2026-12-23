@@ -2,7 +2,7 @@
 
 Altlas is configured by a single JSON file. This document is the complete reference;
 everything below maps 1:1 to `AppConfig` in
-`Altlas.Core/Configuration/ModelConfig.cs`.
+`src/Altlas.Core/Configuration/ModelConfig.cs`.
 
 ## Locating the file
 
