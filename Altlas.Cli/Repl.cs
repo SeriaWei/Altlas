@@ -292,6 +292,14 @@ public sealed class Repl : IDisposable
             Log.Warning("repl", "The model returned an empty response with no tool calls");
             _renderer.Info("The model returned an empty response.");
         }
+        else if (result is { Text.Length: 0 })
+        {
+            // Tools ran, then the model's final request produced no reply, so the turn ended silently.
+            Log.Warning("repl", $"The turn ended after {result.ToolCalls} tool call(s) without a model reply");
+            _renderer.Warn(
+                $"The turn stopped after {result.ToolCalls} tool call(s) without a reply from the model. " +
+                "Send a message (for example \"continue\") to resume.");
+        }
 
         _turnCts?.Dispose();
         _turnCts = null;

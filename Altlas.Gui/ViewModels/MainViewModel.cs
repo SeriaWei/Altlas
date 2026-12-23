@@ -609,6 +609,11 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
             Items.Add(new SystemMessageItem("Turn cancelled.", SystemNoticeKind.Warning));
         else if (string.IsNullOrEmpty(result.Text) && result.ToolCalls == 0)
             Items.Add(new SystemMessageItem("The model returned an empty response.", SystemNoticeKind.Info));
+        else if (string.IsNullOrEmpty(result.Text))
+            Items.Add(new SystemMessageItem(
+                $"The turn stopped after {result.ToolCalls} tool call(s) without a reply from the model. " +
+                "Send a message (for example \"continue\") to resume.",
+                SystemNoticeKind.Warning));
 
         // Auto-save after every turn so a crash never loses the conversation.
         if (_service is not null && _service.Runtime.Session.OriginalHistory.Count > 0)

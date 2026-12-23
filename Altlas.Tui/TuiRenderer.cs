@@ -227,7 +227,16 @@ public sealed class TuiRenderer : IRenderer
             if (progress.Completed)
             {
                 _host.SetPreview(Array.Empty<StyledLine>());
-                _progressHeaders.Remove(callId);
+
+                // The finished count stays in the transcript with a tick, so the user can still see
+                // how much was written. Only calls whose header was printed have a count to keep.
+                if (_progressHeaders.Remove(callId) && progress.Count > 0)
+                {
+                    Emit(new StyledLine([
+                        new StyledSpan($"  {FormatProgressCount(progress.Count, progress.Unit)} ", TextRole.Muted),
+                        new StyledSpan(Theme.ResultOk.TrimEnd(), TextRole.Success, TextStyle.Bold),
+                    ]));
+                }
             }
         }
     }
