@@ -67,6 +67,7 @@ public class AgentEngine
     private readonly Action<string>? _onText;
     private readonly Action<CompressionReport>? _onCompression;
     private readonly Action? _onCheckpoint;
+    private readonly Func<IList<AITool>>? _getAdditionalTools;
     private AgentSession? _agentSession;
 
     public SessionManager Session => _session;
@@ -140,7 +141,8 @@ public class AgentEngine
         Action? onCheckpoint = null,
         int emptyReplyMaxRetries = RetryingChatClient.DefaultMaxRetries,
         TimeSpan? emptyReplyBaseDelay = null,
-        Action<RetryInfo>? onRetry = null)
+        Action<RetryInfo>? onRetry = null,
+        Func<IReadOnlyList<ITool>>? additionalTools = null)
     {
         // Compaction may be configured to use a cheaper model; fall back to the active one.
         _rawChatClient = compactionChatClient ?? chatClient;
@@ -188,9 +190,8 @@ public class AgentEngine
 
         // Wrap every tool with the invocation logger; the tool itself owns its
         // call and result display formatting.
-        var wrappedTools = tools
-            .Select(t => (AITool)new ToolCallLogger(t, onToolCall, onToolResult, _guard))
-            .ToList();
+        AITool WrapTool(ITool tool) => new ToolCallLogger(tool, onToolCall, onToolResult, _guard);
+        var wrappedTools = tools.Select(WrapTool).ToList();
 
         var options = new ChatClientAgentOptions
         {
@@ -233,7 +234,27 @@ public class AgentEngine
         // Charge the parts of every request that never appear in the session history:
         // the system instructions and every tool's JSON schema. Without this the budget
         // check under-reports by a fixed amount on every single turn.
-        session.FixedOverheadTokens = EstimateStaticOverhead(session.TokenCounter, instructions, wrappedTools);
+        var baseOverhead = EstimateStaticOverhead(session.TokenCounter, instructions, wrappedTools);
+        session.FixedOverheadTokens = baseOverhead;
+
+        // The host publishes a new snapshot as tools become available. Bind it to
+        // one run rather than mutating the agent or its session from a worker thread.
+        if (additionalTools is not null)
+        {
+            IReadOnlyList<ITool>? previous = null;
+            List<AITool> extra = [];
+            _getAdditionalTools = () =>
+            {
+                var snapshot = additionalTools();
+                if (!ReferenceEquals(snapshot, previous))
+                {
+                    extra = snapshot.Select(WrapTool).ToList();
+                    session.FixedOverheadTokens = baseOverhead + EstimateStaticOverhead(session.TokenCounter, null, extra);
+                    previous = snapshot;
+                }
+                return extra;
+            };
+        }
 
         Log.Info("engine",
             $"Engine built | {wrappedTools.Count} tool(s): {string.Join(", ", wrappedTools.Select(t => t.Name))} " +
@@ -335,6 +356,8 @@ public class AgentEngine
         CancellationToken ct)
     {
         var sw = Stopwatch.StartNew();
+        // Account for newly available tool schemas before the compression check.
+        var runOptions = BuildRunOptions();
         _recorder.BeginTurn();
         _turnTracker.Reset();
         _calibration.Reset();
@@ -393,7 +416,6 @@ public class AgentEngine
             }
         }
 
-        var runOptions = BuildRunOptions();
         // The framework rebuilds its in-flight message list from the (possibly just
         // compacted) session on this run, so request-level compaction starts fresh.
         _requestCompaction.Reset();
@@ -580,6 +602,10 @@ public class AgentEngine
     private ChatClientAgentRunOptions BuildRunOptions()
     {
         var runOptions = new ChatClientAgentRunOptions();
+
+        // The framework adds run-specific tools to the agent's built-in tools.
+        if (_getAdditionalTools?.Invoke() is { Count: > 0 } tools)
+            runOptions.ChatOptions = new ChatOptions { Tools = tools };
 
         if (ThinkingEffort is { } effort)
         {

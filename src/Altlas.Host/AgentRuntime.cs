@@ -22,6 +22,7 @@ public sealed class AgentRuntime : IDisposable
     private readonly SessionStore _store;
     private readonly SubagentFactory _subagentFactory;
     private readonly LocalMcpServerManager _mcpServers;
+    private readonly IList<ITool> _builtInTools;
     private AgentEngine? _engine;
     private bool _resetAgentSession;
     private readonly Action<RetryInfo>? _onRetry;
@@ -93,20 +94,17 @@ public sealed class AgentRuntime : IDisposable
             modelId: _models.Model.Id);
         _transcriptObserver.Session = Session;
 
-        var mcpServers = McpConfigLocator.Load(Workspace.CurrentDirectory);
-        _mcpServers = LocalMcpServerManager.Connect(mcpServers, Workspace.CurrentDirectory);
+        _mcpServers = LocalMcpServerManager.Connect(Workspace.BaseWorkspace);
         try
         {
-            _subagentFactory.McpTools = _mcpServers.Tools;
-            Tools = ToolRegistry.CreateTools(
+            _subagentFactory.McpTools = () => _mcpServers.Tools;
+            _builtInTools = ToolRegistry.CreateTools(
                 Workspace, Background, Subagents, subagentDefinitions, config,
                 onWorkingDirectoryChanged: OnWorkingDirectoryChangedByTool,
                 questionPrompt: questionPrompt,
                 // Resolved per call, so the tools follow the session that is open now: a
                 // resume brings its own plan and a model switch keeps the current one.
-                todos: () => Session.Todos)
-                .Concat(_mcpServers.Tools)
-                .ToList();
+                todos: () => Session.Todos);
             _snapshots = new FileSnapshotStore();
             _store = store ?? new SessionStore(workspaceDirectory: Workspace.BaseWorkspace);
 
@@ -133,8 +131,7 @@ public sealed class AgentRuntime : IDisposable
         }
         catch
         {
-            // MCP child processes are already running by this point. Ensure constructor
-            // failures after discovery do not leave those processes orphaned.
+            // Discovery may already have started child processes.
             _mcpServers.Dispose();
             throw;
         }
@@ -145,10 +142,10 @@ public sealed class AgentRuntime : IDisposable
     /// <summary>Looks up a tool's declared live-progress policy by model-visible name.</summary>
     private ToolProgressSpec? ResolveToolProgressSpec(string toolName)
     {
-        if (Tools is null)
+        if (_builtInTools is null)
             return null;
 
-        foreach (var tool in Tools)
+        foreach (var tool in _builtInTools.Concat(_mcpServers.Tools))
         {
             if (string.Equals(tool.Name, toolName, StringComparison.OrdinalIgnoreCase))
                 return tool.Progress;
@@ -168,7 +165,13 @@ public sealed class AgentRuntime : IDisposable
 
     /// <summary>Directory tools currently operate in; can change at run time.</summary>
     public string WorkingDirectory => Workspace.CurrentDirectory;
-    public IList<ITool> Tools { get; }
+
+    /// <summary>The built-ins plus a snapshot of the MCP tools available now.</summary>
+    public IList<ITool> Tools => _mcpServers.Tools is { Count: > 0 } mcpTools
+        ? [.. _builtInTools, .. mcpTools]
+        : _builtInTools;
+
+    public bool IsMcpLoading => !_mcpServers.Completion.IsCompleted;
 
     /// <summary>Local MCP tools successfully discovered and registered for this runtime.</summary>
     public IReadOnlyList<LoadedMcpTool> McpTools => _mcpServers.LoadedTools;
@@ -273,7 +276,8 @@ public sealed class AgentRuntime : IDisposable
         var engine = new AgentEngine(
             ChatClient,
             Session,
-            Tools,
+            _builtInTools,
+            additionalTools: () => _mcpServers.Tools,
             onThinking: chunk =>
             {
                 // Read at call time so --no-thinking can be toggled without rebuilding.

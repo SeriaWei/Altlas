@@ -16,32 +16,60 @@ public sealed record LoadedMcpTool(string ServerName, string OriginalName, strin
 public sealed class LocalMcpServerManager : IDisposable
 {
     private const int MaxToolNameLength = 64;
-    private readonly List<object> _clients = new();
-    private readonly List<ITool> _tools = new();
-    private readonly List<LoadedMcpTool> _loadedTools = new();
-    private bool _disposed;
+    private readonly CancellationTokenSource _shutdown = new();
+    private readonly List<McpClient> _clients = new();
+    private int _disposed;
 
-    private LocalMcpServerManager() { }
+    // Only the discovery worker writes. Publish a whole server at a time so readers
+    // can keep enumerating an earlier snapshot, even during shutdown.
+    private sealed record ToolSnapshot(IReadOnlyList<ITool> Tools, IReadOnlyList<LoadedMcpTool> LoadedTools);
+    private volatile ToolSnapshot _snapshot = new([], []);
 
-    public IReadOnlyList<ITool> Tools => _tools;
-
-    public IReadOnlyList<LoadedMcpTool> LoadedTools => _loadedTools;
-
-    /// <summary>
-    /// Starts each enabled configured server, discovers its tools, and continues past
-    /// individual server failures so one unavailable integration does not prevent startup.
-    /// </summary>
-    public static LocalMcpServerManager Connect(
-        IReadOnlyDictionary<string, McpServerConfig>? servers,
+    private LocalMcpServerManager(
+        Func<IReadOnlyDictionary<string, McpServerConfig>?> loadServers,
         string defaultWorkingDirectory)
     {
-        var manager = new LocalMcpServerManager();
-        if (servers is null || servers.Count == 0)
-            return manager;
+        // Config file I/O and the synchronous part of starting a process must also
+        // stay off the caller's thread, not just the MCP handshake and tools/list.
+        Completion = Task.Run(async () =>
+        {
+            try
+            {
+                if (!_shutdown.IsCancellationRequested && loadServers() is { Count: > 0 } servers)
+                    await ConnectAsync(servers, defaultWorkingDirectory, _shutdown.Token);
+            }
+            catch (OperationCanceledException) when (_shutdown.IsCancellationRequested) { }
+            catch (Exception ex)
+            {
+                Log.Warning("mcp", "Could not load local MCP servers", ex);
+            }
+        });
+    }
 
+    public IReadOnlyList<ITool> Tools => _snapshot.Tools;
+
+    public IReadOnlyList<LoadedMcpTool> LoadedTools => _snapshot.LoadedTools;
+
+    /// <summary>Completes when discovery finishes. Neither startup nor a turn waits for it.</summary>
+    public Task Completion { get; }
+
+    internal static LocalMcpServerManager Connect(string projectRoot) =>
+        new(() => McpConfigLocator.Load(projectRoot), projectRoot);
+
+    /// <summary>Starts discovery in the background and returns immediately.</summary>
+    public static LocalMcpServerManager Connect(
+        IReadOnlyDictionary<string, McpServerConfig>? servers,
+        string defaultWorkingDirectory) => new(() => servers, defaultWorkingDirectory);
+
+    private async Task ConnectAsync(
+        IReadOnlyDictionary<string, McpServerConfig> servers,
+        string defaultWorkingDirectory,
+        CancellationToken ct)
+    {
         var registeredNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (serverName, config) in servers)
         {
+            ct.ThrowIfCancellationRequested();
             if (config is null || !config.Enabled)
                 continue;
 
@@ -56,7 +84,8 @@ public sealed class LocalMcpServerManager : IDisposable
             try
             {
                 var startupTimeout = TimeSpan.FromSeconds(Math.Clamp(config.StartupTimeoutSeconds, 1, 3600));
-                using var startupCancellation = new CancellationTokenSource(startupTimeout);
+                using var startupCancellation = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                startupCancellation.CancelAfter(startupTimeout);
                 var unresolved = new List<string>();
                 var command = SecretResolver.Expand(config.Command, unresolved: unresolved);
                 var args = config.Args.Select(arg => SecretResolver.Expand(arg, unresolved: unresolved)).ToArray();
@@ -89,24 +118,19 @@ public sealed class LocalMcpServerManager : IDisposable
                     EnvironmentVariables = environment,
                 }, NullLoggerFactory.Instance);
 
-                client = McpClient.CreateAsync(
-                        transport,
-                        new McpClientOptions { InitializationTimeout = startupTimeout },
-                        NullLoggerFactory.Instance,
-                        startupCancellation.Token)
-                    .GetAwaiter().GetResult();
+                client = await McpClient.CreateAsync(
+                    transport,
+                    new McpClientOptions { InitializationTimeout = startupTimeout },
+                    NullLoggerFactory.Instance,
+                    startupCancellation.Token);
                 transport = null; // The MCP client owns the transport from this point.
 
-                var discoveredTools = client.ListToolsAsync(cancellationToken: startupCancellation.Token)
-                    .GetAwaiter().GetResult();
-                manager._clients.Add(client);
-                client = null; // Ownership has transferred to the manager.
-                transport = null; // The MCP client owns its transport.
-
+                var discoveredTools = await client.ListToolsAsync(cancellationToken: startupCancellation.Token);
                 var allowlist = config.AllowedTools is { Count: > 0 }
                     ? new HashSet<string>(config.AllowedTools, StringComparer.OrdinalIgnoreCase)
                     : null;
-                var registeredForServer = 0;
+                var tools = new List<ITool>();
+                var loadedTools = new List<LoadedMcpTool>();
                 foreach (var mcpTool in discoveredTools)
                 {
                     if (allowlist is not null && !allowlist.Contains(mcpTool.Name))
@@ -123,24 +147,30 @@ public sealed class LocalMcpServerManager : IDisposable
 
                     // MCP tools are AIFunctions. Wrapping their namespaced view preserves the
                     // original schema and invocation while routing calls through ToolCallLogger.
-                    manager._tools.Add(new FunctionTool(mcpTool.WithName(modelToolName)));
-                    manager._loadedTools.Add(new LoadedMcpTool(
+                    tools.Add(new FunctionTool(mcpTool.WithName(modelToolName)));
+                    loadedTools.Add(new LoadedMcpTool(
                         serverName, mcpTool.Name, modelToolName, mcpTool.Description ?? string.Empty));
-                    registeredForServer++;
                 }
 
+                ct.ThrowIfCancellationRequested();
+                _clients.Add(client);
+                client = null; // Ownership has transferred to the manager.
+                if (tools.Count > 0)
+                    _snapshot = new([.. _snapshot.Tools, .. tools], [.. _snapshot.LoadedTools, .. loadedTools]);
+
                 Log.Info("mcp",
-                    $"Connected local MCP server '{serverName}': {registeredForServer} tool(s) registered");
+                    $"Connected local MCP server '{serverName}': {tools.Count} tool(s) registered");
             }
-            catch (Exception ex)
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
-                DisposeResource(client);
-                DisposeResource(transport);
                 Log.Warning("mcp", $"Could not connect to local MCP server '{serverName}'; skipping", ex);
             }
+            finally
+            {
+                await DisposeResourceAsync(client);
+                await DisposeResourceAsync(transport);
+            }
         }
-
-        return manager;
     }
 
     /// <summary>Creates the stable model-facing name used for a server tool.</summary>
@@ -162,14 +192,14 @@ public sealed class LocalMcpServerManager : IDisposable
         return chars.Length == 0 ? "tool" : new string(chars);
     }
 
-    private static void DisposeResource(object? resource)
+    private static async ValueTask DisposeResourceAsync(object? resource)
     {
         try
         {
             switch (resource)
             {
                 case IAsyncDisposable asyncDisposable:
-                    asyncDisposable.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                    await asyncDisposable.DisposeAsync().ConfigureAwait(false);
                     break;
                 case IDisposable disposable:
                     disposable.Dispose();
@@ -184,14 +214,17 @@ public sealed class LocalMcpServerManager : IDisposable
 
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
 
-        _disposed = true;
+        // Cancel any pending handshake/list request before taking ownership of
+        // the worker's clients. Nothing can publish another snapshot after this.
+        _shutdown.Cancel();
+        Completion.GetAwaiter().GetResult();
+        _shutdown.Dispose();
+        _snapshot = new([], []);
         for (var i = _clients.Count - 1; i >= 0; i--)
-            DisposeResource(_clients[i]);
+            DisposeResourceAsync(_clients[i]).AsTask().GetAwaiter().GetResult();
         _clients.Clear();
-        _tools.Clear();
-        _loadedTools.Clear();
     }
 }

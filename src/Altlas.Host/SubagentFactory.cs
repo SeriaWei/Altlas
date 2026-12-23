@@ -58,8 +58,8 @@ public sealed class SubagentFactory
     private readonly WorkspaceContext _workspace;
     private SessionStore? _subagentStore;
 
-    /// <summary>Shared local MCP tools made available to each subagent's whitelist.</summary>
-    public IReadOnlyList<ITool> McpTools { get; set; } = Array.Empty<ITool>();
+    /// <summary>Resolves the MCP tools available when a subagent starts.</summary>
+    public Func<IReadOnlyList<ITool>> McpTools { get; set; } = () => [];
 
     public SubagentFactory(AppConfig config, WorkspaceContext workspace)
     {
@@ -176,7 +176,7 @@ public sealed class SubagentFactory
 
                 // Build tools for the subagent (filtered by AllowedTools if specified).
                 var allTools = ToolRegistry.CreateTools(_workspace, background)
-                    .Concat(McpTools)
+                    .Concat(McpTools())
                     .ToList();
                 var filteredTools = task.Definition.AllowedTools is { Count: > 0 }
                     ? allTools

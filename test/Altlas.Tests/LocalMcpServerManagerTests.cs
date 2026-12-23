@@ -7,15 +7,16 @@ namespace Altlas.Tests;
 public sealed class LocalMcpServerManagerTests
 {
     [Fact]
-    public void Connect_WithNoServers_ReturnsEmptyManager()
+    public async Task Connect_WithNoServers_ReturnsEmptyManager()
     {
         using var manager = LocalMcpServerManager.Connect(null, Environment.CurrentDirectory);
+        await manager.Completion;
 
         Assert.Empty(manager.Tools);
     }
 
     [Fact]
-    public void Connect_SkipsDisabledServers()
+    public async Task Connect_SkipsDisabledServers()
     {
         var servers = new Dictionary<string, McpServerConfig>
         {
@@ -23,12 +24,13 @@ public sealed class LocalMcpServerManagerTests
         };
 
         using var manager = LocalMcpServerManager.Connect(servers, Environment.CurrentDirectory);
+        await manager.Completion;
 
         Assert.Empty(manager.Tools);
     }
 
     [Fact]
-    public void Connect_SkipsServerWithoutCommand()
+    public async Task Connect_SkipsServerWithoutCommand()
     {
         var servers = new Dictionary<string, McpServerConfig>
         {
@@ -36,12 +38,13 @@ public sealed class LocalMcpServerManagerTests
         };
 
         using var manager = LocalMcpServerManager.Connect(servers, Environment.CurrentDirectory);
+        await manager.Completion;
 
         Assert.Empty(manager.Tools);
     }
 
     [Fact]
-    public void Connect_SkipsUnavailableServerInsteadOfFailingStartup()
+    public async Task Connect_SkipsUnavailableServerInsteadOfFailingStartup()
     {
         var command = $"altlas-missing-mcp-{Guid.NewGuid():N}";
         var servers = new Dictionary<string, McpServerConfig>
@@ -54,6 +57,7 @@ public sealed class LocalMcpServerManagerTests
         };
 
         using var manager = LocalMcpServerManager.Connect(servers, Environment.CurrentDirectory);
+        await manager.Completion;
 
         Assert.Empty(manager.Tools);
     }

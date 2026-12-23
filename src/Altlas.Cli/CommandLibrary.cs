@@ -271,9 +271,13 @@ public static class CommandLibrary
             "",
             ctx =>
             {
+                // Discovery only adds tools. Read the tool list first so the metadata
+                // also covers every tool if another server finishes between reads.
+                var loading = ctx.Runtime.IsMcpLoading;
+                var tools = ctx.Runtime.Tools;
                 var mcpTools = ctx.Runtime.McpTools.ToDictionary(
                     tool => tool.ToolName, StringComparer.OrdinalIgnoreCase);
-                var rows = ctx.Runtime.Tools
+                var rows = tools
                     .Select(tool => new[]
                     {
                         tool.Name,
@@ -286,6 +290,8 @@ public static class CommandLibrary
                     .ToList<IReadOnlyList<string>>();
 
                 ctx.Renderer.Table("Tools", ["Tool", "Source", "Modifies files", "Description"], rows);
+                if (loading)
+                    ctx.Renderer.Info("MCP tools are still loading. Run /tools again to refresh the list.");
                 return Task.FromResult(CommandOutcome.Continue);
             }));
 

@@ -155,6 +155,35 @@ public class AgentEngineTests
     }
 
     [Fact]
+    public async Task AdditionalTools_AppearOnNextTurnWithoutReplacingBuiltInsOrSession()
+    {
+        var client = new MockChatClient("ok");
+        var session = new SessionManager();
+        IReadOnlyList<ITool> discovered = [];
+        var engine = new AgentEngine(client, session, [new ReadFileTool("/tmp")],
+            additionalTools: () => discovered);
+
+        await engine.RunAsync("first");
+        var originalTools = client.LastOptions!.Tools!;
+        var originalSession = engine.AgentSession;
+        var originalOverhead = session.FixedOverheadTokens;
+        Assert.Equal("ReadFile", Assert.Single(originalTools).Name);
+
+        discovered = [new FunctionTool(AIFunctionFactory.Create(() => "ok", "mcp_test_echo"))];
+        await engine.RunNotificationAsync("second");
+        var updatedOverhead = session.FixedOverheadTokens;
+        Assert.True(updatedOverhead > originalOverhead);
+        Assert.Single(originalTools);
+        Assert.Single(client.LastOptions!.Tools!, tool => tool.Name == "ReadFile");
+        Assert.IsType<ToolCallLogger>(Assert.Single(client.LastOptions.Tools!, tool => tool.Name == "mcp_test_echo"));
+
+        await engine.RunAsync("third");
+        Assert.Same(originalSession, engine.AgentSession);
+        Assert.Equal(updatedOverhead, session.FixedOverheadTokens);
+        Assert.Equal(2, client.LastOptions!.Tools!.Count);
+    }
+
+    [Fact]
     public async Task RunAsync_AddsAssistantResponseToHistory()
     {
         var mockClient = new MockChatClient("Test response");

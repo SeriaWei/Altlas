@@ -209,9 +209,11 @@ MCP servers are configured separately from the main `config.json`:
   directory (`WorkingDirectory`, or the directory selected with `--cwd`).
 
 Both files are optional. Global servers load first; project entries with a matching name replace
-the entire global server entry. A malformed file is logged and ignored. MCP process startup/tool
-discovery failures are also logged and skipped, so an unavailable server does not block Altlas.
-Connections close when the runtime shuts down. Only local stdio servers are supported; remote
+the entire global server entry. Altlas loads the files, starts the servers and discovers tools
+in the background. You can use built-in tools immediately. Each server's tools become available
+to new turns and newly started subagents as soon as discovery succeeds. An in-progress turn
+keeps the tools it started with. Malformed files and failed connections are logged and skipped.
+Shutdown cancels pending discovery and closes connections. Only local stdio servers are supported; remote
 HTTP/SSE transports are not configured here.
 
 Each file uses an `mcpServers` object keyed by a descriptive server name. Example
