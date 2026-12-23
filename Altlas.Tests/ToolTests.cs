@@ -1335,8 +1335,9 @@ public class ListDirectoryToolTests
 
         Assert.Contains("src/", result);
         Assert.Contains("a.txt", result);
-        Assert.Contains("Subdirectories (1)", result);
-        Assert.Contains("Files (1)", result);
+        Assert.Contains("# Directory:", result);
+        Assert.Contains("| Path | Type | Size | Last modified | Direct children |", result);
+        Assert.Contains("Direct children: **1 directories**, **1 files**", result);
     }
 
     [Fact]
@@ -1386,8 +1387,7 @@ public class ListDirectoryToolTests
     [Fact]
     public async Task List_ReportsTotalCountEvenWhenTruncated()
     {
-        // The header counts all entries, not only the ones that fit: "Files (0)"
-        // next to a folder full of files is indistinguishable from an empty folder.
+        // The header counts all direct children, even when the displayed rows are capped.
         Directory.CreateDirectory(Path.Combine(_testDir, "sub"));
         for (var i = 0; i < 10; i++)
             await File.WriteAllTextAsync(Path.Combine(_testDir, $"file{i}.txt"), "x");
@@ -1395,8 +1395,7 @@ public class ListDirectoryToolTests
         var tool = new ListDirectoryTool(_testDir);
         var result = await tool.List(maxEntries: 3);
 
-        Assert.Contains("Files (10)", result);
-        Assert.Contains("Subdirectories (1)", result);
+        Assert.Contains("Direct children: **1 directories**, **10 files**", result);
         Assert.Contains("8 files omitted", result);
     }
 
@@ -1414,8 +1413,8 @@ public class ListDirectoryToolTests
         var result = await tool.List(maxEntries: 3);
 
         // Budget is shared, but files keep at least one slot and counts still tell the truth.
-        Assert.Contains("Files (3)", result);
-        Assert.Contains("Subdirectories (5)", result);
+        Assert.Contains("Direct children: **5 directories**, **3 files**", result);
+        Assert.Contains("Matching entries: **5 directories**, **3 files**", result);
         Assert.Contains("file0.txt", result);
         Assert.Contains("omitted", result);
     }
@@ -1508,12 +1507,70 @@ public class ListDirectoryToolTests
     }
 
     [Fact]
+    public async Task List_Recursive_RespectsDepthAndShowsChildCounts()
+    {
+        var first = Path.Combine(_testDir, "first");
+        var second = Path.Combine(first, "second");
+        Directory.CreateDirectory(second);
+        await File.WriteAllTextAsync(Path.Combine(first, "middle.txt"), "middle");
+        await File.WriteAllTextAsync(Path.Combine(second, "deep.txt"), "deep");
+
+        var tool = new ListDirectoryTool(_testDir);
+        var shallow = await tool.List();
+        Assert.DoesNotContain("middle.txt", shallow);
+
+        var recursive = await tool.List(recursive: true, maxDepth: 2);
+        Assert.Contains("first/", recursive);
+        Assert.Contains("first/middle.txt", recursive);
+        Assert.Contains("first/second/", recursive);
+        Assert.DoesNotContain("deep.txt", recursive);
+        Assert.Contains("1 dirs, 1 files", recursive);
+        Assert.Contains("recursive, depth <= 2", recursive);
+    }
+
+    [Fact]
+    public async Task List_FiltersAndSortsEntries()
+    {
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "small.txt"), "x");
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "medium.txt"), "xx");
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "large.txt"), "xxx");
+        await File.WriteAllTextAsync(Path.Combine(_testDir, "ignore.log"), "xxxx");
+
+        var tool = new ListDirectoryTool(_testDir);
+        var result = await tool.List(
+            sortBy: "size",
+            descending: true,
+            namePattern: "*.txt",
+            entryType: "files",
+            minSizeBytes: 2,
+            maxEntries: 2);
+
+        Assert.Contains("large.txt", result);
+        Assert.Contains("medium.txt", result);
+        Assert.DoesNotContain("small.txt", result);
+        Assert.DoesNotContain("ignore.log", result);
+        Assert.True(result.IndexOf("large.txt", StringComparison.Ordinal) < result.IndexOf("medium.txt", StringComparison.Ordinal));
+        Assert.Contains("Showing: **2 / 2**", result);
+        Assert.Contains("Last modified", result);
+    }
+
+    [Fact]
+    public async Task List_InvalidSortAndSizeRange_ReturnErrors()
+    {
+        var tool = new ListDirectoryTool(_testDir);
+
+        Assert.Contains("sortBy must be", await tool.List(sortBy: "unknown"));
+        Assert.Contains("minSizeBytes cannot be greater", await tool.List(minSizeBytes: 5, maxSizeBytes: 2));
+    }
+
+    [Fact]
     public async Task List_EmptyDirectory_ReturnsNoneMarkers()
     {
         var tool = new ListDirectoryTool(_testDir);
         var result = await tool.List();
 
-        Assert.Contains("(none)", result);
+        Assert.Contains("Matching entries: **0 directories**, **0 files**", result);
+        Assert.Contains("| — | — | — | — | — |", result);
     }
 
     [Fact]

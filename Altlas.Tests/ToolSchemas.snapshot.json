@@ -346,12 +346,12 @@
   },
   {
     "Name": "ListDirectory",
-    "Description": "List files and folders directly inside a directory (like ls).",
+    "Description": "List files and folders in a directory as a Markdown table. Supports bounded recursion, last-modified times, per-folder child counts, sorting, and filters.",
     "JsonSchema": {
       "type": "object",
       "properties": {
         "path": {
-          "description": "Directory to list. Default: \u0027.\u0027.",
+          "description": "Directory or file to list. Relative to the working directory or absolute. Default: \u0027.\u0027.",
           "type": "string",
           "default": "."
         },
@@ -361,9 +361,54 @@
           "default": false
         },
         "maxEntries": {
-          "description": "Max entries to return across files and directories. Default: 200.",
+          "description": "Maximum matching entries to return across the whole listing. Default: 200.",
           "type": "integer",
           "default": 200
+        },
+        "recursive": {
+          "description": "Recurse into subdirectories. Default: false.",
+          "type": "boolean",
+          "default": false
+        },
+        "maxDepth": {
+          "description": "Maximum relative directory depth when recursive=true (1-20; root children are depth 1). Default: 3.",
+          "type": "integer",
+          "default": 3
+        },
+        "sortBy": {
+          "description": "Sort by \u0027name\u0027, \u0027type\u0027, \u0027size\u0027, or \u0027modified\u0027. Default: \u0027name\u0027. Directory sizes are not applicable and appear as a dash; descending reverses sort order.",
+          "type": "string",
+          "default": "name"
+        },
+        "descending": {
+          "description": "Sort in descending order. Default: false.",
+          "type": "boolean",
+          "default": false
+        },
+        "namePattern": {
+          "description": "Glob pattern matched against each entry name, e.g. \u0027*.cs\u0027. Default: \u0027*\u0027.",
+          "type": "string",
+          "default": "*"
+        },
+        "entryType": {
+          "description": "Entry type filter: \u0027all\u0027, \u0027files\u0027, or \u0027directories\u0027. Default: \u0027all\u0027. Directories are still traversed when filtering for files.",
+          "type": "string",
+          "default": "all"
+        },
+        "minSizeBytes": {
+          "description": "Minimum file size in bytes; -1 disables this filter. Directories are not size-filtered. Default: -1.",
+          "type": "integer",
+          "default": -1
+        },
+        "maxSizeBytes": {
+          "description": "Maximum file size in bytes; -1 disables this filter. Directories are not size-filtered. Default: -1.",
+          "type": "integer",
+          "default": -1
+        },
+        "includeModifiedTime": {
+          "description": "Include last-modified timestamps in the Markdown table. Default: true.",
+          "type": "boolean",
+          "default": true
         }
       }
     }
