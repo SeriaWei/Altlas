@@ -229,16 +229,19 @@ public sealed class AgentRuntime : IDisposable
     private Action<string>? _onThinking;
     private Action<string>? _onText;
     private Action<CompressionReport>? _onCompression;
+    private Action<EmptyResponseRetryInfo>? _onEmptyResponseRetry;
 
     /// <summary>Wires the streaming callbacks the engine uses (safe to call after construction).</summary>
     public void SetCallbacks(
         Action<string>? onThinking,
         Action<string>? onText,
-        Action<CompressionReport>? onCompression)
+        Action<CompressionReport>? onCompression,
+        Action<EmptyResponseRetryInfo>? onEmptyResponseRetry = null)
     {
         _onThinking = onThinking;
         _onText = onText;
         _onCompression = onCompression;
+        _onEmptyResponseRetry = onEmptyResponseRetry;
     }
 
     /// <summary>Rebuilds the agent engine, preserving the session and the framework session.</summary>
@@ -273,7 +276,8 @@ public sealed class AgentRuntime : IDisposable
             extraReasoningFields: Provider.Compat?.ReasoningFields,
             agentSession: agentSession,
             supportsReasoningSummary: string.Equals(Provider.Api, "openai-responses", StringComparison.OrdinalIgnoreCase),
-            onCheckpoint: TryCheckpoint);
+            onCheckpoint: TryCheckpoint,
+            onEmptyResponseRetry: info => _onEmptyResponseRetry?.Invoke(info));
 
         engine.ThinkingEffort = Model.ThinkingEffort;
         engine.SupportedEfforts = Model.ThinkingEfforts;

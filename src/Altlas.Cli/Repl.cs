@@ -74,7 +74,8 @@ public sealed class Repl : IDisposable
                         $"Compacted history: {report.MessagesBefore} -> {report.MessagesAfter} messages, " +
                         $"~{report.TokensBefore:N0} -> ~{report.TokensAfter:N0} tokens");
                 }
-            });
+            },
+            onEmptyResponseRetry: info => _renderer.Warn(info.ToNotice()));
 
         _commands = CommandLibrary.Build(runtime, history);
 
@@ -605,10 +606,14 @@ public sealed class Repl : IDisposable
         var session = _runtime.Session;
         var usage = session.UsageRatio * 100;
         var separator = _renderer.Theme.StatusSeparator;
+        var contextLimit = TokenCountFormatter.Format(_runtime.Model.EffectiveMaxContextTokens);
+        var modelLimits = _runtime.Model.MaxTokens is { } maxOutputTokens
+            ? $"{contextLimit}|{TokenCountFormatter.Format(maxOutputTokens)}"
+            : contextLimit;
         var status = string.Join(separator,
             _runtime.ModelRef,
             $"think:{_runtime.ThinkingEffort ?? "off"}",
-            $"ctx:{usage:0.#}%");
+            $"ctx:{usage:0.#}% {modelLimits}");
 
         var hint = string.Join(separator,
             "/help",

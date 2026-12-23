@@ -21,6 +21,7 @@ A general-purpose AI Agent CLI built on .NET 10, C#, and Microsoft Agent Framewo
 - **Rich REPL** — Command history, Tab completion, ESC to interrupt a turn, status line, `/help`
 - **Session Compression** — Checkpoint-based: the full original history is kept, an LLM summary covers older turns, and a safe turn-aligned tail is sent verbatim; the checkpoint survives save/load and model switches; `CompactionModel` in the config can route summaries to a cheaper model; `/context` shows usage
 - **Rate-Limit Retries** — HTTP 429 (quota/rate limit) is waited out with exponential backoff instead of failing the turn, and every retry is announced with a live countdown on one line ("retry 2/5 in 10s" ticking down) so a slow provider never looks frozen
+- **Empty-Reply Retries** — when the model answers tool results with an empty reply, the same request is resent (up to 2 times) with a visible notice instead of silently ending the turn
 - **AGENTS.md** — Project-level instructions loaded automatically and injected as the agent's system prompt
 - **Environment Awareness** — Auto-detects OS and shell (PowerShell vs bash), appended to the system prompt so the LLM never uses wrong-shell syntax
 - **Extensible** — Tool registry pattern makes it easy to add new tools
@@ -270,7 +271,8 @@ What is always captured:
 - **Shell commands** — the command, working directory, exit code, and stdout/stderr of
   anything that exits non-zero or times out.
 - **Model layer** — HTTP 429 retries with the provider's own message and the backoff,
-  failed requests, and streaming failures (including how far the answer had got).
+  empty replies to tool results (with each resend), failed requests, and streaming failures
+  (including how far the answer had got).
 - **Subagents** — start (model, allowed tools, budget), steering, timeout, cancellation,
   and final turn/tool counts.
 - **Sessions** — save/load, damaged lines skipped, and why a session could not be loaded.

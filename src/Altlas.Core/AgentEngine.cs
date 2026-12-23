@@ -137,7 +137,8 @@ public class AgentEngine
         IEnumerable<string>? extraReasoningFields = null,
         AgentSession? agentSession = null,
         bool supportsReasoningSummary = false,
-        Action? onCheckpoint = null)
+        Action? onCheckpoint = null,
+        Action<EmptyResponseRetryInfo>? onEmptyResponseRetry = null)
     {
         // Compaction may be configured to use a cheaper model; fall back to the active one.
         _rawChatClient = compactionChatClient ?? chatClient;
@@ -212,7 +213,13 @@ public class AgentEngine
         // The innermost request-count guard against runaway loops is MaxTurns (our own
         // signal, surfaced as a normal limit stop); this layer only turns function calls
         // into tool invocations, so it imposes no iteration budget of its own.
-        var functionLoop = new FunctionInvokingChatClient(_chatClient)
+        // The empty-reply retry sits directly below the loop: a resend is the identical
+        // request, and it still passes the turn budget above.
+        var emptyReplyRetry = new EmptyResponseRetryChatClient(_chatClient)
+        {
+            OnRetry = onEmptyResponseRetry,
+        };
+        var functionLoop = new FunctionInvokingChatClient(emptyReplyRetry)
         {
             MaximumIterationsPerRequest = int.MaxValue,
         };

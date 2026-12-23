@@ -249,6 +249,7 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
         s.ThinkingChunk += OnThinkingChunk;
         s.TextChunk += OnTextChunk;
         s.Compressed += OnCompressed;
+        s.EmptyResponseRetry += OnEmptyResponseRetry;
         s.SubagentCompleted += OnSubagentCompleted;
         s.SubagentStarted += OnSubagentStarted;
         s.SubagentNotified += OnSubagentNotified;
@@ -431,6 +432,9 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
         }
         match.Complete(result.Summary, result.RawResult, result.Elapsed, result.Outcome);
     });
+
+    private void OnEmptyResponseRetry(EmptyResponseRetryInfo info) =>
+        AddSystemNotice(info.ToNotice(), SystemNoticeKind.Warning);
 
     private void OnCompressed(CompressionReport report) => OnUi(() =>
     {

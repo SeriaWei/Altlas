@@ -30,7 +30,8 @@ public sealed class AgentSessionService : IToolObserver, IDisposable
         _runtime.SetCallbacks(
             onThinking: chunk => ThinkingChunk?.Invoke(chunk),
             onText: chunk => TextChunk?.Invoke(chunk),
-            onCompression: report => Compressed?.Invoke(report));
+            onCompression: report => Compressed?.Invoke(report),
+            onEmptyResponseRetry: info => EmptyResponseRetry?.Invoke(info));
         _runtime.Subagents.TaskCompleted += OnSubagentCompleted;
         _runtime.Subagents.TaskStarted += OnSubagentStarted;
         _runtime.Subagents.TaskNotified += OnSubagentNotified;
@@ -47,6 +48,7 @@ public sealed class AgentSessionService : IToolObserver, IDisposable
     public event Action<ToolCallInfo>? ToolCall;
     public event Action<ToolResultInfo>? ToolResult;
     public event Action<CompressionReport>? Compressed;
+    public event Action<EmptyResponseRetryInfo>? EmptyResponseRetry;
     public event Action<SubagentTask>? SubagentCompleted;
     public event Action<SubagentTask>? SubagentStarted;
     public event Action<SubagentTask, string>? SubagentNotified;

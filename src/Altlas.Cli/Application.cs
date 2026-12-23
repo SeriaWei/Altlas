@@ -319,6 +319,12 @@ public static class Application
     {
         runtime.Snapshots.BeginTurn();
 
+        runtime.SetCallbacks(
+            null,
+            null,
+            null,
+            onEmptyResponseRetry: info => renderer.Warn(info.ToNotice()));
+
         try
         {
             var result = await runtime.Engine.RunTurnAsync(prompt);
