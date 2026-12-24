@@ -42,10 +42,6 @@ public sealed class SessionSidebarController
             ChangedFiles.Add(file);
     }
 
-    /// <summary>Starts a fresh session, saving the previous conversation so it stays resumable.</summary>
-    /// <returns>The id the previous conversation was saved as, or null when nothing was saved.</returns>
-    public string? StartNew() => _service()?.NewSession(saveCurrent: true);
-
     /// <summary>Loads a saved session. Returns false when the id is unknown.</summary>
     public bool Resume(string id) => _service()?.ResumeSession(id) ?? false;
 

@@ -20,6 +20,7 @@ public static class CommandLibrary
     public static CommandRegistry Build(AgentRuntime runtime, HistoryStore history)
     {
         var registry = new CommandRegistry();
+        var sessionCommands = new SessionCommandService(runtime);
 
         registry.Register(new Command(
             SlashCommands.Help,
@@ -30,12 +31,8 @@ public static class CommandLibrary
             SlashCommands.Clear,
             ctx =>
             {
-                // Save first so the conversation is not lost: the previous session
-                // becomes resumable via /resume <id> before the new one starts.
-                var savedId = ctx.Runtime.NewSession(saveCurrent: true);
-                ctx.Renderer.Success(savedId is null
-                    ? "Session cleared."
-                    : $"Session cleared. Previous conversation saved as {savedId} (resume with /resume {savedId}).");
+                // The service saves the previous conversation first, so it stays resumable.
+                Render(ctx.Renderer, sessionCommands.StartNewSession());
                 return Task.FromResult(CommandOutcome.Continue);
             }));
 
@@ -73,19 +70,7 @@ public static class CommandLibrary
                     return Task.FromResult(CommandOutcome.Continue);
                 }
 
-                var reference = ctx.Arguments[0];
-                if (!ctx.Runtime.TrySelectModel(reference, out var error))
-                {
-                    ctx.Renderer.Error(error ?? "Unknown model.");
-                    return Task.FromResult(CommandOutcome.Continue);
-                }
-
-                ctx.Renderer.Success($"Switched to {runtime.ModelRef} ({runtime.Model.DisplayName})");
-                ctx.Renderer.Info($"Thinking effort: {runtime.ThinkingEffort ?? "off"} · context {runtime.Model.EffectiveMaxContextTokens:N0} tokens");
-
-                if (ctx.Runtime.LastConfigWriteError is { } writeError)
-                    ctx.Renderer.Warn(writeError);
-
+                Render(ctx.Renderer, sessionCommands.SelectModel(ctx.Arguments[0]));
                 return Task.FromResult(CommandOutcome.Continue);
             },
             word => runtime.Config.GetAllModelRefs()
@@ -102,18 +87,7 @@ public static class CommandLibrary
                     return Task.FromResult(CommandOutcome.Continue);
                 }
 
-                var level = ctx.Arguments[0].ToLowerInvariant();
-                if (!runtime.TrySetThinking(level, out var thinkingError))
-                {
-                    ctx.Renderer.Error(thinkingError ?? $"Invalid level '{level}'.");
-                    return Task.FromResult(CommandOutcome.Continue);
-                }
-
-                ctx.Renderer.Success($"Thinking effort: {runtime.ThinkingEffort ?? "off"}");
-
-                if (ctx.Runtime.LastConfigWriteError is { } writeError)
-                    ctx.Renderer.Warn(writeError);
-
+                Render(ctx.Renderer, sessionCommands.SetThinking(ctx.Arguments[0].ToLowerInvariant()));
                 return Task.FromResult(CommandOutcome.Continue);
             },
             word => runtime.Model.ThinkingEffortChoices
@@ -123,10 +97,7 @@ public static class CommandLibrary
             SlashCommands.Agents,
             ctx =>
             {
-                var report = ctx.Runtime.ReloadInstructions();
-                ctx.Renderer.Success(report.Found
-                    ? $"Instructions reloaded: {report.FileCount} AGENTS.md file(s), {report.Characters:N0} characters"
-                    : "No AGENTS.md found - instructions contain only the runtime environment block");
+                Render(ctx.Renderer, sessionCommands.ReloadInstructions());
                 return Task.FromResult(CommandOutcome.Continue);
             }));
 
@@ -217,30 +188,11 @@ public static class CommandLibrary
             SlashCommands.Compact,
             async ctx =>
             {
-                var session = ctx.Runtime.Session;
-                if (session.CompressedHistory.Count == 0)
-                {
-                    ctx.Renderer.Info("Nothing to compact.");
-                    return CommandOutcome.Continue;
-                }
-
                 var focus = ctx.Arguments.Count == 0 ? null : string.Join(' ', ctx.Arguments);
-                ctx.Renderer.Info(focus is null ? "Compacting..." : $"Compacting (focus: {focus})...");
+                if (ctx.Runtime.Session.CompressedHistory.Count > 0)
+                    ctx.Renderer.Info(focus is null ? "Compacting..." : $"Compacting (focus: {focus})...");
 
-                var report = await session.CompressAsync(ctx.Runtime.CompactionChatClient, focus);
-                if (!report.Performed)
-                {
-                    ctx.Renderer.Info("Nothing to compact yet; the current tail already covers the conversation.");
-                    return CommandOutcome.Continue;
-                }
-
-                ctx.Renderer.Success(
-                    $"Compacted {report.MessagesBefore} -> {report.MessagesAfter} messages, " +
-                    $"~{report.TokensBefore:N0} -> ~{report.TokensAfter:N0} tokens (saved ~{report.TokensSaved:N0})");
-
-                // The checkpoint is part of the session, so write it now instead of
-                // waiting for the next agent turn.
-                PersistSession(ctx);
+                Render(ctx.Renderer, await sessionCommands.CompactAsync(focus));
                 return CommandOutcome.Continue;
             }));
 
@@ -283,20 +235,7 @@ public static class CommandLibrary
             SlashCommands.Undo,
             ctx =>
             {
-                if (!ctx.Runtime.Snapshots.CanUndo)
-                {
-                    ctx.Renderer.Info("Nothing to undo.");
-                    return Task.FromResult(CommandOutcome.Continue);
-                }
-
-                var restored = ctx.Runtime.Snapshots.UndoLastTurn();
-                ctx.Renderer.Success(restored.Count == 0
-                    ? "Nothing to undo."
-                    : $"Reverted {restored.Count} file(s):");
-
-                foreach (var path in restored)
-                    ctx.Renderer.WriteLine("  " + path);
-
+                Render(ctx.Renderer, sessionCommands.Undo());
                 return Task.FromResult(CommandOutcome.Continue);
             }));
 
@@ -341,24 +280,8 @@ public static class CommandLibrary
             SlashCommands.Cwd,
             ctx =>
             {
-                if (ctx.Arguments.Count == 0)
-                {
-                    ctx.Renderer.WriteLine($"  working dir : {ctx.Runtime.WorkingDirectory}");
-                    ctx.Renderer.WriteLine($"  base dir    : {ctx.Runtime.BaseWorkspace}");
-                    return Task.FromResult(CommandOutcome.Continue);
-                }
-
-                var target = string.Join(' ', ctx.Arguments);
-                if (!ctx.Runtime.TrySwitchWorkingDirectory(target, out var error))
-                {
-                    ctx.Renderer.Error(error ?? $"Could not switch to '{target}'.");
-                    return Task.FromResult(CommandOutcome.Continue);
-                }
-
-                ctx.Renderer.Success($"Working directory: {ctx.Runtime.WorkingDirectory}");
-                if (!ctx.Runtime.Workspace.IsWithinBase(ctx.Runtime.WorkingDirectory))
-                    ctx.Renderer.Info("(outside the base workspace - sessions still save under the base)");
-
+                var target = ctx.Arguments.Count == 0 ? null : string.Join(' ', ctx.Arguments);
+                Render(ctx.Renderer, sessionCommands.SwitchWorkingDirectory(target));
                 return Task.FromResult(CommandOutcome.Continue);
             },
             word => Array.Empty<string>()));
@@ -621,17 +544,23 @@ public static class CommandLibrary
         ctx.Renderer.Table("Saved sessions", ["Id", "Updated", "Messages", "Compacted", "First prompt"], rows);
     }
 
-    /// <summary>Persists the session after a command that mutates persisted state.</summary>
-    private static void PersistSession(CommandContext ctx)
+    /// <summary>Renders a shared command result through the console renderer.</summary>
+    private static void Render(IRenderer renderer, CommandResult result)
     {
-        try
+        foreach (var notice in result.Notices)
         {
-            ctx.Runtime.SaveSession();
+            switch (notice.Kind)
+            {
+                case CommandNoticeKind.Success: renderer.Success(notice.Text); break;
+                case CommandNoticeKind.Warning: renderer.Warn(notice.Text); break;
+                case CommandNoticeKind.Error: renderer.Error(notice.Text); break;
+                default: renderer.Info(notice.Text); break;
+            }
         }
-        catch (Exception ex) when (ex is System.IO.IOException or System.UnauthorizedAccessException)
-        {
-            ctx.Renderer.Warn($"Could not save the session: {ex.Message}");
-        }
+
+        if (result.Details is { } details)
+            foreach (var line in details)
+                renderer.WriteLine("  " + line);
     }
 
     private static string DescribeKeySource(CredentialReport report) => report.Source switch

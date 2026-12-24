@@ -32,6 +32,9 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
 
     /// <summary>Owns the session sidebar data and session lifecycle helpers.</summary>
     private readonly SessionSidebarController _sessions;
+
+    /// <summary>Executes the commands shared with the CLI; null for the startup-error VM.</summary>
+    private readonly SessionCommandService? _commands;
     private bool _disposed;
     private TaskCompletionSource<CommandApprovalResult>? _approvalTcs;
     private TaskCompletionSource<QuestionResult>? _questionTcs;
@@ -189,6 +192,7 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
         _retryNotices = new RetryNoticeController(Items);
         _subagentPanel = new SubagentPanelController(Items, () => _service, () => IsBusy, RefreshStatus);
         _sessions = new SessionSidebarController(() => _service);
+        _commands = service is null ? null : new SessionCommandService(service.Runtime);
         _todoPanel = new TodoPanelController(Items, () => _service, ApplyTodoSummary, _sessions.SaveQuietly);
     }
 
@@ -578,16 +582,15 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
     [RelayCommand]
     private void NewSession()
     {
+        if (_commands is null) return;
+
         // Persist first so the previous conversation stays resumable.
-        var savedId = _sessions.StartNew();
+        var result = _commands.StartNewSession();
         Items.Clear();
         _sessions.ChangedFiles.Clear();
         _stream.Reset();
         ShowHero = true;
-        Items.Add(new SystemMessageItem(savedId is null
-            ? "Started a new session."
-            : $"Started a new session. Previous conversation saved as {savedId}.",
-            SystemNoticeKind.Success));
+        ShowResult(result);
         RefreshSessionList();
 
         // The new session starts with its own (empty) plan.
@@ -619,6 +622,22 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
     /// Replays a loaded session. Newer sessions carry a display transcript captured from the
     /// live turn (thinking blocks, tool cards, timings); older sessions fall back to messages.
     /// </summary>
+    /// <summary>Renders a shared command result as chat notices.</summary>
+    private void ShowResult(CommandResult result)
+    {
+        foreach (var notice in result.Notices)
+            Items.Add(new SystemMessageItem(notice.Text, notice.Kind switch
+            {
+                CommandNoticeKind.Success => SystemNoticeKind.Success,
+                CommandNoticeKind.Warning => SystemNoticeKind.Warning,
+                CommandNoticeKind.Error => SystemNoticeKind.Error,
+                _ => SystemNoticeKind.Info,
+            }));
+
+        if (result.Details is { Count: > 0 } details)
+            Items.Add(new SystemMessageItem(string.Join("\n", details.Select(d => "  " + d)), SystemNoticeKind.Info));
+    }
+
     private void LoadSession(SessionManager session)
     {
         var rows = session.Transcript.Count > 0
@@ -635,42 +654,26 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
     [RelayCommand]
     private void SelectModel(ModelRow? row)
     {
-        if (_service is null || row is null) return;
-        if (_service.TrySelectModel(row.Ref, out var error))
-        {
-            Items.Add(new SystemMessageItem($"Switched to {_service.ModelDisplayName} ({_service.ModelRef})",
-                SystemNoticeKind.Success));
-            if (_service.LastConfigWriteError is { } writeError)
-                Items.Add(new SystemMessageItem(writeError, SystemNoticeKind.Warning));
-            RefreshModelList();
-            RefreshStatus();
-        }
-        else
-        {
-            Items.Add(new SystemMessageItem(error ?? "Unknown model.", SystemNoticeKind.Error));
-        }
+        if (_commands is null || row is null) return;
+
+        var result = _commands.SelectModel(row.Ref);
+        ShowResult(result);
+        if (!result.Performed)
+            return;
+
+        RefreshModelList();
+        RefreshStatus();
     }
 
     [RelayCommand]
     private void SetThinking(string? level)
     {
-        if (_service is null || level is null) return;
+        if (_commands is null || level is null) return;
 
-        try
-        {
-            _service.SetThinking(level);
-        }
-        catch (ArgumentOutOfRangeException ex)
-        {
-            Items.Add(new SystemMessageItem(ex.Message, SystemNoticeKind.Error));
-            return;
-        }
-
-        Items.Add(new SystemMessageItem($"Thinking effort: {_service.ThinkingEffort ?? "off"}",
-            SystemNoticeKind.Success));
-        if (_service.LastConfigWriteError is { } writeError)
-            Items.Add(new SystemMessageItem(writeError, SystemNoticeKind.Warning));
-        RefreshStatus();
+        var result = _commands.SetThinking(level);
+        ShowResult(result);
+        if (result.Performed)
+            RefreshStatus();
     }
 
     [RelayCommand]
@@ -689,9 +692,11 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
             return;
         }
 
+        if (_commands is null) return;
+
         if (_service.Runtime.Session.CompressedHistory.Count == 0)
         {
-            Items.Add(new SystemMessageItem("Nothing to compact.", SystemNoticeKind.Info));
+            ShowResult(await _commands.CompactAsync(focus));
             return;
         }
 
@@ -702,29 +707,10 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
 
         try
         {
-            var report = await _service.CompactAsync(focus);
-            if (!report.Performed)
-            {
-                Items.Add(new SystemMessageItem(
-                    "Nothing to compact yet; the current tail already covers the conversation.",
-                    SystemNoticeKind.Info));
+            var result = await _commands.CompactAsync(focus);
+            ShowResult(result);
+            if (!result.Performed)
                 return;
-            }
-
-            Items.Add(new SystemMessageItem(
-                $"Compacted {report.MessagesBefore} → {report.MessagesAfter}, saved ~{report.TokensSaved:N0} tokens",
-                SystemNoticeKind.Success));
-
-            // Persist the checkpoint now, not just at the next turn.
-            try
-            {
-                _service.SaveSession();
-            }
-            catch (Exception ex) when (ex is System.IO.IOException or System.UnauthorizedAccessException)
-            {
-                Items.Add(new SystemMessageItem(
-                    $"Could not save the session: {ex.Message}", SystemNoticeKind.Warning));
-            }
 
             RefreshStatus();
             RefreshSessionList();
@@ -744,28 +730,16 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
     [RelayCommand]
     private void Undo()
     {
-        if (_service is null) return;
-        if (!_service.CanUndo)
-        {
-            Items.Add(new SystemMessageItem("Nothing to undo.", SystemNoticeKind.Info));
-            return;
-        }
-        var restored = _service.Undo();
-        Items.Add(new SystemMessageItem(
-            restored.Count == 0 ? "Nothing to undo." : $"Reverted {restored.Count} file(s):\n" + string.Join("\n", restored),
-            SystemNoticeKind.Success));
+        if (_commands is null) return;
+        ShowResult(_commands.Undo());
         RefreshChangedFiles();
     }
 
     [RelayCommand]
     private void ReloadInstructions()
     {
-        if (_service is null) return;
-        var report = _service.ReloadInstructions();
-        Items.Add(new SystemMessageItem(report.Found
-            ? $"Instructions reloaded: {report.FileCount} AGENTS.md, {report.Characters:N0} chars"
-            : "No AGENTS.md found — environment block only",
-            SystemNoticeKind.Success));
+        if (_commands is null) return;
+        ShowResult(_commands.ReloadInstructions());
     }
 
     [RelayCommand]
@@ -953,7 +927,7 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
 
     private void SwitchWorkingDirectory(string? path)
     {
-        if (_service is null) return;
+        if (_commands is null) return;
 
         if (IsBusy)
         {
@@ -963,25 +937,10 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
             return;
         }
 
-        if (string.IsNullOrWhiteSpace(path))
-        {
-            Items.Add(new SystemMessageItem(
-                $"Working directory: {_service.WorkingDirectory}\nBase workspace: {_service.BaseWorkspace}",
-                SystemNoticeKind.Info));
-            return;
-        }
-
-        if (!_service.TrySwitchWorkingDirectory(path, out var error))
-        {
-            Items.Add(new SystemMessageItem(error ?? $"Could not switch to '{path}'.", SystemNoticeKind.Error));
-            return;
-        }
-
-        var outside = !_service.Runtime.Workspace.IsWithinBase(_service.WorkingDirectory);
-        Items.Add(new SystemMessageItem(
-            $"Working directory: {_service.WorkingDirectory}" +
-            (outside ? " (outside the base workspace - sessions still save under the base)" : ""),
-            SystemNoticeKind.Success));
+        var result = _commands.SwitchWorkingDirectory(path);
+        ShowResult(result);
+        if (result.Performed)
+            RefreshStatus();
     }
 
     /// <summary>
