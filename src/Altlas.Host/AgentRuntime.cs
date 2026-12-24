@@ -23,6 +23,7 @@ public sealed class AgentRuntime : IDisposable
     private readonly SubagentFactory _subagentFactory;
     private readonly LocalMcpServerManager _mcpServers;
     private readonly IList<ITool> _builtInTools;
+    private readonly RuntimeConfigStore _configStore;
     private AgentEngine? _engine;
     private bool _resetAgentSession;
     private readonly Action<RetryInfo>? _onRetry;
@@ -51,6 +52,7 @@ public sealed class AgentRuntime : IDisposable
     {
         Config = config;
         ConfigLocation = configLocation;
+        _configStore = new RuntimeConfigStore(configLocation.Path);
         Credentials = credentials;
         Workspace = new WorkspaceContext(workingDirectory);
         _toolObserver = toolObserver;
@@ -241,7 +243,7 @@ public sealed class AgentRuntime : IDisposable
     /// Error from the last attempt to write a runtime choice back to the config file,
     /// or null when the write succeeded. The choice is still applied when this is set.
     /// </summary>
-    public string? LastConfigWriteError { get; private set; }
+    public string? LastConfigWriteError => _configStore.LastError;
 
     /// <summary>
     /// When false, reasoning content is not streamed to the UI. Some providers emit
@@ -322,7 +324,7 @@ public sealed class AgentRuntime : IDisposable
 
         // Persist the choice so the next launch opens the same model.
         Config.DefaultModel = _models.ModelRef;
-        Persist(path => ConfigWriter.SaveDefaultModel(path, _models.ProviderId, Model.Id));
+        _configStore.SaveDefaultModel(_models.ProviderId, Model.Id);
 
         // A new context window means a new compression budget for the same history.
         // Carry the compaction checkpoint over so switching models does not throw away
@@ -364,8 +366,7 @@ public sealed class AgentRuntime : IDisposable
 
         // Keep the model entry in sync so BuildEngine (model switch) reuses the level.
         Model.ThinkingEffort = Engine.ThinkingEffort;
-        Persist(path => ConfigWriter.SaveThinkingEffort(
-            path, _models.ProviderId, Model.Id, Model.ThinkingEffort));
+        _configStore.SaveThinkingEffort(_models.ProviderId, Model.Id, Model.ThinkingEffort);
 
         error = null;
         return true;
@@ -591,29 +592,6 @@ public sealed class AgentRuntime : IDisposable
         AgentInstructions.Compose(WorkingDirectory, _subagentFactory.BuildDelegationInstructions());
 
     private string ResolvePath(string path) => Workspace.Resolve(path);
-
-    /// <summary>
-    /// Runs a config-file write, keeping the failure out of the caller's way: the
-    /// selection is applied in memory regardless, and the error is surfaced separately.
-    /// </summary>
-    private void Persist(Action<string> write)
-    {
-        try
-        {
-            write(ConfigLocation.Path);
-            LastConfigWriteError = null;
-            Log.Debug("config", $"Config updated at '{ConfigLocation.Path}'");
-        }
-        catch (Exception ex) when (ex is System.IO.IOException
-            or System.UnauthorizedAccessException
-            or System.Text.Json.JsonException
-            or InvalidOperationException)
-        {
-            // The change is applied in memory; the file just will not remember it.
-            LastConfigWriteError = $"Could not update '{ConfigLocation.Path}': {ex.Message}";
-            Log.Warning("config", $"Could not write '{ConfigLocation.Path}'; the change applies only to this run", ex);
-        }
-    }
 
     public void Dispose()
     {
