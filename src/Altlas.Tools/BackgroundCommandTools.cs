@@ -18,6 +18,8 @@ public sealed class StartBackgroundCommandTool : ToolBase
         _manager = manager;
     }
 
+    public override ToolCapabilities Capabilities { get; } = new() { RunsCommand = true };
+
     [Description("Start a command in the background and return a task id.")]
     public string StartBackground(
         [Description("Command to run in the background.")] string command)
@@ -185,6 +187,8 @@ public sealed class KillBackgroundCommandTool : ToolBase
     {
         _manager = manager;
     }
+
+    public override ToolCapabilities Capabilities { get; } = new() { ChangesProcesses = true };
 
     [Description("Kill a running background command and its process tree.")]
     public string Kill(

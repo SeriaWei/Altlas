@@ -25,6 +25,8 @@ public sealed class FilePatchTool : ToolBase
 
     public FilePatchTool(string workingDirectory) : this(new WorkspaceContext(workingDirectory)) { }
 
+    public override ToolCapabilities Capabilities { get; } = new() { MutatesFiles = true };
+
     [Description("Replace a 1-based, inclusive range of lines with new content - for rewriting a whole known block of lines (e.g., a full function). Prefer EditFile for smaller edits; line numbers must reflect the current file and drift after any insertion or deletion.")]
     public Task<string> Patch(
         [Description("File path, relative to the working directory or absolute.")] string path,

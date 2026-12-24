@@ -44,7 +44,7 @@ public sealed class ToolCallLogger : DelegatingAIFunction
 
         if (_guard is not null)
         {
-            var denial = await _guard.BeforeInvokeAsync(_tool.Name, callSummary, arguments, ct);
+            var denial = await _guard.BeforeInvokeAsync(_tool, callSummary, arguments, ct);
             if (denial is not null)
             {
                 sw.Stop();

@@ -7,12 +7,17 @@ using Xunit;
 namespace Altlas.Tests;
 
 /// <summary>
-/// Tool classification and the guard that snapshots files before they are touched.
-/// File tools run without confirmation, so these tests focus on classification, observer
-/// notification and reversibility.
+/// Tool classification (now declared by each tool through <see cref="ITool.Capabilities"/>
+/// instead of a central name table) and the guard that snapshots files before they are
+/// touched. File tools run without confirmation, so these tests focus on classification,
+/// observer notification and reversibility.
 /// </summary>
-public class ToolPolicyTests
+public class ToolCapabilityTests
 {
+    private static readonly IReadOnlyDictionary<string, ITool> Tools =
+        ToolRegistry.CreateTools(Path.GetTempPath())
+            .ToDictionary(tool => tool.Name, StringComparer.OrdinalIgnoreCase);
+
     [Theory]
     [InlineData("WriteFile", true)]
     [InlineData("EditFile", true)]
@@ -27,16 +32,40 @@ public class ToolPolicyTests
     [InlineData("WebFetch", false)]
     [InlineData("GetBackgroundCommandOutput", false)]
     [InlineData("ListBackgroundCommands", false)]
-    public void Policy_ClassifiesMutatingTools(string tool, bool expected)
+    public void Capabilities_ClassifyMutatingTools(string tool, bool expected)
     {
-        Assert.Equal(expected, ToolPolicy.IsMutating(tool));
+        Assert.Equal(expected, Tools[tool].Capabilities.IsMutating);
+    }
+
+    [Theory]
+    [InlineData("WriteFile")]
+    [InlineData("EditFile")]
+    [InlineData("FilePatch")]
+    public void Capabilities_FileToolsAreSnapshotted(string tool)
+    {
+        Assert.True(Tools[tool].Capabilities.MutatesFiles);
+    }
+
+    [Theory]
+    [InlineData("ExecuteCommand")]
+    [InlineData("StartBackgroundCommand")]
+    public void Capabilities_CommandToolsAreConfirmed(string tool)
+    {
+        Assert.True(Tools[tool].Capabilities.RunsCommand);
+    }
+
+    [Theory]
+    [InlineData("TodoWrite")]
+    [InlineData("TodoList")]
+    public void Capabilities_TodoToolsAreMarked(string tool)
+    {
+        Assert.True(Tools[tool].Capabilities.IsTodoList);
     }
 
     [Fact]
-    public void Policy_ExposesTheMutatingSet()
+    public void Capabilities_ReadOnlyToolsCarryNoFlags()
     {
-        Assert.Contains("ExecuteCommand", ToolPolicy.MutatingTools);
-        Assert.Equal(6, ToolPolicy.MutatingTools.Count);
+        Assert.False(Tools["ReadFile"].Capabilities.IsMutating);
     }
 }
 
@@ -49,7 +78,7 @@ public class ToolGuardTests
         var observer = new RecordingObserver();
         guard.AddObserver(observer);
 
-        await guard.BeforeInvokeAsync("Glob", "**/*.cs", new AIFunctionArguments { ["pattern"] = "**/*.cs" });
+        await guard.BeforeInvokeAsync(new FakeTool("Glob"), "**/*.cs", new AIFunctionArguments { ["pattern"] = "**/*.cs" });
 
         Assert.Single(observer.Calls);
         Assert.Equal("Glob", observer.Calls[0].ToolName);
@@ -68,7 +97,7 @@ public class ToolGuardTests
         var observer = new RecordingObserver();
         guard.AddObserver(observer);
 
-        await guard.BeforeInvokeAsync("Glob", "*", new AIFunctionArguments { ["pattern"] = "*" });
+        await guard.BeforeInvokeAsync(new FakeTool("Glob"), "*", new AIFunctionArguments { ["pattern"] = "*" });
         guard.AfterInvoke("Glob", "a.cs", "a.cs", TimeSpan.FromMilliseconds(5), ToolOutcome.Success);
 
         Assert.Single(observer.Results);
@@ -87,7 +116,7 @@ public class ToolGuardTests
         var guard = new ToolGuard(snapshots, pathResolver: _ => path);
 
         await guard.BeforeInvokeAsync(
-            "WriteFile",
+            new FakeTool("WriteFile", new ToolCapabilities { MutatesFiles = true }),
             "target.txt",
             new AIFunctionArguments { ["path"] = "target.txt", ["content"] = "changed" });
 
@@ -105,7 +134,7 @@ public class ToolGuardTests
         var snapshots = new FileSnapshotStore();
         var guard = new ToolGuard(snapshots);
 
-        await guard.BeforeInvokeAsync("Glob", "*", new AIFunctionArguments { ["pattern"] = "*" });
+        await guard.BeforeInvokeAsync(new FakeTool("Glob"), "*", new AIFunctionArguments { ["pattern"] = "*" });
 
         Assert.False(snapshots.CanUndo);
     }

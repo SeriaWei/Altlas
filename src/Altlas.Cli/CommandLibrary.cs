@@ -284,7 +284,7 @@ public static class CommandLibrary
                         mcpTools.TryGetValue(tool.Name, out var mcpTool)
                             ? $"MCP ({mcpTool.ServerName})"
                             : "Built-in",
-                        ToolPolicy.IsMutating(tool.Name) ? "yes" : "no",
+                        tool.Capabilities.IsMutating ? "yes" : "no",
                         Truncate(tool.Description, 60),
                     })
                     .ToList<IReadOnlyList<string>>();

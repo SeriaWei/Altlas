@@ -63,12 +63,13 @@ public sealed class ToolGuard
     /// return to the model without running the tool.
     /// </returns>
     public async Task<string?> BeforeInvokeAsync(
-        string toolName,
+        ITool tool,
         string summary,
         AIFunctionArguments? arguments,
         CancellationToken ct = default)
     {
         var dictionary = ToDictionary(arguments);
+        var toolName = tool.Name;
 
         // Tool traffic is the thing that most often goes wrong, so the request is logged at
         // Debug level with full arguments — the summary is truncated for display.
@@ -77,13 +78,13 @@ public sealed class ToolGuard
         foreach (var observer in _observers)
             observer.OnCall(new ToolCallInfo(toolName, summary, dictionary));
 
-        var denial = await CheckCommandAsync(toolName, dictionary, ct);
+        var denial = await CheckCommandAsync(tool, dictionary, ct);
         if (denial is not null)
             return denial;
 
-        if (_snapshots is not null)
+        if (_snapshots is not null && tool.Capabilities.MutatesFiles)
         {
-            foreach (var path in ToolPolicy.ExtractPaths(arguments))
+            foreach (var path in ToolArguments.ExtractPaths(arguments))
             {
                 var resolved = Resolve(path);
                 _snapshots.Capture(resolved);
@@ -99,18 +100,17 @@ public sealed class ToolGuard
     /// confirmation when the command may write or delete outside the workspace.
     /// </summary>
     private async Task<string?> CheckCommandAsync(
-        string toolName,
+        ITool tool,
         IReadOnlyDictionary<string, object?> dictionary,
         CancellationToken ct)
     {
         if (_workspace is null)
             return null;
 
-        if (!toolName.Equals("ExecuteCommand", StringComparison.OrdinalIgnoreCase) &&
-            !toolName.Equals("StartBackgroundCommand", StringComparison.OrdinalIgnoreCase))
-        {
+        if (!tool.Capabilities.RunsCommand)
             return null;
-        }
+
+        var toolName = tool.Name;
 
         if (!dictionary.TryGetValue("command", out var raw) ||
             ToolArguments.AsString(raw) is not { Length: > 0 } command)

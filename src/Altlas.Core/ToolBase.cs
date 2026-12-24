@@ -49,6 +49,9 @@ public abstract class ToolBase : ITool
     public virtual ToolProgressSpec? Progress => null;
 
     /// <inheritdoc/>
+    public virtual ToolCapabilities Capabilities => ToolCapabilities.ReadOnly;
+
+    /// <inheritdoc/>
     public ValueTask<object?> ExecuteAsync(ToolInvocation invocation, CancellationToken ct = default)
     {
         var token = invocation.CancellationToken == default ? ct : invocation.CancellationToken;

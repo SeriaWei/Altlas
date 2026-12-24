@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.Extensions.AI;
 
 namespace Altlas.Core;
 
@@ -60,4 +61,28 @@ public static class ToolArguments
     /// <summary>Reads a named integer parameter.</summary>
     public static int? GetInt(IReadOnlyDictionary<string, object?> arguments, string key) =>
         arguments.TryGetValue(key, out var value) ? AsInt(value) : null;
+
+    /// <summary>
+    /// Extracts candidate file paths from a tool invocation. File tools name their target
+    /// with a <c>path</c> parameter; values may arrive as raw JSON, so unwrap them with
+    /// <see cref="AsString"/>.
+    /// </summary>
+    public static IReadOnlyList<string> ExtractPaths(AIFunctionArguments? arguments)
+    {
+        if (arguments is null)
+            return Array.Empty<string>();
+
+        var paths = new List<string>();
+
+        foreach (var (key, value) in arguments)
+        {
+            if (!key.Equals("path", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (AsString(value) is { Length: > 0 } text)
+                paths.Add(text);
+        }
+
+        return paths;
+    }
 }

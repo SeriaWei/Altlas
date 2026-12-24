@@ -29,6 +29,8 @@ public sealed class ExecuteCommandTool : ToolBase
 
     public ExecuteCommandTool(string workingDirectory) : this(new WorkspaceContext(workingDirectory)) { }
 
+    public override ToolCapabilities Capabilities { get; } = new() { RunsCommand = true };
+
     [Description("Run a shell command and return stdout/stderr.")]
     public async Task<string> Execute(
         [Description("Command to run (PowerShell on Windows, bash elsewhere). Use StartBackgroundCommand for long-running work.")] string command,

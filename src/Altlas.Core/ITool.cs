@@ -22,6 +22,12 @@ public interface ITool
     JsonElement JsonSchema { get; }
 
     /// <summary>
+    /// Behavioural metadata the invocation pipeline acts on (file snapshots, command
+    /// confirmation, todo-list refresh). Defaults to <see cref="ToolCapabilities.ReadOnly"/>.
+    /// </summary>
+    ToolCapabilities Capabilities => ToolCapabilities.ReadOnly;
+
+    /// <summary>
     /// Formats the invocation for display (console, GUI, session transcript) before the
     /// tool executes. Returns a one-line argument summary without the tool name; an empty
     /// string means "show the bare tool name". Implementations must tolerate missing,

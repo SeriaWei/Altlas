@@ -24,6 +24,8 @@ public abstract class TodoToolBase : ToolBase
         _list = list;
     }
 
+    public override ToolCapabilities Capabilities { get; } = new() { IsTodoList = true };
+
     /// <summary>The todo list of the session that is open right now.</summary>
     protected TodoList List => _list();
 

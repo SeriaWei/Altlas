@@ -18,6 +18,8 @@ public sealed class WriteFileTool : ToolBase
 
     public WriteFileTool(string workingDirectory) : this(new WorkspaceContext(workingDirectory)) { }
 
+    public override ToolCapabilities Capabilities { get; } = new() { MutatesFiles = true };
+
     [Description("Write a file, creating parent directories as needed.")]
     public Task<string> Write(
         [Description("File path, relative to the working directory or absolute.")] string path,

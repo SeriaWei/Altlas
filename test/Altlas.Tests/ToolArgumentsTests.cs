@@ -89,7 +89,7 @@ public class ToolArgumentsTests
             ["content"] = Json("hello"),
         };
 
-        var paths = ToolPolicy.ExtractPaths(arguments);
+        var paths = ToolArguments.ExtractPaths(arguments);
 
         Assert.Single(paths);
         Assert.Equal("src/a.cs", paths[0]);
@@ -104,6 +104,6 @@ public class ToolArgumentsTests
             ["command"] = Json("ls"),
         };
 
-        Assert.Empty(ToolPolicy.ExtractPaths(arguments));
+        Assert.Empty(ToolArguments.ExtractPaths(arguments));
     }
 }

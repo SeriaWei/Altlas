@@ -27,6 +27,8 @@ public sealed class EditFileTool : ToolBase
 
     public EditFileTool(string workingDirectory) : this(new WorkspaceContext(workingDirectory)) { }
 
+    public override ToolCapabilities Capabilities { get; } = new() { MutatesFiles = true };
+
     [Description("Replace an exact string in a file - the preferred way to make a targeted edit. Matching is by content, not line numbers, so earlier edits never invalidate it. Line endings are matched leniently: CRLF and LF are equivalent. Use FilePatch instead to rewrite a whole known range of lines.")]
     public Task<string> Edit(
         [Description("File path, relative to the working directory or absolute.")] string path,
