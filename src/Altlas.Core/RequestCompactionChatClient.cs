@@ -31,6 +31,7 @@ public sealed class RequestCompactionChatClient : DelegatingChatClient
 
     private readonly SessionManager _session;
     private readonly IChatClient _summarizer;
+    private readonly ContextCompactor _compactor;
     private readonly object _gate = new();
 
     private string? _rollingSummary;
@@ -52,6 +53,7 @@ public sealed class RequestCompactionChatClient : DelegatingChatClient
     {
         _session = session ?? throw new ArgumentNullException(nameof(session));
         _summarizer = summarizer ?? throw new ArgumentNullException(nameof(summarizer));
+        _compactor = new ContextCompactor(session.TokenCounter, session.MaxContextTokens);
     }
 
     /// <summary>
@@ -147,8 +149,8 @@ public sealed class RequestCompactionChatClient : DelegatingChatClient
             covered = _coveredCount;
         }
 
-        var keepBudget = _session.CalculateKeepBudget();
-        var cut = SessionManager.FindSafeCut(list, covered, keepBudget, _session.TokenCounter);
+        var keepBudget = _compactor.CalculateKeepBudget();
+        var cut = ContextCompactor.FindSafeCut(list, covered, keepBudget, _session.TokenCounter);
 
         if (cut > covered)
         {
@@ -158,10 +160,10 @@ public sealed class RequestCompactionChatClient : DelegatingChatClient
 
             try
             {
-                var summary = await _session
+                var summary = await _compactor
                     .SummarizeAsync(_summarizer, rolling, toSummarize, focus: null, ct)
                     .ConfigureAwait(false);
-                summary = _session.ValidateSummary(summary);
+                summary = _compactor.ValidateSummary(summary);
 
                 lock (_gate)
                 {
