@@ -489,6 +489,17 @@
         <!-- Composer -->
         <Border Grid.Row="1" Background="{DynamicResource Brush.Bg}" Padding="24,12,24,16">
           <StackPanel MaxWidth="920" Spacing="8">
+            <!-- Live turn indicator: a small spinner above the input while a turn runs -->
+            <StackPanel Orientation="Horizontal" Spacing="8" Margin="10,0,0,0"
+                        IsVisible="{Binding IsBusy}" VerticalAlignment="Center">
+              <TextBlock Text="{Binding BusyGlyph}" FontFamily="{DynamicResource Font.Mono}"
+                         FontSize="13" Foreground="{DynamicResource Brush.Accent}"
+                         VerticalAlignment="Center" />
+              <TextBlock Text="Altlas is working…" FontSize="11.5"
+                         Foreground="{DynamicResource Brush.TextMuted}"
+                         VerticalAlignment="Center" />
+            </StackPanel>
+
             <Grid RowDefinitions="Auto,Auto">
 
               <!-- Slash-command popup: floats above the input box whenever it is visible -->

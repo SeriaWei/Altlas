@@ -34,6 +34,10 @@ public sealed class Repl : IDisposable
     private volatile bool _exitRequested;
     private bool _disposed;
 
+    // Advances the spinner glyph of the live status line; the prompt repaints several times a
+    // second, so incrementing it on each status read animates the icon above the input box.
+    private int _spinnerFrame;
+
     // Background subagent notification plumbing. Completions and mid-run help requests
     // are queued by the manager's events (fired on worker threads) and drained on the
     // main loop thread, so nothing is printed from a non-main thread and the prompt can
@@ -631,6 +635,7 @@ public sealed class Repl : IDisposable
     /// </summary>
     private string BuildRunningSuffix()
     {
+        var turnActive = _turnTask is not null;
         var runningSubs = _runtime.Subagents.List()
             .Where(t => t.State is SubagentState.Queued or SubagentState.Running)
             .ToList();
@@ -638,10 +643,20 @@ public sealed class Repl : IDisposable
         var todos = TodoDisplay.Live(_runtime.Session.Todos.Snapshot);
         var queued = _queuedInputs.Count;
 
-        if (runningSubs.Count == 0 && runningCmds.Count == 0 && todos is null && queued == 0)
+        if (!turnActive && runningSubs.Count == 0 && runningCmds.Count == 0 && todos is null && queued == 0)
             return string.Empty;
 
-        var parts = new List<string>(5);
+        var parts = new List<string>(6);
+        var icon = _renderer.Theme.BusyIcon;
+
+        if (turnActive)
+        {
+            var frames = _renderer.Theme.BusyFrames;
+            _spinnerFrame = (_spinnerFrame + 1) % frames.Count;
+            icon = frames[_spinnerFrame] + " ";
+            parts.Add("working");
+        }
+
         if (runningSubs.Count > 0) parts.Add($"sub:{runningSubs.Count}");
         if (runningCmds.Count > 0) parts.Add($"cmd:{runningCmds.Count}");
 
@@ -655,7 +670,7 @@ public sealed class Repl : IDisposable
         if (queued > 0)
             parts.Add($"queued:{queued}");
 
-        return $"{_renderer.Theme.BusyIcon}{string.Join(_renderer.Theme.StatusSeparator, parts)}";
+        return $"{icon}{string.Join(_renderer.Theme.StatusSeparator, parts)}";
     }
 
     private static TimeSpan? LongestElapsed(List<SubagentTask> subs, IReadOnlyList<BackgroundCommand> cmds)

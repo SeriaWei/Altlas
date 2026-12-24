@@ -139,6 +139,15 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
     [NotifyPropertyChangedFor(nameof(IsIdle))]
     private bool _isBusy;
 
+    // Live turn indicator: a braille spinner cycled above the composer while a turn runs,
+    // so a long model wait still looks alive.
+    private static readonly string[] BusyFrames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    private DispatcherTimer? _busySpinner;
+    private int _busyFrame;
+
+    [ObservableProperty]
+    private string _busyGlyph = BusyFrames[0];
+
     [ObservableProperty]
     private bool _sidebarOpen = true;
 
@@ -277,6 +286,32 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
         var report = AgentsMdLoader.LoadReport(s.WorkingDirectory);
         ReadySummary = $"{s.ModelDisplayName} · {s.ModelRef} · " +
             (report.Found ? $"{report.FileCount} AGENTS.md" : "no AGENTS.md");
+    }
+
+    /// <summary>Runs the spinner only while a turn (or a compaction) is active.</summary>
+    partial void OnIsBusyChanged(bool value)
+    {
+        if (value)
+        {
+            _busySpinner ??= CreateBusySpinner();
+            _busySpinner.Start();
+            return;
+        }
+
+        _busySpinner?.Stop();
+        _busyFrame = 0;
+        BusyGlyph = BusyFrames[0];
+    }
+
+    private DispatcherTimer CreateBusySpinner()
+    {
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(90) };
+        timer.Tick += (_, _) =>
+        {
+            _busyFrame = (_busyFrame + 1) % BusyFrames.Length;
+            BusyGlyph = BusyFrames[_busyFrame];
+        };
+        return timer;
     }
 
     // --------------------------------------------------------------- streaming
@@ -1801,6 +1836,7 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
         CloseQuestions(FailedQuestion("The application is closing."));
         _flushTimer?.Stop();
         _statusTimer?.Stop();
+        _busySpinner?.Stop();
         FinishRetryCountdown();
 
         foreach (var id in _subagentLiveHandlers.Keys.ToList())

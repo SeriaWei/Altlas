@@ -29,6 +29,13 @@ public sealed class Theme
     public string Accent => Unicode ? "⚡ " : "* ";
     /// <summary>Prefix of the live indicator shown at the prompt while background work runs.</summary>
     public string BusyIcon => Unicode ? "⏳ " : "* ";
+    /// <summary>
+    /// Frames of the small animated spinner shown above the input box while a turn is running.
+    /// The live prompt repaints several times a second, so cycling the frame animates it.
+    /// </summary>
+    public IReadOnlyList<string> BusyFrames => Unicode ? UnicodeBusyFrames : AsciiBusyFrames;
+    private static readonly string[] UnicodeBusyFrames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    private static readonly string[] AsciiBusyFrames = ["|", "/", "-", "\\"];
     /// <summary>Prefix of the live line that counts a streaming edit's received lines.</summary>
     public string ProgressIcon => Unicode ? "✎ " : "* ";
     /// <summary>Separator between the parts of the live busy indicator.</summary>
