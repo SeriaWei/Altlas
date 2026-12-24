@@ -20,6 +20,7 @@ public sealed class AgentRuntime : IDisposable
     private readonly ModelManager _models;
     private readonly FileSnapshotStore _snapshots;
     private readonly SessionStore _store;
+    private readonly SessionCoordinator _sessions;
     private readonly SubagentFactory _subagentFactory;
     private readonly RuntimeToolSet? _toolSet;
     private readonly RuntimeConfigStore _configStore;
@@ -110,6 +111,7 @@ public sealed class AgentRuntime : IDisposable
             _toolSet = new RuntimeToolSet(builtInTools, mcpServers);
             _snapshots = new FileSnapshotStore();
             _store = store ?? new SessionStore(workspaceDirectory: Workspace.BaseWorkspace);
+            _sessions = new SessionCoordinator(_store, Workspace.BaseWorkspace);
 
             // Every file a mutating tool touches is snapshotted so /undo can restore it.
             // Shell commands that the heuristic sandbox flags wait for user confirmation.
@@ -124,7 +126,7 @@ public sealed class AgentRuntime : IDisposable
             // leaves the tool traffic it already produced on disk.
             _transcriptObserver.OnToolResultRecorded = TryCheckpoint;
 
-            SessionId = string.IsNullOrWhiteSpace(sessionId) ? StartSessionId() : AdoptSessionId(sessionId);
+            _sessions.Adopt(sessionId);
             Instructions = ComposeInstructions();
             BuildEngine();
 
@@ -219,7 +221,7 @@ public sealed class AgentRuntime : IDisposable
     /// it is first saved, so the log file can be named after it and a log can be matched to
     /// the session it describes by name.
     /// </summary>
-    public string? SessionId { get; private set; }
+    public string? SessionId => _sessions.SessionId;
 
     /// <summary>Current thinking effort, or null when disabled.</summary>
     public string? ThinkingEffort => Engine.ThinkingEffort;
@@ -420,28 +422,10 @@ public sealed class AgentRuntime : IDisposable
         _transcriptObserver.Session = Session;
         _snapshots.Clear();
         Workspace.FileReads?.Clear();
-        SessionId = StartSessionId();
+        _sessions.Adopt(null);
         _resetAgentSession = true;
         BuildEngine();
         return savedId;
-    }
-
-    /// <summary>
-    /// Picks the id for a session that is about to start and points the log at it, so the log
-    /// file is named after the session and the two can be matched by name.
-    /// </summary>
-    private string StartSessionId() => AdoptSessionId(SessionStore.NewSessionId());
-
-    /// <summary>
-    /// Takes <paramref name="id"/> as the current session's id and points the log at it. Used
-    /// both for a fresh session and for one the caller named, so every path ends with the log
-    /// file and the session agreeing on the same id.
-    /// </summary>
-    private static string AdoptSessionId(string id)
-    {
-        Log.UseRunId(id);
-        Log.Info("session", $"Session '{id}' started; logging to '{id}.log'");
-        return id;
     }
 
     /// <summary>
@@ -449,7 +433,7 @@ public sealed class AgentRuntime : IDisposable
     /// </summary>
     public bool ResumeSession(string id)
     {
-        var loaded = _store.LoadWithMetadata(
+        var loaded = _sessions.Load(
             id,
             Config.CompressionThreshold,
             Model.EffectiveMaxContextTokens,
@@ -462,11 +446,10 @@ public sealed class AgentRuntime : IDisposable
 
         Session = loaded.Session;
         _transcriptObserver.Session = Session;
-        SessionId = id;
 
         // The conversation just became this session again, so the log follows it: entries from
         // here on belong to 'id' and are written to that session's log file.
-        Log.UseRunId(id);
+        _sessions.Use(id);
         _snapshots.Clear();
         Workspace.FileReads?.Clear();
 
@@ -493,32 +476,7 @@ public sealed class AgentRuntime : IDisposable
     /// many times per turn, so they log at Debug instead of spamming the log with saves.
     /// </param>
     public string SaveSession(string? id = null, bool checkpoint = false)
-    {
-        var saved = _store.Save(
-            Session,
-            id ?? SessionId,
-            BaseWorkspace,
-            Workspace.CurrentDirectory,
-            checkpoint: checkpoint,
-            prune: !checkpoint);
-
-        // An explicit id overrides the one the session started with; the log follows it so
-        // the two still agree on one name.
-        if (!string.Equals(saved, SessionId, StringComparison.Ordinal))
-            Log.UseRunId(saved);
-
-        SessionId = saved;
-
-        if (checkpoint)
-            Log.Debug("runtime",
-                $"Session checkpoint '{SessionId}': {Session.OriginalHistory.Count} message(s), " +
-                $"{Session.Transcript.Count} transcript event(s)");
-        else
-            Log.Info("runtime",
-                $"Session saved as '{SessionId}': {Session.OriginalHistory.Count} message(s), " +
-                $"cwd '{Workspace.CurrentDirectory}'");
-        return saved;
-    }
+        => _sessions.Save(Session, Workspace.CurrentDirectory, id, checkpoint);
 
     /// <summary>
     /// Mid-turn persistence: called when a turn starts and after every tool result. A
