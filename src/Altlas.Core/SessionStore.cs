@@ -89,14 +89,15 @@ public sealed class SessionStore
     /// <param name="workspaceDirectory">Workspace whose sessions are stored; encoded into the default directory.</param>
     public SessionStore(string? directory = null, string? workspaceDirectory = null)
     {
-        _directory = directory ?? DefaultDirectory(workspaceDirectory);
+        _directory = directory ?? SessionPaths.DefaultDirectory(workspaceDirectory);
     }
 
     /// <summary>Absolute path of the session directory.</summary>
     public string DirectoryPath => _directory;
 
+    /// <summary>Directory that stores main conversations, partitioned by workspace.</summary>
     public static string DefaultDirectory(string? workspaceDirectory = null)
-        => BuildDirectory("sessions", workspaceDirectory);
+        => SessionPaths.DefaultDirectory(workspaceDirectory);
 
     /// <summary>
     /// Directory that stores subagent run sessions, partitioned by workspace like
@@ -104,36 +105,10 @@ public sealed class SessionStore
     /// mix with main conversations.
     /// </summary>
     public static string SubagentDirectory(string? workspaceDirectory = null)
-        => BuildDirectory("subagents", workspaceDirectory);
+        => SessionPaths.SubagentDirectory(workspaceDirectory);
 
-    private static string BuildDirectory(string category, string? workspaceDirectory)
-    {
-        var root = AltlasPaths.Category(category);
-        return workspaceDirectory is null
-            ? root
-            : Path.Combine(root, EncodeWorkspace(workspaceDirectory));
-    }
-
-    /// <summary>
-    /// Encodes a workspace path into a name safe to use as a directory name on every
-    /// platform: characters that cannot appear in a directory name are replaced with '-'.
-    /// For example <c>D:\Projects\Altlas</c> becomes <c>D--Projects-Altlas</c>.
-    /// </summary>
-    public static string EncodeWorkspace(string path)
-    {
-        var sb = new StringBuilder(path.Length);
-        foreach (var c in path)
-        {
-            sb.Append(IsDirectorySafe(c) ? c : '-');
-        }
-
-        // Trailing dots and spaces are invalid in directory names on Windows.
-        var name = sb.ToString().TrimEnd('.', ' ');
-        return string.IsNullOrEmpty(name) ? "root" : name;
-    }
-
-    private static bool IsDirectorySafe(char c) =>
-        char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-';
+    /// <summary>Encodes a workspace path into a directory-name-safe token.</summary>
+    public static string EncodeWorkspace(string path) => SessionPaths.EncodeWorkspace(path);
 
     /// <summary>
     /// Writes the session to disk and returns its id. Only what changed since the last
