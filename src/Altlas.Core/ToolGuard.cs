@@ -107,7 +107,11 @@ public sealed class ToolGuard
         if (_workspace is null)
             return null;
 
-        if (!tool.Capabilities.RunsCommand)
+        // The tool owns its safety policy: non-command tools return null, and a command
+        // tool runs the heuristic over its own arguments. Core no longer has to know which
+        // tools take a "command" parameter or how to analyze it.
+        var check = tool.AnalyzeCommand(dictionary, _workspace);
+        if (check is null || !check.RequiresConfirmation)
             return null;
 
         var toolName = tool.Name;
@@ -117,10 +121,6 @@ public sealed class ToolGuard
         {
             return null;
         }
-
-        var check = CommandSafetyAnalyzer.Analyze(command, _workspace);
-        if (!check.RequiresConfirmation)
-            return null;
 
         var request = new CommandApprovalRequest(
             toolName,

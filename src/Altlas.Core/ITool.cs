@@ -28,6 +28,16 @@ public interface ITool
     ToolCapabilities Capabilities => ToolCapabilities.ReadOnly;
 
     /// <summary>
+    /// Analyzes the call with the sandbox heuristic when this tool runs a shell command.
+    /// Returns null for any other tool. The guard asks for confirmation only when the
+    /// result says one is required, so command tools own their own safety policy instead
+    /// of Core knowing which tools take a <c>command</c> argument.
+    /// </summary>
+    CommandSafetyResult? AnalyzeCommand(
+        IReadOnlyDictionary<string, object?> arguments,
+        WorkspaceContext workspace) => null;
+
+    /// <summary>
     /// Formats the invocation for display (console, GUI, session transcript) before the
     /// tool executes. Returns a one-line argument summary without the tool name; an empty
     /// string means "show the bare tool name". Implementations must tolerate missing,

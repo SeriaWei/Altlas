@@ -52,6 +52,11 @@ public abstract class ToolBase : ITool
     public virtual ToolCapabilities Capabilities => ToolCapabilities.ReadOnly;
 
     /// <inheritdoc/>
+    public virtual CommandSafetyResult? AnalyzeCommand(
+        IReadOnlyDictionary<string, object?> arguments,
+        WorkspaceContext workspace) => null;
+
+    /// <inheritdoc/>
     public ValueTask<object?> ExecuteAsync(ToolInvocation invocation, CancellationToken ct = default)
     {
         var token = invocation.CancellationToken == default ? ct : invocation.CancellationToken;

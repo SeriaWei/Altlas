@@ -1,4 +1,5 @@
 using Altlas.Core;
+using Altlas.Tools;
 using Microsoft.Extensions.AI;
 using Xunit;
 
@@ -396,7 +397,7 @@ public class CommandApprovalGuardTests : IDisposable
         var guard = new ToolGuard(workspace: workspace, commandApproval: approval);
 
         var denied = await guard.BeforeInvokeAsync(
-            new FakeTool("ExecuteCommand", new ToolCapabilities { RunsCommand = true }),
+            FakeTool.Shell("ExecuteCommand"),
             OutsideDeleteCommand(),
             new AIFunctionArguments { ["command"] = OutsideDeleteCommand() });
 
@@ -416,7 +417,7 @@ public class CommandApprovalGuardTests : IDisposable
         var guard = new ToolGuard(workspace: workspace, commandApproval: approval);
 
         var denied = await guard.BeforeInvokeAsync(
-            new FakeTool("ExecuteCommand", new ToolCapabilities { RunsCommand = true }),
+            FakeTool.Shell("ExecuteCommand"),
             OutsideDeleteCommand(),
             new AIFunctionArguments { ["command"] = OutsideDeleteCommand() });
 
@@ -431,7 +432,7 @@ public class CommandApprovalGuardTests : IDisposable
         var guard = new ToolGuard(workspace: workspace);
 
         var denied = await guard.BeforeInvokeAsync(
-            new FakeTool("ExecuteCommand", new ToolCapabilities { RunsCommand = true }),
+            FakeTool.Shell("ExecuteCommand"),
             OutsideDeleteCommand(),
             new AIFunctionArguments { ["command"] = OutsideDeleteCommand() });
 
@@ -447,7 +448,7 @@ public class CommandApprovalGuardTests : IDisposable
         var guard = new ToolGuard(workspace: workspace, commandApproval: approval);
 
         var denied = await guard.BeforeInvokeAsync(
-            new FakeTool("StartBackgroundCommand", new ToolCapabilities { RunsCommand = true }),
+            FakeTool.Shell("StartBackgroundCommand"),
             OutsideDeleteCommand(),
             new AIFunctionArguments { ["command"] = OutsideDeleteCommand() });
 
@@ -463,7 +464,7 @@ public class CommandApprovalGuardTests : IDisposable
         var guard = new ToolGuard(workspace: workspace, commandApproval: approval);
 
         var denied = await guard.BeforeInvokeAsync(
-            new FakeTool("ExecuteCommand", new ToolCapabilities { RunsCommand = true }),
+            FakeTool.Shell("ExecuteCommand"),
             "dotnet build",
             new AIFunctionArguments { ["command"] = "dotnet build" });
 
@@ -479,13 +480,13 @@ public class CommandApprovalGuardTests : IDisposable
         var guard = new ToolGuard(workspace: workspace, commandApproval: approval);
 
         var invoked = false;
-        var inner = AIFunctionFactory.Create((string command) =>
+        var tool = FakeTool.Shell("ExecuteCommand", (_, _) =>
         {
             invoked = true;
-            return "ran";
-        }, "ExecuteCommand");
+            return ValueTask.FromResult<object?>("ran");
+        });
 
-        var logger = new ToolCallLogger(new FunctionTool(inner, new ToolCapabilities { RunsCommand = true }), guard: guard);
+        var logger = new ToolCallLogger(tool, guard: guard);
         var result = await logger.InvokeAsync(new AIFunctionArguments { ["command"] = OutsideDeleteCommand() });
 
         Assert.False(invoked);
@@ -502,13 +503,13 @@ public class CommandApprovalGuardTests : IDisposable
         var guard = new ToolGuard(workspace: workspace, commandApproval: approval);
 
         var invoked = false;
-        var inner = AIFunctionFactory.Create((string command) =>
+        var tool = FakeTool.Shell("ExecuteCommand", (_, _) =>
         {
             invoked = true;
-            return "ran";
-        }, "ExecuteCommand");
+            return ValueTask.FromResult<object?>("ran");
+        });
 
-        var logger = new ToolCallLogger(new FunctionTool(inner, new ToolCapabilities { RunsCommand = true }), guard: guard);
+        var logger = new ToolCallLogger(tool, guard: guard);
         var result = await logger.InvokeAsync(new AIFunctionArguments { ["command"] = OutsideDeleteCommand() });
 
         Assert.True(invoked);

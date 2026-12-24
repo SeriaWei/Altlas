@@ -20,6 +20,17 @@ public sealed class StartBackgroundCommandTool : ToolBase
 
     public override ToolCapabilities Capabilities { get; } = new() { RunsCommand = true };
 
+    public override CommandSafetyResult? AnalyzeCommand(
+        IReadOnlyDictionary<string, object?> arguments,
+        WorkspaceContext workspace)
+    {
+        var command = ToolArguments.AsString(
+            arguments.TryGetValue("command", out var raw) ? raw : null);
+        return string.IsNullOrWhiteSpace(command)
+            ? null
+            : CommandSafetyAnalyzer.Analyze(command, workspace);
+    }
+
     [Description("Start a command in the background and return a task id.")]
     public string StartBackground(
         [Description("Command to run in the background.")] string command)

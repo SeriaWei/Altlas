@@ -31,6 +31,17 @@ public sealed class ExecuteCommandTool : ToolBase
 
     public override ToolCapabilities Capabilities { get; } = new() { RunsCommand = true };
 
+    public override CommandSafetyResult? AnalyzeCommand(
+        IReadOnlyDictionary<string, object?> arguments,
+        WorkspaceContext workspace)
+    {
+        var command = ToolArguments.AsString(
+            arguments.TryGetValue("command", out var raw) ? raw : null);
+        return string.IsNullOrWhiteSpace(command)
+            ? null
+            : CommandSafetyAnalyzer.Analyze(command, workspace);
+    }
+
     [Description("Run a shell command and return stdout/stderr.")]
     public async Task<string> Execute(
         [Description("Command to run (PowerShell on Windows, bash elsewhere). Use StartBackgroundCommand for long-running work.")] string command,
