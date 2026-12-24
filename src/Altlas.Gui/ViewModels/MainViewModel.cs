@@ -26,6 +26,9 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
 
     /// <summary>Owns the subagent sidebar rows, live subscriptions and result delivery.</summary>
     private readonly SubagentPanelController _subagentPanel;
+
+    /// <summary>Owns the plan panel rows and the subscription to the session's todo list.</summary>
+    private readonly TodoPanelController _todoPanel;
     private bool _disposed;
     private TaskCompletionSource<CommandApprovalResult>? _approvalTcs;
     private TaskCompletionSource<QuestionResult>? _questionTcs;
@@ -57,11 +60,9 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
     public ObservableCollection<CommandRow> Commands { get; } = new();
     public ObservableCollection<string> ChangedFiles { get; } = new();
 
-    // The plan the agent is working through. Rebuilt from a snapshot on every change, so
-    // the view never sees the list mid-mutation; the source list is re-bound whenever the
-    // session (and with it the list) is replaced.
-    public ObservableCollection<TodoRow> Todos { get; } = new();
-    private TodoList? _todos;
+    // The plan the agent is working through, forwarded from the panel controller. Rebuilt
+    // from a snapshot on every change, so the view never sees the list mid-mutation.
+    public ObservableCollection<TodoRow> Todos => _todoPanel.Rows;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanSendAsync))]
@@ -182,6 +183,7 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
         _stream = new ChatStreamController(Items);
         _retryNotices = new RetryNoticeController(Items);
         _subagentPanel = new SubagentPanelController(Items, () => _service, () => IsBusy, RefreshStatus);
+        _todoPanel = new TodoPanelController(Items, () => _service, ApplyTodoSummary, TrySaveSessionQuietly);
     }
 
     /// <summary>Boots the runtime exactly like the CLI does, returning a ready VM.</summary>
@@ -1081,7 +1083,7 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
     /// </summary>
     private void ShowTodoStatus()
     {
-        var snapshot = _service?.ReadTodos() ?? TodoSnapshot.Empty;
+        var snapshot = _todoPanel.Snapshot;
 
         if (snapshot.IsEmpty)
         {
@@ -1212,7 +1214,7 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
         // change event, so a plan edited from /todo or a tool shows up immediately.
         var todos = s.ReadTodos();
         if (todos.Total != TodoCount || todos.AllCompleted != TodosAllCompleted)
-            RenderTodos(todos);
+            _todoPanel.Render(todos);
     }
 
     // ------------------------------------------------------------------ todos
@@ -1222,71 +1224,16 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
     /// startup and again whenever the session is replaced (/clear, resume), because each
     /// session owns its own plan.
     /// </summary>
-    private void BindTodos()
+    private void BindTodos() => _todoPanel.Bind();
+
+    /// <summary>Projects a plan snapshot onto the status-bar properties.</summary>
+    private void ApplyTodoSummary(TodoPanelSummary summary)
     {
-        var list = _service?.Todos;
-
-        if (!ReferenceEquals(list, _todos))
-        {
-            if (_todos is not null)
-                _todos.Changed -= OnTodosChanged;
-
-            _todos = list;
-
-            if (_todos is not null)
-                _todos.Changed += OnTodosChanged;
-        }
-
-        RenderTodos(list?.Snapshot ?? TodoSnapshot.Empty);
-    }
-
-    /// <summary>
-    /// A todo tool (or the user, through /todo) changed the plan. The event may fire on the
-    /// turn's thread, so it is marshalled like every other stream callback.
-    /// </summary>
-    private void OnTodosChanged(TodoSnapshot snapshot) => OnUi(() => RenderTodos(snapshot));
-
-    /// <summary>Rebuilds the plan panel and its status-bar summary from a snapshot.</summary>
-    private void RenderTodos(TodoSnapshot snapshot)
-    {
-        var sameShape = Todos.Count == snapshot.Items.Count;
-        if (sameShape)
-        {
-            for (var i = 0; i < snapshot.Items.Count; i++)
-            {
-                if (!string.Equals(Todos[i].Id, snapshot.Items[i].Id, StringComparison.Ordinal))
-                {
-                    sameShape = false;
-                    break;
-                }
-            }
-        }
-
-        // A status flip is the common case; updating in place keeps the panel from
-        // flickering (and losing scroll position) on every change.
-        if (sameShape)
-        {
-            for (var i = 0; i < snapshot.Items.Count; i++)
-                Todos[i].Update(snapshot.Items[i]);
-        }
-        else
-        {
-            Todos.Clear();
-            foreach (var item in snapshot.Items)
-                Todos.Add(new TodoRow(item));
-        }
-
-        TodoCount = snapshot.Total;
-        TodoSummary = TodoDisplay.Summary(snapshot);
-        TodoPercent = snapshot.Total == 0
-            ? 0
-            : (int)Math.Round(100.0 * snapshot.Completed / snapshot.Total);
-        TodosAllCompleted = snapshot.AllCompleted;
-        TodoCurrent = snapshot.IsEmpty || snapshot.AllCompleted
-            ? string.Empty
-            : snapshot.Current is { } current
-                ? $"Next: {current.Display}"
-                : string.Empty;
+        TodoCount = summary.Count;
+        TodoSummary = summary.Summary;
+        TodoPercent = summary.Percent;
+        TodosAllCompleted = summary.AllCompleted;
+        TodoCurrent = summary.Current;
     }
 
     // ------------------------------------------------------------------ todos
@@ -1297,68 +1244,19 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
     /// session like any other plan edit.
     /// </summary>
     [RelayCommand]
-    private void ToggleTodo(TodoRow? row)
-    {
-        if (_service is null || row is null)
-            return;
-
-        var status = row.IsCompleted ? TodoStatus.Pending : TodoStatus.Completed;
-
-        if (!_service.Todos.TryUpdate(row.Id, status, content: null, activeForm: null, out _, out var error))
-        {
-            Items.Add(new SystemMessageItem(error ?? "The todo could not be updated.", SystemNoticeKind.Error));
-            return;
-        }
-
-        TrySaveSessionQuietly();
-    }
+    private void ToggleTodo(TodoRow? row) => _todoPanel.Toggle(row);
 
     /// <summary>Marks a row as the task being worked on (or back to pending).</summary>
     [RelayCommand]
-    private void StartTodo(TodoRow? row)
-    {
-        if (_service is null || row is null)
-            return;
-
-        var status = row.IsInProgress ? TodoStatus.Pending : TodoStatus.InProgress;
-
-        if (!_service.Todos.TryUpdate(row.Id, status, content: null, activeForm: null, out _, out var error))
-        {
-            Items.Add(new SystemMessageItem(error ?? "The todo could not be updated.", SystemNoticeKind.Error));
-            return;
-        }
-
-        TrySaveSessionQuietly();
-    }
+    private void StartTodo(TodoRow? row) => _todoPanel.Start(row);
 
     /// <summary>Drops a row from the plan.</summary>
     [RelayCommand]
-    private void RemoveTodo(TodoRow? row)
-    {
-        if (_service is null || row is null)
-            return;
-
-        if (!_service.Todos.TryRemove(row.Id, out _, out var error))
-        {
-            Items.Add(new SystemMessageItem(error ?? "The todo could not be removed.", SystemNoticeKind.Error));
-            return;
-        }
-
-        TrySaveSessionQuietly();
-    }
+    private void RemoveTodo(TodoRow? row) => _todoPanel.Remove(row);
 
     /// <summary>Empties the plan.</summary>
     [RelayCommand]
-    private void ClearTodos()
-    {
-        if (_service is null || _service.Todos.Snapshot.IsEmpty)
-            return;
-
-        var before = _service.Todos.Snapshot.Total;
-        _service.Todos.Clear();
-        Items.Add(new SystemMessageItem($"Cleared {before} todo(s).", SystemNoticeKind.Info));
-        TrySaveSessionQuietly();
-    }
+    private void ClearTodos() => _todoPanel.Clear();
 
     /// <summary>
     /// Saves after a plan edit, so a user change is not lost if the app closes before the
@@ -1422,12 +1320,7 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
         _busySpinner?.Stop();
         _retryNotices.Finish();
         _subagentPanel.Dispose();
-
-        if (_todos is not null)
-        {
-            _todos.Changed -= OnTodosChanged;
-            _todos = null;
-        }
+        _todoPanel.Dispose();
 
         _service?.Dispose();
     }
