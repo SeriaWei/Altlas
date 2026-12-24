@@ -59,12 +59,11 @@ public sealed record SessionTodo(string Id, string Content, string Status, strin
 /// </summary>
 public sealed class SessionStore
 {
-    private const int MaxTitleLength = 60;
     private const int MaxSessions = 50;
 
     private readonly string _directory;
     private readonly object _gate = new();
-    private readonly Dictionary<string, PersistedState> _states = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, SessionScan> _states = new(StringComparer.Ordinal);
 
     /// <summary>
     /// What has already been appended to a session's file, so a save only writes the
@@ -72,18 +71,6 @@ public sealed class SessionStore
     /// when this store has not seen it yet (a resume in a new process) or when the file
     /// was changed outside the store.
     /// </summary>
-    private sealed class PersistedState
-    {
-        public bool Exists;
-        public int MessageCount;
-        public int EventCount;
-        public string? CompactionKey;
-        public string? TodosKey;
-        public bool HeaderWritten;
-        public string? BaseWorkspace;
-        public string? CurrentDirectory;
-        public long FileLength;
-    }
 
     /// <param name="directory">Explicit session directory (tests); overrides the default.</param>
     /// <param name="workspaceDirectory">Workspace whose sessions are stored; encoded into the default directory.</param>
@@ -167,7 +154,7 @@ public sealed class SessionStore
             if (rewritten)
             {
                 WriteFull(session, path, now, baseWorkspace, currentDirectory);
-                state = new PersistedState
+                state = new SessionScan
                 {
                     Exists = true,
                     MessageCount = history.Count,
@@ -187,7 +174,7 @@ public sealed class SessionStore
 
                 // Work on a copy so a failed write leaves the cached state untouched and
                 // the next save retries the same delta.
-                var next = new PersistedState
+                var next = new SessionScan
                 {
                     Exists = true,
                     MessageCount = state.MessageCount,
@@ -261,12 +248,12 @@ public sealed class SessionStore
         }
     }
 
-    private PersistedState LoadState(string sessionId, string path)
+    private SessionScan LoadState(string sessionId, string path)
     {
         if (!File.Exists(path))
         {
             _states.Remove(sessionId);
-            return new PersistedState { Exists = false };
+            return new SessionScan { Exists = false };
         }
 
         // A length mismatch means the file changed outside the store (manual edit, another
@@ -275,74 +262,9 @@ public sealed class SessionStore
             new FileInfo(path).Length == cached.FileLength)
             return cached;
 
-        return Scan(path);
+        return SessionReader.Scan(path);
     }
 
-    /// <summary>
-    /// Derives what a session file already holds using the same rules as the loader, so a
-    /// resumed session continues appending exactly where the previous process stopped.
-    /// </summary>
-    private static PersistedState Scan(string path)
-    {
-        var state = new PersistedState { Exists = true };
-
-        try
-        {
-            foreach (var line in File.ReadLines(path))
-            {
-                if (line.Trim().Length == 0)
-                    continue;
-
-                SessionEntry? entry;
-                try
-                {
-                    entry = JsonSerializer.Deserialize<SessionEntry>(line, SessionRecord.Options);
-                }
-                catch (JsonException)
-                {
-                    continue;
-                }
-
-                if (entry is null)
-                    continue;
-
-                if (string.Equals(entry.Kind, "session", StringComparison.OrdinalIgnoreCase))
-                {
-                    state.HeaderWritten = true;
-                    state.BaseWorkspace = entry.BaseWorkspace;
-                    state.CurrentDirectory = entry.CurrentDirectory;
-                }
-                else if (string.Equals(entry.Kind, "event", StringComparison.OrdinalIgnoreCase))
-                {
-                    state.EventCount++;
-                }
-                else if (string.Equals(entry.Kind, "compaction", StringComparison.OrdinalIgnoreCase))
-                {
-                    state.CompactionKey = string.IsNullOrWhiteSpace(entry.Summary)
-                        ? null
-                        : SessionRecord.CompactionKeyOf(entry.Summary, entry.ThroughIndex ?? 0, entry.CompressionCount ?? 1);
-                }
-                else if (string.Equals(entry.Kind, "todos", StringComparison.OrdinalIgnoreCase))
-                {
-                    state.TodosKey = SessionRecord.TodosKeyOf(SessionRecord.ToStoredTodos(SessionRecord.RebuildTodos(entry.Todos)));
-                }
-                else
-                {
-                    var hasContent = entry.Contents is { Count: > 0 };
-                    if (hasContent || !string.IsNullOrEmpty(entry.Text))
-                        state.MessageCount++;
-                }
-            }
-
-            state.FileLength = new FileInfo(path).Length;
-            return state;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // Unreadable file: the next save falls back to a full rewrite.
-            return new PersistedState { Exists = false };
-        }
-    }
 
     /// <summary>
     /// Writes the whole session to a temporary file and replaces the target in one step.
@@ -462,112 +384,23 @@ public sealed class SessionStore
         if (!File.Exists(path))
             return null;
 
-        try
-        {
-            var messages = new List<ChatMessage>();
-            var events = new List<TranscriptEvent>();
-            var todos = new List<TodoItem>();
-            string? summary = null;
-            string? baseWorkspace = null;
-            string? currentDirectory = null;
-            var compactionThrough = 0;
-            var compressionCount = 0;
-            var unreadable = 0;
-
-            foreach (var line in File.ReadLines(path))
-            {
-                if (line.Trim().Length == 0)
-                    continue;
-
-                // A single damaged line (truncated write, manual edit) must not cost the
-                // rest of the conversation: skip it and keep going.
-                SessionEntry? entry;
-                try
-                {
-                    entry = JsonSerializer.Deserialize<SessionEntry>(line, SessionRecord.Options);
-                }
-                catch (JsonException ex)
-                {
-                    // A single damaged line (truncated write, manual edit) must not cost the
-                    // rest of the conversation: skip it and keep going.
-                    unreadable++;
-                    Log.Warning("session",
-                        $"Skipped an unreadable line in '{path}' (line {unreadable}): {ex.Message}");
-                    continue;
-                }
-
-                if (entry is null)
-                    continue;
-
-                if (string.Equals(entry.Kind, "session", StringComparison.OrdinalIgnoreCase))
-                {
-                    // Header: directories the session was saved with. Not a message.
-                    baseWorkspace = entry.BaseWorkspace;
-                    currentDirectory = entry.CurrentDirectory;
-                }
-                else if (string.Equals(entry.Kind, "event", StringComparison.OrdinalIgnoreCase))
-                {
-                    events.Add(SessionRecord.RebuildEvent(entry));
-                }
-                else if (string.Equals(entry.Kind, "compaction", StringComparison.OrdinalIgnoreCase))
-                {
-                    summary = entry.Summary;
-                    compactionThrough = entry.ThroughIndex ?? 0;
-                    compressionCount = entry.CompressionCount ?? 1;
-                }
-                else if (string.Equals(entry.Kind, "todos", StringComparison.OrdinalIgnoreCase))
-                {
-                    todos = SessionRecord.RebuildTodos(entry.Todos);
-                }
-                else
-                {
-                    // Skip entries that carry nothing (for example an assistant turn whose
-                    // only content was reasoning, which is not persisted): sending an empty
-                    // message back to the provider can be rejected.
-                    var hasContent = entry.Contents is { Count: > 0 };
-                    if (hasContent || !string.IsNullOrEmpty(entry.Text))
-                        messages.Add(SessionRecord.Rebuild(entry));
-                }
-            }
-
-            // Nothing survived and the file was not merely empty: treat it as unreadable so
-            // resuming fails loudly instead of opening a silently empty conversation.
-            if (messages.Count == 0 && events.Count == 0 && summary is null && unreadable > 0)
-            {
-                Log.Warning("session",
-                    $"Session '{id}' at '{path}' yielded nothing usable ({unreadable} unreadable line(s))");
-                return null;
-            }
-
-            var session = new SessionManager(compressionThreshold, maxContextTokens, modelId: modelId);
-            session.Restore(messages, summary, compactionThrough, compressionCount);
-            session.ReplaceTranscript(events);
-            if (todos.Count > 0)
-                session.Todos.Replace(todos);
-
-            Log.Debug("session",
-                $"Loaded '{id}' from '{path}': {messages.Count} message(s), {events.Count} event(s)" +
-                (summary is null ? string.Empty : ", compaction checkpoint") +
-                (todos.Count == 0 ? string.Empty : $", {todos.Count} todo(s)") +
-                (currentDirectory is null ? string.Empty : $", cwd '{currentDirectory}'"));
-
-            return new LoadedSession(session, baseWorkspace, currentDirectory);
-        }
-        catch (IOException ex)
-        {
-            Log.Error("session", $"Could not read the session file '{path}'", ex);
+        var content = SessionReader.Read(id, path);
+        if (content is null)
             return null;
-        }
-        catch (UnauthorizedAccessException ex)
-        {
-            Log.Error("session", $"No permission to read the session file '{path}'", ex);
-            return null;
-        }
-        catch (JsonException ex)
-        {
-            Log.Error("session", $"Could not parse the session file '{path}'", ex);
-            return null;
-        }
+
+        var session = new SessionManager(compressionThreshold, maxContextTokens, modelId: modelId);
+        session.Restore(content.Messages, content.Summary, content.CompactionThrough, content.CompressionCount);
+        session.ReplaceTranscript(content.Events);
+        if (content.Todos.Count > 0)
+            session.Todos.Replace(content.Todos);
+
+        Log.Debug("session",
+            $"Loaded '{id}' from '{path}': {content.Messages.Count} message(s), {content.Events.Count} event(s)" +
+            (content.Summary is null ? string.Empty : ", compaction checkpoint") +
+            (content.Todos.Count == 0 ? string.Empty : $", {content.Todos.Count} todo(s)") +
+            (content.CurrentDirectory is null ? string.Empty : $", cwd '{content.CurrentDirectory}'"));
+
+        return new LoadedSession(session, content.BaseWorkspace, content.CurrentDirectory);
     }
 
     /// <summary>All stored sessions, newest first.</summary>
@@ -582,7 +415,7 @@ public sealed class SessionStore
 
             foreach (var file in System.IO.Directory.EnumerateFiles(_directory, "*.jsonl"))
             {
-                var info = Describe(file);
+                var info = SessionReader.Describe(file);
                 if (info is not null)
                     result.Add(info);
             }
@@ -640,94 +473,6 @@ public sealed class SessionStore
         }
     }
 
-    private SessionInfo? Describe(string file)
-    {
-        try
-        {
-            var name = Path.GetFileNameWithoutExtension(file);
-            var created = File.GetCreationTimeUtc(file);
-            var updated = File.GetLastWriteTimeUtc(file);
-
-            var count = 0;
-            string? title = null;
-            string? eventTitle = null;
-            var compacted = false;
-            string? baseWorkspace = null;
-            string? currentDirectory = null;
-
-            foreach (var line in File.ReadLines(file))
-            {
-                if (line.Trim().Length == 0)
-                    continue;
-
-                // A single damaged line (truncated write, manual edit) must not cost the
-                // rest of the conversation: skip it and keep going.
-                SessionEntry? entry;
-                try
-                {
-                    entry = JsonSerializer.Deserialize<SessionEntry>(line, SessionRecord.Options);
-                }
-                catch (JsonException)
-                {
-                    continue;
-                }
-
-                if (entry is null)
-                    continue;
-
-                if (string.Equals(entry.Kind, "session", StringComparison.OrdinalIgnoreCase))
-                {
-                    baseWorkspace = entry.BaseWorkspace;
-                    currentDirectory = entry.CurrentDirectory;
-                    continue;
-                }
-
-                if (string.Equals(entry.Kind, "event", StringComparison.OrdinalIgnoreCase))
-                {
-                    // A session checkpointed mid-first-turn has no stored messages yet; its
-                    // title still has to identify the prompt in /resume, so fall back to
-                    // the first user transcript event.
-                    if (eventTitle is null &&
-                        string.Equals(entry.Type, "user", StringComparison.OrdinalIgnoreCase))
-                        eventTitle = TruncateTitle(entry.Text ?? string.Empty);
-
-                    continue;
-                }
-
-                if (string.Equals(entry.Kind, "compaction", StringComparison.OrdinalIgnoreCase))
-                {
-                    compacted = !string.IsNullOrWhiteSpace(entry.Summary);
-                    continue;
-                }
-
-                // The plan is not a message; counting it would inflate the message total.
-                if (string.Equals(entry.Kind, "todos", StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                count++;
-
-                if (title is null && string.Equals(entry.Role, ChatRole.User.Value, StringComparison.Ordinal))
-                    title = TruncateTitle(entry.Text ?? string.Empty);
-            }
-
-            return new SessionInfo(
-                name, file, created, updated, count, title ?? eventTitle ?? "(empty)", compacted,
-                baseWorkspace, currentDirectory);
-        }
-        catch (IOException)
-        {
-            return null;
-        }
-        catch (UnauthorizedAccessException)
-        {
-            return null;
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
-    }
-
     /// <summary>
     /// Deletes the oldest sessions beyond the retention limit. The session that was just
     /// written is never pruned, even when it is old (for example an old session the user
@@ -760,15 +505,6 @@ public sealed class SessionStore
         {
             // Pruning is best effort.
         }
-    }
-
-
-    private static string TruncateTitle(string value)
-    {
-        var firstLine = value.Split('\n')[0].Trim();
-        return firstLine.Length <= MaxTitleLength
-            ? firstLine
-            : firstLine[..MaxTitleLength] + "...";
     }
 
     /// <summary>
