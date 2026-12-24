@@ -23,6 +23,9 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
 
     /// <summary>Drives the live seconds on the newest rate-limit notice.</summary>
     private readonly RetryNoticeController _retryNotices;
+
+    /// <summary>Owns the subagent sidebar rows, live subscriptions and result delivery.</summary>
+    private readonly SubagentPanelController _subagentPanel;
     private bool _disposed;
     private TaskCompletionSource<CommandApprovalResult>? _approvalTcs;
     private TaskCompletionSource<QuestionResult>? _questionTcs;
@@ -45,24 +48,12 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
 
     public ObservableCollection<QuestionPromptVm> PendingQuestions { get; } = new();
 
-    // Completed subagent results and mid-run help requests waiting to be injected into
-    // the main conversation. Delivery starts a new turn, so it is deferred while a turn
-    // is already running.
-    private readonly ConcurrentQueue<PendingSubagentDelivery> _pendingSubagentResults = new();
-    private bool _deliveringSubagentResults;
-
-    // Live sidebar rows keyed by task id, with their event handlers so subscriptions can
-    // be released when a task finishes or is pruned. Touched only on the UI thread.
-    private readonly Dictionary<string, SubagentRow> _subagentRows = new();
-    private readonly Dictionary<string, Action<SubagentEvent>> _subagentLiveHandlers = new();
-
-    /// <summary>A queued delivery: a finished task's result or a running task's help request.</summary>
-    private readonly record struct PendingSubagentDelivery(SubagentTask Task, bool IsHelp, string? HelpMessage);
-
     public ChatItemCollection Items { get; } = new();
     public ObservableCollection<SessionRow> Sessions { get; } = new();
     public ObservableCollection<ModelRow> Models { get; } = new();
-    public ObservableCollection<SubagentRow> Subagents { get; } = new();
+
+    /// <summary>The subagent sidebar rows, forwarded from the panel controller.</summary>
+    public ObservableCollection<SubagentRow> Subagents => _subagentPanel.Rows;
     public ObservableCollection<CommandRow> Commands { get; } = new();
     public ObservableCollection<string> ChangedFiles { get; } = new();
 
@@ -190,6 +181,7 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
         _service = service;
         _stream = new ChatStreamController(Items);
         _retryNotices = new RetryNoticeController(Items);
+        _subagentPanel = new SubagentPanelController(Items, () => _service, () => IsBusy, RefreshStatus);
     }
 
     /// <summary>Boots the runtime exactly like the CLI does, returning a ready VM.</summary>
@@ -248,9 +240,7 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
         s.ThinkingChunk += OnThinkingChunk;
         s.TextChunk += OnTextChunk;
         s.Compressed += OnCompressed;
-        s.SubagentCompleted += OnSubagentCompleted;
-        s.SubagentStarted += OnSubagentStarted;
-        s.SubagentNotified += OnSubagentNotified;
+        _subagentPanel.Attach(s);
         s.TurnStarted += OnTurnStarted;
         s.TurnEnded += OnTurnEnded;
 
@@ -361,158 +351,6 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
             SystemNoticeKind.Info));
     });
 
-    private void OnSubagentCompleted(SubagentTask task) => OnUi(() =>
-    {
-        // Show the same one-line status the CLI prints; the result itself is delivered
-        // to the model below, and its reply is what the user sees next.
-        Items.Add(new SystemMessageItem(
-            SubagentNotifications.FormatCompletionLine(task),
-            task.State == SubagentState.Completed
-                ? SystemNoticeKind.Success
-                : task.State == SubagentState.Failed
-                    ? SystemNoticeKind.Error
-                    : SystemNoticeKind.Warning));
-
-        _pendingSubagentResults.Enqueue(new PendingSubagentDelivery(task, IsHelp: false, null));
-        RefreshStatus();
-        _ = DeliverPendingSubagentResultsAsync();
-    });
-
-    /// <summary>
-    /// A task was created: add its live sidebar row and subscribe to its event stream so
-    /// state, activity, and transcript update while it runs.
-    /// </summary>
-    private void OnSubagentStarted(SubagentTask task) => OnUi(() =>
-    {
-        if (_subagentRows.ContainsKey(task.Id))
-            return;
-
-        var row = new SubagentRow(task);
-        _subagentRows[task.Id] = row;
-        SubscribeSubagentLive(task);
-        Subagents.Insert(0, row);
-        TrimSubagentRows();
-        RefreshStatus();
-    });
-
-    /// <summary>
-    /// A running subagent asked for help (NotifyParent). Surface it to the user and queue
-    /// it for delivery to the model so the main agent can reply via MessageSubagent.
-    /// </summary>
-    private void OnSubagentNotified(SubagentTask task, string message) => OnUi(() =>
-    {
-        Items.Add(new SystemMessageItem(
-            SubagentNotifications.FormatHelpLine(task, message),
-            SystemNoticeKind.Warning));
-
-        _pendingSubagentResults.Enqueue(new PendingSubagentDelivery(task, IsHelp: true, message));
-        _ = DeliverPendingSubagentResultsAsync();
-    });
-
-    /// <summary>Wires a task's live events into its sidebar row.</summary>
-    private void SubscribeSubagentLive(SubagentTask task)
-    {
-        void Handler(SubagentEvent e) => OnUi(() => OnSubagentLiveEvent(task, e));
-        _subagentLiveHandlers[task.Id] = Handler;
-        task.LiveEvent += Handler;
-    }
-
-    private void UnsubscribeSubagentLive(string id)
-    {
-        if (_subagentLiveHandlers.TryGetValue(id, out var handler))
-        {
-            if (_subagentRows.TryGetValue(id, out var row))
-                row.Task.LiveEvent -= handler;
-            _subagentLiveHandlers.Remove(id);
-        }
-    }
-
-    /// <summary>
-    /// Applies one live event to the row: refresh the header fields, rebuild the expanded
-    /// transcript on discrete events, and release the subscription once the task ends.
-    /// </summary>
-    private void OnSubagentLiveEvent(SubagentTask task, SubagentEvent e)
-    {
-        if (!_subagentRows.TryGetValue(task.Id, out var row))
-            return;
-
-        row.UpdateLive();
-
-        if (row.IsExpanded && e is SubagentEvent.ToolCallStarted
-            or SubagentEvent.ToolCallCompleted
-            or SubagentEvent.StateChanged
-            or SubagentEvent.SteeringQueued)
-        {
-            row.RebuildLines();
-        }
-
-        if (task.IsTerminal)
-        {
-            row.RebuildLines();
-            UnsubscribeSubagentLive(task.Id);
-        }
-    }
-
-    /// <summary>
-    /// Injects completed subagent results into the main conversation and runs a turn so
-    /// the model can act on them. Deferred while another turn is active; <see cref="OnTurnEnded"/>
-    /// calls it again once the turn finishes. All calls happen on the UI thread.
-    /// </summary>
-    private async Task DeliverPendingSubagentResultsAsync()
-    {
-        if (_service is null || _deliveringSubagentResults || IsBusy || _service.IsTurnActive)
-            return;
-
-        if (_pendingSubagentResults.IsEmpty)
-            return;
-
-        _deliveringSubagentResults = true;
-
-        try
-        {
-            var delivered = new List<PendingSubagentDelivery>();
-            while (_pendingSubagentResults.TryDequeue(out var item))
-                delivered.Add(item);
-
-            if (delivered.Count == 0)
-                return;
-
-            var completions = delivered.Where(d => !d.IsHelp).Select(d => d.Task).ToList();
-            var helps = delivered.Where(d => d.IsHelp).ToList();
-
-            var sb = new StringBuilder();
-            if (completions.Count > 0)
-                sb.Append(SubagentNotifications.BuildMessage(completions));
-
-            if (helps.Count > 0)
-            {
-                if (sb.Length > 0)
-                    sb.Append("\n\n");
-
-                sb.Append(string.Join("\n\n", helps.Select(h =>
-                    SubagentNotifications.BuildHelpMessage(h.Task, h.HelpMessage!))));
-            }
-
-            await _service.RunTurnAsync(sb.ToString(), isNotification: true);
-        }
-        catch (Exception ex)
-        {
-            Items.Add(new SystemMessageItem(
-                $"Could not deliver subagent result: {ex.GetType().Name}: {ex.Message}",
-                SystemNoticeKind.Error));
-        }
-        finally
-        {
-            _deliveringSubagentResults = false;
-
-            // More results may have arrived while the delivery turn was running.
-            if (_service is not null &&
-                !_pendingSubagentResults.IsEmpty &&
-                !IsBusy &&
-                !_service.IsTurnActive)
-                _ = DeliverPendingSubagentResultsAsync();
-        }
-    }
 
     private void OnTurnEnded(TurnResult result) => OnUi(() =>
     {
@@ -547,7 +385,7 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
         RefreshSessionList();
 
         // A subagent may have finished while this turn was running; deliver it now.
-        _ = DeliverPendingSubagentResultsAsync();
+        _ = _subagentPanel.DeliverPendingAsync();
     });
 
     // --------------------------------------------------------------- commands
@@ -1022,70 +860,21 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
     }
 
     [RelayCommand]
-    private void CancelSubagent(string? id)
-    {
-        if (_service is null || id is null) return;
-        _service.CancelSubagent(id);
-        RefreshStatus();
-    }
+    private void CancelSubagent(string? id) => _subagentPanel.Cancel(id);
 
     /// <summary>Expands or collapses a subagent row, rebuilding its transcript when opened.</summary>
     [RelayCommand]
-    private void ToggleSubagent(SubagentRow? row)
-    {
-        if (row is null) return;
-        row.IsExpanded = !row.IsExpanded;
-        if (row.IsExpanded)
-            row.RebuildLines();
-    }
+    private void ToggleSubagent(SubagentRow? row) => _subagentPanel.Toggle(row);
 
     /// <summary>
     /// Sends the row's input as a follow-up instruction while the task runs, or as resume
     /// instructions once it has finished (continuing from the persisted history).
     /// </summary>
     [RelayCommand]
-    private void SubmitSubagent(SubagentRow? row)
-    {
-        if (_service is null || row is null) return;
-
-        var text = row.SendInput.Trim();
-        if (text.Length == 0) return;
-
-        if (row.IsTerminal)
-        {
-            try
-            {
-                var newId = _service.ResumeSubagent(row.Id, text);
-                Items.Add(new SystemMessageItem(
-                    $"Resumed {row.Id} as {newId}; continuing with its history.", SystemNoticeKind.Success));
-            }
-            catch (InvalidOperationException ex)
-            {
-                Items.Add(new SystemMessageItem(ex.Message, SystemNoticeKind.Error));
-            }
-        }
-        else if (_service.SendMessageToSubagent(row.Id, text))
-        {
-            Items.Add(new SystemMessageItem(
-                $"Sent to {row.Id}; delivered after its current turn.", SystemNoticeKind.Info));
-        }
-        else
-        {
-            Items.Add(new SystemMessageItem(
-                $"Could not send to {row.Id} (inbox full or task finished).", SystemNoticeKind.Warning));
-        }
-
-        row.SendInput = string.Empty;
-        RefreshStatus();
-    }
+    private void SubmitSubagent(SubagentRow? row) => _subagentPanel.Submit(row);
 
     [RelayCommand]
-    private void CancelSubagentRow(SubagentRow? row)
-    {
-        if (_service is null || row is null) return;
-        _service.CancelSubagent(row.Id);
-        RefreshStatus();
-    }
+    private void CancelSubagentRow(SubagentRow? row) => _subagentPanel.Cancel(row?.Id);
 
     [RelayCommand]
     private void KillCommand(string? id)
@@ -1408,7 +1197,7 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
         var runningSubs = subs.Count(t => t.State is SubagentState.Queued or SubagentState.Running);
         var runningCmds = cmds.Count(c => c.IsRunning);
 
-        RefreshSubagentRows(subs);
+        _subagentPanel.Refresh(subs);
         Commands.Clear();
         foreach (var c in cmds.Take(20))
             Commands.Add(new CommandRow(c.Id, c.State.ToString(), $"{c.ElapsedSeconds:0.#}s", c.Command));
@@ -1590,66 +1379,6 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
         }
     }
 
-    /// <summary>
-    /// Reconciles the sidebar rows with the tracked tasks: update live fields, drop rows
-    /// whose task was pruned, and add any task that has no row yet (e.g. one created
-    /// before the window opened).
-    /// </summary>
-    private void RefreshSubagentRows(IReadOnlyList<SubagentTask> tasks)
-    {
-        var tracked = new HashSet<string>(tasks.Select(t => t.Id));
-
-        // Drop rows for tasks the manager no longer tracks.
-        foreach (var id in _subagentRows.Keys.ToList())
-        {
-            if (tracked.Contains(id))
-                continue;
-
-            if (_subagentRows.TryGetValue(id, out var stale))
-                Subagents.Remove(stale);
-            _subagentRows.Remove(id);
-            UnsubscribeSubagentLive(id);
-        }
-
-        // Update existing rows; add rows for tasks that appeared without a start event.
-        foreach (var t in tasks.Take(20))
-        {
-            if (_subagentRows.TryGetValue(t.Id, out var row))
-            {
-                row.UpdateLive();
-                if (row.IsExpanded)
-                    row.RebuildLines();
-            }
-            else
-            {
-                var fresh = new SubagentRow(t);
-                _subagentRows[t.Id] = fresh;
-
-                // A task discovered here may already be finished (e.g. it completed
-                // before this timer tick). Its terminal event will never fire, so
-                // subscribing would leak the handler until the row is trimmed.
-                if (!t.IsTerminal)
-                    SubscribeSubagentLive(t);
-
-                Subagents.Insert(0, fresh);
-            }
-        }
-
-        TrimSubagentRows();
-    }
-
-    /// <summary>Keeps at most 20 rows; the oldest (last) are removed and unsubscribed.</summary>
-    private void TrimSubagentRows()
-    {
-        while (Subagents.Count > 20)
-        {
-            var last = Subagents[Subagents.Count - 1];
-            Subagents.RemoveAt(Subagents.Count - 1);
-            _subagentRows.Remove(last.Id);
-            UnsubscribeSubagentLive(last.Id);
-        }
-    }
-
     // --------------------------------------------------------------- theme
 
     [RelayCommand]
@@ -1692,9 +1421,7 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
         _statusTimer?.Stop();
         _busySpinner?.Stop();
         _retryNotices.Finish();
-
-        foreach (var id in _subagentLiveHandlers.Keys.ToList())
-            UnsubscribeSubagentLive(id);
+        _subagentPanel.Dispose();
 
         if (_todos is not null)
         {
