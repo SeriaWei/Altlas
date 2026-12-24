@@ -1,6 +1,7 @@
 using System.Text;
 using Altlas.Core;
 using Altlas.Core.Configuration;
+using Altlas.Host.Commands;
 using Altlas.Core.Subagents;
 using Altlas.Tools;
 using Altlas.Ui;
@@ -21,16 +22,12 @@ public static class CommandLibrary
         var registry = new CommandRegistry();
 
         registry.Register(new Command(
-            "help", ["?", "commands"],
-            "Show available commands",
-            "",
+            SlashCommands.Help,
             ctx => { PrintHelp(ctx.Renderer, registry); return Task.FromResult(CommandOutcome.Continue); },
             word => registry.Names.Where(n => n.StartsWith(word, StringComparison.OrdinalIgnoreCase))));
 
         registry.Register(new Command(
-            "clear", ["reset", "new"],
-            "Clear the conversation",
-            "[save]",
+            SlashCommands.Clear,
             ctx =>
             {
                 // Save first so the conversation is not lost: the previous session
@@ -43,9 +40,7 @@ public static class CommandLibrary
             }));
 
         registry.Register(new Command(
-            "history", ["hist"],
-            "Show the conversation history",
-            "",
+            SlashCommands.History,
             ctx =>
             {
                 var messages = ctx.Runtime.Session.OriginalHistory;
@@ -69,9 +64,7 @@ public static class CommandLibrary
             }));
 
         registry.Register(new Command(
-            "model", ["m"],
-            "Show or switch the model",
-            "[provider:model]",
+            SlashCommands.Model,
             ctx =>
             {
                 if (ctx.Arguments.Count == 0)
@@ -99,9 +92,7 @@ public static class CommandLibrary
                 .Where(r => r.Contains(word, StringComparison.OrdinalIgnoreCase))));
 
         registry.Register(new Command(
-            "thinking", ["think", "t"],
-            "Show or set the reasoning effort",
-            "[level]",
+            SlashCommands.Thinking,
             ctx =>
             {
                 if (ctx.Arguments.Count == 0)
@@ -129,9 +120,7 @@ public static class CommandLibrary
                 .Where(l => l.StartsWith(word, StringComparison.OrdinalIgnoreCase))));
 
         registry.Register(new Command(
-            "agents", ["instructions"],
-            "Reload instructions from AGENTS.md",
-            "",
+            SlashCommands.Agents,
             ctx =>
             {
                 var report = ctx.Runtime.ReloadInstructions();
@@ -142,9 +131,7 @@ public static class CommandLibrary
             }));
 
         registry.Register(new Command(
-            "subagents", ["sub", "sa"],
-            "List background subagent tasks",
-            "",
+            SlashCommands.Subagents,
             ctx =>
             {
                 var tasks = ctx.Runtime.Subagents.List();
@@ -177,18 +164,14 @@ public static class CommandLibrary
             }));
 
         registry.Register(new Command(
-            "subagent", [],
-            "Inspect, steer, follow, cancel, or resume one subagent task",
-            "<id> [status|send <msg>|tail|cancel|resume <instructions>]",
+            SlashCommands.Subagent,
             ctx => DispatchSubagentAsync(ctx),
             word => runtime.Subagents.List()
                 .Select(t => t.Id)
                 .Where(id => id.StartsWith(word, StringComparison.OrdinalIgnoreCase))));
 
         registry.Register(new Command(
-            "commands", ["cmds", "bg"],
-            "List background commands",
-            "",
+            SlashCommands.BackgroundCommands,
             ctx =>
             {
                 var all = ctx.Runtime.Background.All;
@@ -213,9 +196,7 @@ public static class CommandLibrary
             }));
 
         registry.Register(new Command(
-            "context", ["ctx"],
-            "Show context window usage",
-            "",
+            SlashCommands.Context,
             ctx =>
             {
                 var session = ctx.Runtime.Session;
@@ -233,9 +214,7 @@ public static class CommandLibrary
             }));
 
         registry.Register(new Command(
-            "compact", ["compress"],
-            "Compress the conversation now",
-            "[focus]",
+            SlashCommands.Compact,
             async ctx =>
             {
                 var session = ctx.Runtime.Session;
@@ -266,9 +245,7 @@ public static class CommandLibrary
             }));
 
         registry.Register(new Command(
-            "tools", ["tool"],
-            "List the tools available to the agent",
-            "",
+            SlashCommands.Tools,
             ctx =>
             {
                 // Discovery only adds tools. Read the tool list first so the metadata
@@ -296,18 +273,14 @@ public static class CommandLibrary
             }));
 
         registry.Register(new Command(
-            "todo", ["todos", "plan"],
-            "Show the todo list, or edit it without the model",
-            "[done <id>|start <id>|add <text>|clear]",
+            SlashCommands.Todo,
             ctx => RunTodoAsync(ctx),
             word => runtime.Session.Todos.Snapshot.Items
                 .Select(item => item.Id)
                 .Where(id => id.StartsWith(word, StringComparison.Ordinal))));
 
         registry.Register(new Command(
-            "undo", ["revert"],
-            "Undo the file changes made in the last turn",
-            "",
+            SlashCommands.Undo,
             ctx =>
             {
                 if (!ctx.Runtime.Snapshots.CanUndo)
@@ -328,9 +301,7 @@ public static class CommandLibrary
             }));
 
         registry.Register(new Command(
-            "resume", ["load", "open"],
-            "List or resume a saved session",
-            "[id]",
+            SlashCommands.Resume,
             ctx =>
             {
                 if (ctx.Arguments.Count == 0)
@@ -359,9 +330,7 @@ public static class CommandLibrary
                 .Where(id => id.StartsWith(word, StringComparison.OrdinalIgnoreCase))));
 
         registry.Register(new Command(
-            "sessions", ["ls"],
-            "List saved sessions",
-            "",
+            SlashCommands.Sessions,
             ctx =>
             {
                 PrintSessions(ctx);
@@ -369,9 +338,7 @@ public static class CommandLibrary
             }));
 
         registry.Register(new Command(
-            "cwd", ["cd", "directory"],
-            "Show or switch the working directory",
-            "[path]",
+            SlashCommands.Cwd,
             ctx =>
             {
                 if (ctx.Arguments.Count == 0)
@@ -397,9 +364,7 @@ public static class CommandLibrary
             word => Array.Empty<string>()));
 
         registry.Register(new Command(
-            "config", ["settings"],
-            "Show the active configuration",
-            "",
+            SlashCommands.Config,
             ctx =>
             {
                 ctx.Renderer.Rule("Configuration");
@@ -427,9 +392,7 @@ public static class CommandLibrary
             }));
 
         registry.Register(new Command(
-            "exit", ["quit", "q", "bye"],
-            "Exit Altlas",
-            "",
+            SlashCommands.Exit,
             ctx =>
             {
                 ctx.Renderer.WriteLine();

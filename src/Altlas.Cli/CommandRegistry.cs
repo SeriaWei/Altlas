@@ -1,3 +1,5 @@
+using Altlas.Host.Commands;
+
 namespace Altlas.Cli;
 
 /// <summary>What a command handler asks the REPL to do afterwards.</summary>
@@ -36,6 +38,18 @@ public sealed record Command(
     Func<CommandContext, Task<CommandOutcome>> Handler,
     Func<string, IEnumerable<string>>? Complete = null)
 {
+    /// <summary>
+    /// Builds a command from the shared <see cref="SlashCommandDefinition"/> catalogue, so its
+    /// name, aliases, usage and summary come from the one table both front ends share.
+    /// </summary>
+    public Command(
+        SlashCommandDefinition definition,
+        Func<CommandContext, Task<CommandOutcome>> handler,
+        Func<string, IEnumerable<string>>? complete = null)
+        : this(definition.Name, definition.Aliases, definition.Summary, definition.Usage, handler, complete)
+    {
+    }
+
     /// <summary>All names this command answers to.</summary>
     public IEnumerable<string> Names
     {

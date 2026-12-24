@@ -7,6 +7,7 @@ using Altlas.Core.Subagents;
 using Altlas.Gui.Models;
 using Altlas.Gui.Services;
 using Altlas.Host;
+using Altlas.Host.Commands;
 using Avalonia.Threading;
 using Microsoft.Extensions.AI;
 
@@ -112,27 +113,16 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
         private bool _isSelected;
     }
 
-    /// <summary>One command offered by the popup: name, argument hint, summary.</summary>
-    public sealed record SlashCommandInfo(string Name, string Usage, string Summary);
-
     /// <summary>
-    /// The slash commands offered by the popup: name, argument hint, and one-line summary.
-    /// Kept in sync with <see cref="RunSlashAsync"/>.
+    /// Canonical commands the GUI implements, in popup order. Names, aliases and help text
+    /// come from the shared <see cref="Altlas.Host.Commands.SlashCommands"/> catalogue, so
+    /// this list only decides which of them the GUI offers.
     /// </summary>
-    public static IReadOnlyList<SlashCommandInfo> SlashCommands { get; } =
-    [
-        new("help", "", "Show available commands"),
-        new("clear", "", "Clear the conversation (alias: new)"),
-        new("model", "[ref]", "Show or switch the model (alias: m)"),
-        new("thinking", "[level]", "Show or set reasoning effort (alias: think)"),
-        new("compact", "[focus]", "Compress the conversation now (alias: compress)"),
-        new("undo", "", "Undo the file changes of the last turn (alias: revert)"),
-        new("todos", "", "Show the plan and progress of the current session"),
-        new("agents", "", "Reload instructions from AGENTS.md"),
-        new("cwd", "[path]", "Show or switch the working directory (alias: cd)"),
-        new("config", "", "Show the active configuration"),
-        new("exit", "", "Exit Altlas (alias: quit)"),
-    ];
+    private static readonly IReadOnlyList<SlashCommandDefinition> GuiCommands =
+        new[] { "help", "clear", "model", "thinking", "compact", "undo", "todo", "agents", "cwd", "config", "exit" }
+            .Select(Altlas.Host.Commands.SlashCommands.Resolve)
+            .OfType<SlashCommandDefinition>()
+            .ToList();
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanSendAsync))]
@@ -1265,7 +1255,7 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
         }
 
         var typed = value[1..].ToLowerInvariant();
-        foreach (var c in SlashCommands)
+        foreach (var c in GuiCommands)
         {
             if (c.Name.StartsWith(typed, StringComparison.OrdinalIgnoreCase))
                 CommandSuggestions.Add(new Suggestion("/" + c.Name, c.Usage));
@@ -1330,74 +1320,70 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
     private async Task RunSlashAsync(string expression)
     {
         var parts = expression.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        var name = parts.Length > 0 ? parts[0].ToLowerInvariant() : "";
+        var typed = parts.Length > 0 ? parts[0].ToLowerInvariant() : "";
+
+        // Resolve aliases through the shared catalogue so /m, /reset, /cd, … all reach the
+        // same canonical name the switch below uses. An unknown name stays as typed.
+        var resolved = typed.Length > 0 ? Altlas.Host.Commands.SlashCommands.Resolve(typed) : null;
+        var name = resolved?.Name ?? typed;
+
         switch (name)
         {
-            case "" :
+            case "":
             case "help":
-            case "?":
                 Items.Add(new SystemMessageItem(HelpText(), SystemNoticeKind.Info));
                 break;
             case "clear":
-            case "reset":
-            case "new":
                 NewSession();
                 break;
             case "model":
-            case "m":
                 if (parts.Length > 1) SelectModel(Models.FirstOrDefault(m => m.Ref == parts[1]));
                 else Items.Add(new SystemMessageItem(string.Join("\n", Models.Select(m => m.ToString())), SystemNoticeKind.Info));
                 break;
             case "thinking":
-            case "think":
-            case "t":
                 if (parts.Length > 1) SetThinking(parts[1]);
                 else Items.Add(new SystemMessageItem(
                     $"Thinking: {_service?.ThinkingEffort ?? "off"}\nSupported: {string.Join(", ", ThinkingLevels)}",
                     SystemNoticeKind.Info));
                 break;
             case "compact":
-            case "compress":
                 await CompactCoreAsync(parts.Length > 1 ? string.Join(' ', parts[1..]) : null);
                 break;
             case "undo":
-            case "revert":
                 Undo();
                 break;
             case "todo":
-            case "todos":
-            case "plan":
                 ShowTodoStatus();
                 break;
             case "agents":
-            case "instructions":
                 ReloadInstructions();
                 break;
             case "cwd":
-            case "cd":
-            case "directory":
                 SwitchWorkingDirectory(parts.Length > 1 ? string.Join(' ', parts[1..]) : null);
                 break;
             case "config":
-            case "settings":
                 if (_service is not null)
                     Items.Add(new SystemMessageItem(ConfigText(), SystemNoticeKind.Info));
                 SidebarOpen = true;
                 break;
             case "exit":
-            case "quit":
-            case "q":
                 CloseRequested?.Invoke();
                 break;
             default:
-                Items.Add(new SystemMessageItem($"Unknown command '/{name}'. Type /help.", SystemNoticeKind.Error));
+                Items.Add(new SystemMessageItem(
+                    resolved is not null
+                        ? $"/{resolved.Name} is available in the CLI but not in the GUI. Type /help."
+                        : $"Unknown command '/{typed}'. Type /help.",
+                    SystemNoticeKind.Error));
                 break;
         }
     }
 
-    private string HelpText() =>
-        "Commands: /help /clear /model [ref] /thinking [level] /compact [focus] /undo /todos /agents /cwd [path] /config /exit\n" +
-        "Anything else is sent to the model.";
+    private static string HelpText()
+    {
+        var commands = string.Join(" ", GuiCommands.Select(c => "/" + c.Name + (c.Usage.Length > 0 ? " " + c.Usage : "")));
+        return $"Commands: {commands}\nAnything else is sent to the model.";
+    }
 
     private void SwitchWorkingDirectory(string? path)
     {
