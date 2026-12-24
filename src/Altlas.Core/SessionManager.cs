@@ -71,23 +71,7 @@ public sealed class SessionManager
     private readonly double _compressionThreshold;
     private readonly int _maxContextTokens;
     private readonly ITokenCounter _tokens;
-    private int _fixedOverheadTokens;
-
-    /// <summary>
-    /// Size of the request most recently sent during the running turn, or -1 when no turn
-    /// is in flight. Written by <see cref="RecordRequest"/> on a worker thread.
-    /// </summary>
-    private int _liveRequestTokens = -1;
-
-    /// <summary>
-    /// Cached history token count. Recomputing it runs the tokenizer over the whole
-    /// conversation, which costs ~176 ms on a 600-message session; the status bar asks
-    /// for it on every REPL iteration, so it must not be recomputed each time.
-    /// </summary>
-    private int? _cachedHistoryTokens;
-
-    /// <summary>Calibration value the cache was computed with; a change invalidates it.</summary>
-    private double _cachedCalibration = 1.0;
+    private readonly TokenAccountant _accounting;
 
     public IReadOnlyList<ChatMessage> OriginalHistory => _originalHistory;
     public IReadOnlyList<ChatMessage> CompressedHistory => _compressedHistory;
@@ -143,14 +127,7 @@ public sealed class SessionManager
     /// the latest request instead. See <see cref="RecordRequest"/>.
     /// </para>
     /// </summary>
-    public int EstimatedTokens
-    {
-        get
-        {
-            var live = Volatile.Read(ref _liveRequestTokens);
-            return live >= 0 ? live : _fixedOverheadTokens + HistoryTokens;
-        }
-    }
+    public int EstimatedTokens => _accounting.EstimatedTokens;
 
     /// <summary>
     /// Records the exact message list of a model request that is being sent, so
@@ -158,29 +135,10 @@ public sealed class SessionManager
     /// once the run's messages are stored.
     /// </summary>
     public void RecordRequest(IReadOnlyList<ChatMessage> request)
-        => Volatile.Write(ref _liveRequestTokens, _fixedOverheadTokens + _tokens.CountMessages(request));
-
-    /// <summary>
-    /// Token count of the request view (summary + retained history), cached until the
-    /// history or the calibration factor changes.
-    /// </summary>
-    private int HistoryTokens
-    {
-        get
-        {
-            var calibration = _tokens.Calibration;
-            if (_cachedHistoryTokens is { } cached && calibration == _cachedCalibration)
-                return cached;
-
-            var computed = _tokens.CountMessages(BuildRequestView(_compressedHistory));
-            _cachedHistoryTokens = computed;
-            _cachedCalibration = calibration;
-            return computed;
-        }
-    }
+        => _accounting.RecordRequest(request);
 
     /// <summary>Drops the cached history count; call after anything that changes it.</summary>
-    private void InvalidateTokenCache() => _cachedHistoryTokens = null;
+    private void InvalidateTokenCache() => _accounting.Invalidate();
 
     /// <summary>
     /// The exact message list that will be sent on the next request: the compaction
@@ -206,8 +164,8 @@ public sealed class SessionManager
     /// </summary>
     public int FixedOverheadTokens
     {
-        get => _fixedOverheadTokens;
-        set => _fixedOverheadTokens = Math.Max(0, value);
+        get => _accounting.FixedOverheadTokens;
+        set => _accounting.FixedOverheadTokens = value;
     }
 
     /// <summary>The counter used for every estimate in this session.</summary>
@@ -248,6 +206,7 @@ public sealed class SessionManager
             ?? (ITokenCounter?)TiktokenTokenCounter.TryCreateForModel(modelId)
             ?? HeuristicTokenCounter.Instance;
         _compactor = new ContextCompactor(_tokens, _maxContextTokens);
+        _accounting = new TokenAccountant(_tokens, () => BuildRequestView(_compressedHistory));
     }
 
     /// <summary>
@@ -288,7 +247,7 @@ public sealed class SessionManager
             InvalidateTokenCache();
         }
 
-        Volatile.Write(ref _liveRequestTokens, -1);
+        _accounting.ClearLiveRequest();
     }
 
     /// <summary>
@@ -415,7 +374,7 @@ public sealed class SessionManager
     {
         FlushThinking();
         FlushAssistant();
-        Volatile.Write(ref _liveRequestTokens, -1);
+        _accounting.ClearLiveRequest();
     }
 
     /// <summary>Records a tool call. Called from the runtime's tool observer.</summary>
