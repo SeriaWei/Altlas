@@ -147,12 +147,12 @@ public sealed class SessionStore
             var history = session.OriginalHistory;
             var transcript = session.Transcript;
             var todoItems = session.Todos.Snapshot.Items;
-            var todoEntries = ToStoredTodos(todoItems);
-            var todosKey = TodosKeyOf(todoEntries);
+            var todoEntries = SessionRecord.ToStoredTodos(todoItems);
+            var todosKey = SessionRecord.TodosKeyOf(todoEntries);
             var summary = session.CompressionSummary is { Length: > 0 } s ? s : null;
             var compactionKey = summary is null
                 ? null
-                : CompactionKeyOf(summary, session.CompactionThrough, session.CompressionCount);
+                : SessionRecord.CompactionKeyOf(summary, session.CompactionThrough, session.CompressionCount);
 
             // Appending only works while the in-memory session still contains everything
             // the file already holds. History can shrink (Clear, Restore to an earlier
@@ -205,14 +205,14 @@ public sealed class SessionStore
                 if ((next.BaseWorkspace != baseWorkspace || next.CurrentDirectory != currentDirectory) &&
                     (baseWorkspace is not null || currentDirectory is not null || next.HeaderWritten))
                 {
-                    entries.Add(HeaderEntry(now, baseWorkspace, currentDirectory));
+                    entries.Add(SessionRecord.HeaderEntry(now, baseWorkspace, currentDirectory));
                     next.BaseWorkspace = baseWorkspace;
                     next.CurrentDirectory = currentDirectory;
                     next.HeaderWritten = true;
                 }
 
                 for (var i = next.MessageCount; i < history.Count; i++)
-                    entries.Add(MessageEntry(history[i], i, now));
+                    entries.Add(SessionRecord.MessageEntry(history[i], i, now));
 
                 // Compaction is a snapshot entry: the last one in the file wins, so a new
                 // checkpoint (or clearing one) is an append rather than a rewrite.
@@ -220,7 +220,7 @@ public sealed class SessionStore
                 {
                     entries.Add(summary is null
                         ? new SessionEntry(0, null, null, now, Kind: "compaction", ThroughIndex: 0, CompressionCount: 0)
-                        : CompactionEntry(summary, session.CompactionThrough, session.CompressionCount, now));
+                        : SessionRecord.CompactionEntry(summary, session.CompactionThrough, session.CompressionCount, now));
                     next.CompactionKey = compactionKey;
                 }
 
@@ -228,12 +228,12 @@ public sealed class SessionStore
                 // emptied plan writes an empty entry so a resume clears it too.
                 if (todosKey != next.TodosKey &&
                     (todoEntries.Count > 0 || next.TodosKey is not null))
-                    entries.Add(TodosEntry(todoEntries, now));
+                    entries.Add(SessionRecord.TodosEntry(todoEntries, now));
 
                 next.TodosKey = todosKey;
 
                 for (var i = next.EventCount; i < transcript.Count; i++)
-                    entries.Add(EventEntry(transcript[i], now));
+                    entries.Add(SessionRecord.EventEntry(transcript[i], now));
 
                 appended = entries.Count;
                 if (appended > 0)
@@ -296,7 +296,7 @@ public sealed class SessionStore
                 SessionEntry? entry;
                 try
                 {
-                    entry = JsonSerializer.Deserialize<SessionEntry>(line, JsonOptions);
+                    entry = JsonSerializer.Deserialize<SessionEntry>(line, SessionRecord.Options);
                 }
                 catch (JsonException)
                 {
@@ -320,11 +320,11 @@ public sealed class SessionStore
                 {
                     state.CompactionKey = string.IsNullOrWhiteSpace(entry.Summary)
                         ? null
-                        : CompactionKeyOf(entry.Summary, entry.ThroughIndex ?? 0, entry.CompressionCount ?? 1);
+                        : SessionRecord.CompactionKeyOf(entry.Summary, entry.ThroughIndex ?? 0, entry.CompressionCount ?? 1);
                 }
                 else if (string.Equals(entry.Kind, "todos", StringComparison.OrdinalIgnoreCase))
                 {
-                    state.TodosKey = TodosKeyOf(ToStoredTodos(RebuildTodos(entry.Todos)));
+                    state.TodosKey = SessionRecord.TodosKeyOf(SessionRecord.ToStoredTodos(SessionRecord.RebuildTodos(entry.Todos)));
                 }
                 else
                 {
@@ -361,21 +361,21 @@ public sealed class SessionStore
         using (var writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)))
         {
             if (baseWorkspace is not null || currentDirectory is not null)
-                writer.WriteLine(JsonSerializer.Serialize(HeaderEntry(now, baseWorkspace, currentDirectory), JsonOptions));
+                writer.WriteLine(JsonSerializer.Serialize(SessionRecord.HeaderEntry(now, baseWorkspace, currentDirectory), SessionRecord.Options));
 
             for (var i = 0; i < session.OriginalHistory.Count; i++)
-                writer.WriteLine(JsonSerializer.Serialize(MessageEntry(session.OriginalHistory[i], i, now), JsonOptions));
+                writer.WriteLine(JsonSerializer.Serialize(SessionRecord.MessageEntry(session.OriginalHistory[i], i, now), SessionRecord.Options));
 
             if (session.CompressionSummary is { Length: > 0 } summary)
                 writer.WriteLine(JsonSerializer.Serialize(
-                    CompactionEntry(summary, session.CompactionThrough, session.CompressionCount, now), JsonOptions));
+                    SessionRecord.CompactionEntry(summary, session.CompactionThrough, session.CompressionCount, now), SessionRecord.Options));
 
-            var todos = ToStoredTodos(session.Todos.Snapshot.Items);
+            var todos = SessionRecord.ToStoredTodos(session.Todos.Snapshot.Items);
             if (todos.Count > 0)
-                writer.WriteLine(JsonSerializer.Serialize(TodosEntry(todos, now), JsonOptions));
+                writer.WriteLine(JsonSerializer.Serialize(SessionRecord.TodosEntry(todos, now), SessionRecord.Options));
 
             foreach (var ev in session.Transcript)
-                writer.WriteLine(JsonSerializer.Serialize(EventEntry(ev, now), JsonOptions));
+                writer.WriteLine(JsonSerializer.Serialize(SessionRecord.EventEntry(ev, now), SessionRecord.Options));
 
             writer.Flush();
             stream.Flush(flushToDisk: true);
@@ -408,65 +408,13 @@ public sealed class SessionStore
             writer.Write('\n');
 
         foreach (var entry in entries)
-            writer.WriteLine(JsonSerializer.Serialize(entry, JsonOptions));
+            writer.WriteLine(JsonSerializer.Serialize(entry, SessionRecord.Options));
 
         writer.Flush();
         if (flushToDisk)
             stream.Flush(flushToDisk: true);
     }
 
-    private static SessionEntry HeaderEntry(DateTime now, string? baseWorkspace, string? currentDirectory) =>
-        new(0, null, null, now,
-            Kind: "session",
-            BaseWorkspace: baseWorkspace,
-            CurrentDirectory: currentDirectory,
-            Version: 1);
-
-    private static SessionEntry MessageEntry(ChatMessage message, int index, DateTime now) =>
-        new(index,
-            message.Role.Value,
-            SessionManager.Describe(message),
-            now,
-            Kind: "message",
-            Contents: BuildContents(message));
-
-    private static SessionEntry CompactionEntry(string summary, int through, int count, DateTime now) =>
-        new(0, null, null, now,
-            Kind: "compaction",
-            Summary: summary,
-            ThroughIndex: through,
-            CompressionCount: count);
-
-    private static SessionEntry TodosEntry(List<SessionTodo> todos, DateTime now) =>
-        new(0, null, null, now, Kind: "todos", Todos: todos);
-
-    private static SessionEntry EventEntry(TranscriptEvent ev, DateTime now) =>
-        new(0,
-            null,
-            ev.Text,
-            now,
-            Kind: "event",
-            Type: EventTypeName(ev.Kind),
-            ToolName: ev.ToolName,
-            Summary: ev.Summary,
-            ElapsedMs: ev.ElapsedMilliseconds,
-            Outcome: ev.Outcome.ToString(),
-            CallId: ev.CallId);
-
-    private static List<SessionTodo> ToStoredTodos(IReadOnlyList<TodoItem> items) =>
-        items
-            .Select(item => new SessionTodo(
-                item.Id,
-                item.Content,
-                TodoDisplay.StatusName(item.Status),
-                item.ActiveForm))
-            .ToList();
-
-    private static string TodosKeyOf(List<SessionTodo> todos) =>
-        JsonSerializer.Serialize(todos, JsonOptions);
-
-    private static string CompactionKeyOf(string summary, int through, int count) =>
-        $"{through}|{count}|{summary}";
 
     /// <summary>
     /// Moves <paramref name="temp"/> over <paramref name="path"/>. Uses
@@ -536,7 +484,7 @@ public sealed class SessionStore
                 SessionEntry? entry;
                 try
                 {
-                    entry = JsonSerializer.Deserialize<SessionEntry>(line, JsonOptions);
+                    entry = JsonSerializer.Deserialize<SessionEntry>(line, SessionRecord.Options);
                 }
                 catch (JsonException ex)
                 {
@@ -559,7 +507,7 @@ public sealed class SessionStore
                 }
                 else if (string.Equals(entry.Kind, "event", StringComparison.OrdinalIgnoreCase))
                 {
-                    events.Add(RebuildEvent(entry));
+                    events.Add(SessionRecord.RebuildEvent(entry));
                 }
                 else if (string.Equals(entry.Kind, "compaction", StringComparison.OrdinalIgnoreCase))
                 {
@@ -569,7 +517,7 @@ public sealed class SessionStore
                 }
                 else if (string.Equals(entry.Kind, "todos", StringComparison.OrdinalIgnoreCase))
                 {
-                    todos = RebuildTodos(entry.Todos);
+                    todos = SessionRecord.RebuildTodos(entry.Todos);
                 }
                 else
                 {
@@ -578,7 +526,7 @@ public sealed class SessionStore
                     // message back to the provider can be rejected.
                     var hasContent = entry.Contents is { Count: > 0 };
                     if (hasContent || !string.IsNullOrEmpty(entry.Text))
-                        messages.Add(Rebuild(entry));
+                        messages.Add(SessionRecord.Rebuild(entry));
                 }
             }
 
@@ -717,7 +665,7 @@ public sealed class SessionStore
                 SessionEntry? entry;
                 try
                 {
-                    entry = JsonSerializer.Deserialize<SessionEntry>(line, JsonOptions);
+                    entry = JsonSerializer.Deserialize<SessionEntry>(line, SessionRecord.Options);
                 }
                 catch (JsonException)
                 {
@@ -814,148 +762,6 @@ public sealed class SessionStore
         }
     }
 
-    private static ChatMessage Rebuild(SessionEntry entry)
-    {
-        var role = entry.Role switch
-        {
-            "user" => ChatRole.User,
-            "assistant" => ChatRole.Assistant,
-            "tool" => ChatRole.Tool,
-            "system" => ChatRole.System,
-            _ => ChatRole.User,
-        };
-
-        if (entry.Contents is { Count: > 0 })
-        {
-            var contents = new List<AIContent>(entry.Contents.Count);
-
-            foreach (var content in entry.Contents)
-            {
-                switch (content.Type)
-                {
-                    case "text" when !string.IsNullOrEmpty(content.Text):
-                        contents.Add(new TextContent(content.Text));
-                        break;
-
-                    case "call":
-                        contents.Add(new FunctionCallContent(
-                            content.CallId ?? string.Empty,
-                            content.Name ?? string.Empty,
-                            content.Arguments));
-                        break;
-
-                    case "result":
-                        contents.Add(new FunctionResultContent(
-                            content.CallId ?? string.Empty,
-                            content.Result ?? string.Empty));
-                        break;
-                }
-            }
-
-            if (contents.Count > 0)
-                return new ChatMessage(role, contents);
-        }
-
-        // Old sessions only stored flattened text; keeping this path makes them loadable.
-        return new ChatMessage(role, entry.Text ?? string.Empty);
-    }
-
-    private static List<ContentEntry>? BuildContents(ChatMessage message)
-    {
-        if (message.Contents.Count == 0)
-            return null;
-
-        var contents = new List<ContentEntry>(message.Contents.Count);
-
-        foreach (var content in message.Contents)
-        {
-            switch (content)
-            {
-                case TextContent text when !string.IsNullOrEmpty(text.Text):
-                    contents.Add(new ContentEntry("text", Text: text.Text));
-                    break;
-
-                case FunctionCallContent call:
-                    contents.Add(new ContentEntry(
-                        "call",
-                        CallId: call.CallId,
-                        Name: call.Name,
-                        Arguments: call.Arguments is null
-                            ? null
-                            : new Dictionary<string, object?>(call.Arguments)));
-                    break;
-
-                case FunctionResultContent result:
-                    contents.Add(new ContentEntry(
-                        "result",
-                        CallId: result.CallId,
-                        Result: result.Result?.ToString()));
-                    break;
-            }
-        }
-
-        return contents.Count == 0 ? null : contents;
-    }
-
-    /// <summary>
-    /// Rebuilds the todo list from its stored form. An item whose status cannot be read
-    /// is restored as pending rather than dropped: losing the text would be worse.
-    /// </summary>
-    private static List<TodoItem> RebuildTodos(List<SessionTodo>? todos)
-    {
-        var items = new List<TodoItem>(todos?.Count ?? 0);
-        if (todos is null)
-            return items;
-
-        foreach (var todo in todos)
-        {
-            if (todo is null || string.IsNullOrWhiteSpace(todo.Content))
-                continue;
-
-            if (!TodoDisplay.TryParseStatus(todo.Status, out var status))
-                status = TodoStatus.Pending;
-
-            items.Add(new TodoItem(todo.Id ?? string.Empty, todo.Content, status, todo.ActiveForm));
-        }
-
-        return items;
-    }
-
-    private static TranscriptEvent RebuildEvent(SessionEntry entry)
-    {
-        var kind = entry.Type?.ToLowerInvariant() switch
-        {
-            "assistant" => TranscriptEventKind.Assistant,
-            "thinking" => TranscriptEventKind.Thinking,
-            "tool_call" => TranscriptEventKind.ToolCall,
-            "tool_result" => TranscriptEventKind.ToolResult,
-            "system" => TranscriptEventKind.System,
-            _ => TranscriptEventKind.User,
-        };
-
-        var outcome = Enum.TryParse<ToolOutcome>(entry.Outcome, ignoreCase: true, out var parsed)
-            ? parsed
-            : ToolOutcome.Success;
-
-        return new TranscriptEvent(
-            kind,
-            entry.Text ?? string.Empty,
-            entry.ToolName,
-            entry.Summary,
-            entry.ElapsedMs ?? 0,
-            outcome,
-            entry.CallId);
-    }
-
-    private static string EventTypeName(TranscriptEventKind kind) => kind switch
-    {
-        TranscriptEventKind.Assistant => "assistant",
-        TranscriptEventKind.Thinking => "thinking",
-        TranscriptEventKind.ToolCall => "tool_call",
-        TranscriptEventKind.ToolResult => "tool_result",
-        TranscriptEventKind.System => "system",
-        _ => "user",
-    };
 
     private static string TruncateTitle(string value)
     {
@@ -978,37 +784,4 @@ public sealed class SessionStore
         return $"{stamp}-{suffix}";
     }
 
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-        WriteIndented = false,
-    };
-
-    private sealed record SessionEntry(
-        int Index,
-        string? Role,
-        string? Text,
-        DateTime Timestamp,
-        string? Kind = null,
-        string? Type = null,
-        string? ToolName = null,
-        string? Summary = null,
-        long? ElapsedMs = null,
-        string? Outcome = null,
-        string? CallId = null,
-        List<ContentEntry>? Contents = null,
-        int? ThroughIndex = null,
-        int? CompressionCount = null,
-        string? BaseWorkspace = null,
-        string? CurrentDirectory = null,
-        List<SessionTodo>? Todos = null,
-        int? Version = null);
-
-    private sealed record ContentEntry(
-        string Type,
-        string? Text = null,
-        string? CallId = null,
-        string? Name = null,
-        Dictionary<string, object?>? Arguments = null,
-        string? Result = null);
 }
