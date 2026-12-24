@@ -21,8 +21,7 @@ public sealed class AgentRuntime : IDisposable
     private readonly FileSnapshotStore _snapshots;
     private readonly SessionStore _store;
     private readonly SubagentFactory _subagentFactory;
-    private readonly LocalMcpServerManager _mcpServers;
-    private readonly IList<ITool> _builtInTools;
+    private readonly RuntimeToolSet? _toolSet;
     private readonly RuntimeConfigStore _configStore;
     private AgentEngine? _engine;
     private bool _resetAgentSession;
@@ -76,8 +75,8 @@ public sealed class AgentRuntime : IDisposable
         {
             OnRetry = onRetry,
             OnToolProgress = onToolProgress,
-            // Resolved when the stream is parsed, by which time Tools is populated below.
-            ToolProgressSpecs = ResolveToolProgressSpec,
+            // Resolved when the stream is parsed, by which time the tool set exists.
+            ToolProgressSpecs = toolName => _toolSet?.ResolveProgress(toolName),
         };
 
         try
@@ -96,17 +95,19 @@ public sealed class AgentRuntime : IDisposable
             modelId: _models.Model.Id);
         _transcriptObserver.Session = Session;
 
-        _mcpServers = LocalMcpServerManager.Connect(Workspace.BaseWorkspace);
+        var mcpServers = LocalMcpServerManager.Connect(Workspace.BaseWorkspace);
         try
         {
-            _subagentFactory.McpTools = () => _mcpServers.Tools;
-            _builtInTools = ToolRegistry.CreateTools(
+            // The MCP list is read lazily: discovery finishes in the background.
+            _subagentFactory.McpTools = () => _toolSet?.Mcp ?? Array.Empty<ITool>();
+            var builtInTools = ToolRegistry.CreateTools(
                 Workspace, Background, Subagents, subagentDefinitions, config,
                 onWorkingDirectoryChanged: OnWorkingDirectoryChangedByTool,
                 questionPrompt: questionPrompt,
                 // Resolved per call, so the tools follow the session that is open now: a
                 // resume brings its own plan and a model switch keeps the current one.
                 todos: () => Session.Todos);
+            _toolSet = new RuntimeToolSet(builtInTools, mcpServers);
             _snapshots = new FileSnapshotStore();
             _store = store ?? new SessionStore(workspaceDirectory: Workspace.BaseWorkspace);
 
@@ -134,27 +135,13 @@ public sealed class AgentRuntime : IDisposable
         catch
         {
             // Discovery may already have started child processes.
-            _mcpServers.Dispose();
+            _toolSet?.Dispose();
+            mcpServers.Dispose();
             throw;
         }
     }
 
     public AppConfig Config { get; }
-
-    /// <summary>Looks up a tool's declared live-progress policy by model-visible name.</summary>
-    private ToolProgressSpec? ResolveToolProgressSpec(string toolName)
-    {
-        if (_builtInTools is null)
-            return null;
-
-        foreach (var tool in _builtInTools.Concat(_mcpServers.Tools))
-        {
-            if (string.Equals(tool.Name, toolName, StringComparison.OrdinalIgnoreCase))
-                return tool.Progress;
-        }
-
-        return null;
-    }
 
     public ConfigLocation ConfigLocation { get; }
     public CredentialResolution Credentials { get; }
@@ -169,14 +156,12 @@ public sealed class AgentRuntime : IDisposable
     public string WorkingDirectory => Workspace.CurrentDirectory;
 
     /// <summary>The built-ins plus a snapshot of the MCP tools available now.</summary>
-    public IList<ITool> Tools => _mcpServers.Tools is { Count: > 0 } mcpTools
-        ? [.. _builtInTools, .. mcpTools]
-        : _builtInTools;
+    public IList<ITool> Tools => _toolSet?.All ?? Array.Empty<ITool>();
 
-    public bool IsMcpLoading => !_mcpServers.Completion.IsCompleted;
+    public bool IsMcpLoading => _toolSet?.IsMcpLoading ?? false;
 
     /// <summary>Local MCP tools successfully discovered and registered for this runtime.</summary>
-    public IReadOnlyList<LoadedMcpTool> McpTools => _mcpServers.LoadedTools;
+    public IReadOnlyList<LoadedMcpTool> McpTools => _toolSet?.LoadedMcpTools ?? Array.Empty<LoadedMcpTool>();
 
     public FileSnapshotStore Snapshots => _snapshots;
     public SessionStore Store => _store;
@@ -278,8 +263,8 @@ public sealed class AgentRuntime : IDisposable
         var engine = new AgentEngine(
             ChatClient,
             Session,
-            _builtInTools,
-            additionalTools: () => _mcpServers.Tools,
+            _toolSet!.BuiltIn,
+            additionalTools: () => _toolSet.Mcp,
             onThinking: chunk =>
             {
                 // Read at call time so --no-thinking can be toggled without rebuilding.
@@ -603,7 +588,7 @@ public sealed class AgentRuntime : IDisposable
         _models.DisposeClient();
         Background.Dispose();
         Subagents.Dispose();
-        _mcpServers.Dispose();
+        _toolSet?.Dispose();
     }
 
     /// <summary>
