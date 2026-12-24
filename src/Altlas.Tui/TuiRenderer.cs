@@ -250,7 +250,7 @@ public sealed class TuiRenderer : IRenderer
 
             EndRateLimitLocked();
             var success = outcome == ToolOutcome.Success;
-            var displayName = ToolDisplay.ShortName(toolName);
+            var displayName = ToolNames.ShortName(toolName);
             var body = string.IsNullOrEmpty(summary) ? displayName : $"{displayName}: {summary}";
 
             var spans = new List<StyledSpan>
@@ -576,7 +576,7 @@ public sealed class TuiRenderer : IRenderer
             // Read tools return data to the agent (left); action tools take input (right).
             new(IsReadTool(toolName) ? Theme.ToolArrowOut : Theme.ToolArrowIn, TextRole.Accent, TextStyle.Bold),
             new(" "),
-            new(ToolDisplay.ShortName(toolName), TextRole.Body, TextStyle.Bold),
+            new(ToolNames.ShortName(toolName), TextRole.Body, TextStyle.Bold),
         };
 
         if (!string.IsNullOrEmpty(argumentSummary))

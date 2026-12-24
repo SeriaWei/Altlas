@@ -420,7 +420,7 @@ public sealed class SpectreRenderer : IRenderer
     /// </summary>
     private void WriteToolLineLocked(string toolName, string argumentSummary)
     {
-        var displayName = ToolDisplay.ShortName(toolName);
+        var displayName = ToolNames.ShortName(toolName);
         var arrow = Capabilities.Ansi ? Ansi.BoldCyan(Theme.ToolArrow.TrimEnd()) : Theme.ToolArrow.TrimEnd();
         var name = Capabilities.Ansi ? Ansi.Bold(displayName) : displayName;
         var args = Capabilities.Ansi ? Ansi.Gray(argumentSummary) : argumentSummary;
@@ -436,7 +436,7 @@ public sealed class SpectreRenderer : IRenderer
     public void ToolCall(string toolName, string argumentSummary)
     {
         ThinkingEnded();
-        Activity(label: $"Running {ToolDisplay.ShortName(toolName)}");
+        Activity(label: $"Running {ToolNames.ShortName(toolName)}");
 
         lock (_gate)
         {
@@ -529,7 +529,7 @@ public sealed class SpectreRenderer : IRenderer
             _out.Write(paint(icon));
             _out.Write(' ');
 
-            var displayName = ToolDisplay.ShortName(toolName);
+            var displayName = ToolNames.ShortName(toolName);
             var body = string.IsNullOrEmpty(summary) ? displayName : $"{displayName}: {summary}";
             _out.Write(Capabilities.Ansi ? Ansi.Dim(body) : body);
 
