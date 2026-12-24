@@ -76,7 +76,7 @@ public sealed class ToolGuard
         Log.Debug("tool", "{0} <- {1}", toolName, DescribeArguments(dictionary));
 
         foreach (var observer in _observers)
-            observer.OnCall(new ToolCallInfo(toolName, summary, dictionary));
+            observer.OnCall(new ToolCallInfo(toolName, summary, dictionary, tool.Capabilities));
 
         var denial = await CheckCommandAsync(tool, dictionary, ct);
         if (denial is not null)
@@ -179,7 +179,8 @@ public sealed class ToolGuard
         string summary,
         string rawResult,
         TimeSpan elapsed,
-        ToolOutcome outcome)
+        ToolOutcome outcome,
+        ToolCapabilities? capabilities = null)
     {
         if (outcome == ToolOutcome.Error)
         {
@@ -204,7 +205,7 @@ public sealed class ToolGuard
         }
 
         foreach (var observer in _observers)
-            observer.OnResult(new ToolResultInfo(toolName, summary, rawResult, elapsed, outcome));
+            observer.OnResult(new ToolResultInfo(toolName, summary, rawResult, elapsed, outcome, capabilities));
     }
 
     /// <summary>

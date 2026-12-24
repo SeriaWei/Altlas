@@ -36,30 +36,11 @@ public sealed class RendererToolObserver : IToolObserver
             _renderer.ToolResult(result.ToolName, result.Summary, result.Elapsed, result.Outcome);
 
         // The result line is only a summary; the plan is what the user wants to see.
-        if (!TodoToolNames.IsTodoTool(result.ToolName))
+        // The tool declares this through its capabilities, so the CLI keeps no tool-name list.
+        if (result.Capabilities?.IsTodoList != true)
             return;
 
         if (_todos?.Invoke() is { } list)
             _renderer.TodoList(list.Snapshot, detailed: true);
     }
-}
-
-/// <summary>The names of the tools that read or edit the todo list.</summary>
-public static class TodoToolNames
-{
-    private static readonly HashSet<string> Names = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "TodoWrite",
-        "TodoAdd",
-        "TodoUpdate",
-        "TodoList",
-        "TodoRemove",
-        "TodoClear",
-    };
-
-    /// <summary>True when the named tool reads or edits the todo list.</summary>
-    public static bool IsTodoTool(string toolName) => Names.Contains(toolName);
-
-    /// <summary>Every todo tool name.</summary>
-    public static IReadOnlyCollection<string> All => Names;
 }

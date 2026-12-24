@@ -479,7 +479,8 @@ public class TodoPresentationTests
             "Added 2 todos.",
             "Todo list (0/2 completed):\n[ ] 1. Read it\n[ ] 2. Change it",
             TimeSpan.FromMilliseconds(3),
-            ToolOutcome.Success));
+            ToolOutcome.Success,
+            new ToolCapabilities { IsTodoList = true }));
 
         var text = Ansi.Strip(writer.ToString());
 

@@ -149,7 +149,7 @@ public sealed class ToolCallLogger : DelegatingAIFunction
     {
         if (_guard is not null)
         {
-            _guard.AfterInvoke(toolName, display, raw, elapsed, outcome);
+            _guard.AfterInvoke(toolName, display, raw, elapsed, outcome, _tool.Capabilities);
             return;
         }
 
