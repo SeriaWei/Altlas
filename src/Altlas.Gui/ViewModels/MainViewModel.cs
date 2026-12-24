@@ -17,10 +17,7 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
 {
     private readonly AgentSessionService? _service;
 
-    private ThinkingItem? _currentThinking;
-    private AssistantMessageItem? _currentAssistant;
-    private readonly Queue<ToolCallItem> _runningTools = new();
-    private readonly object _streamGate = new();
+    private readonly ChatStreamController _stream;
     private DispatcherTimer? _flushTimer;
     private DispatcherTimer? _statusTimer;
 
@@ -190,7 +187,11 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
     [ObservableProperty]
     private string _readySummary = "";
 
-    private MainViewModel(AgentSessionService? service) => _service = service;
+    private MainViewModel(AgentSessionService? service)
+    {
+        _service = service;
+        _stream = new ChatStreamController(Items);
+    }
 
     /// <summary>Boots the runtime exactly like the CLI does, returning a ready VM.</summary>
     public static MainViewModel Create()
@@ -260,7 +261,7 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
 
         // Streaming commit: fold chunks into blocks and refresh only the tail block ~16x/s.
         _flushTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(60) };
-        _flushTimer.Tick += (_, _) => FlushStreaming();
+        _flushTimer.Tick += (_, _) => _stream.Flush();
         _flushTimer.Start();
 
         // Status refresh: background work and context usage change without a turn.
@@ -401,69 +402,23 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
     private void OnTurnStarted() => OnUi(() =>
     {
         IsBusy = true;
-        _currentThinking = null;
-        _currentAssistant = null;
-        lock (_runningTools) _runningTools.Clear();
+        _stream.BeginTurn();
     });
 
-    private void OnThinkingChunk(string chunk) => OnUi(() =>
-    {
-        if (_currentThinking is null)
-        {
-            _currentAssistant = null; // a new answer bubble starts fresh after thinking
-            _currentThinking = new ThinkingItem();
-            Items.Add(_currentThinking);
-        }
-        _currentThinking.Append(chunk);
-    });
+    private void OnThinkingChunk(string chunk) => OnUi(() => _stream.ThinkingChunk(chunk));
 
-    private void OnTextChunk(string chunk) => OnUi(() =>
-    {
-        CloseThinking();
-        if (_currentAssistant is null)
-        {
-            _currentAssistant = new AssistantMessageItem { IsStreaming = true };
-            Items.Add(_currentAssistant);
-        }
-        _currentAssistant.Append(chunk);
-    });
+    private void OnTextChunk(string chunk) => OnUi(() => _stream.TextChunk(chunk));
 
-    private void OnToolCall(ToolCallInfo call) => OnUi(() =>
-    {
-        CloseThinking();
-        CloseAnswer();
-        var item = new ToolCallItem(call.ToolName, call.ArgumentSummary);
-        Items.Add(item);
-        lock (_runningTools) _runningTools.Enqueue(item);
-    });
+    private void OnToolCall(ToolCallInfo call) => OnUi(() => _stream.ToolCall(call));
 
-    private void OnToolResult(ToolResultInfo result) => OnUi(() =>
-    {
-        ToolCallItem? match = null;
-        lock (_runningTools)
-        {
-            // Prefer the oldest running card with the same tool name; fall back to oldest.
-            match = _runningTools.FirstOrDefault(t => t.ToolName == result.ToolName)
-                    ?? _runningTools.FirstOrDefault();
-            if (match is not null)
-                _runningTools.Dequeue();
-        }
-
-        if (match is null)
-        {
-            match = new ToolCallItem(result.ToolName, string.Empty);
-            Items.Add(match);
-        }
-        match.Complete(result.Summary, result.RawResult, result.Elapsed, result.Outcome);
-    });
+    private void OnToolResult(ToolResultInfo result) => OnUi(() => _stream.ToolResult(result));
 
     private void OnCompressed(CompressionReport report) => OnUi(() =>
     {
         if (!report.Performed)
             return;
 
-        CloseThinking();
-        CloseAnswer();
+        _stream.EndStreaming();
         Items.Add(new SystemMessageItem(
             $"Compacted history: {report.MessagesBefore} → {report.MessagesAfter} messages, " +
             $"~{report.TokensBefore:N0} → ~{report.TokensAfter:N0} tokens",
@@ -625,9 +580,8 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
 
     private void OnTurnEnded(TurnResult result) => OnUi(() =>
     {
-        FlushStreaming();
-        CloseThinking();
-        CloseAnswer();
+        _stream.Flush();
+        _stream.EndStreaming();
         IsBusy = false;
 
         if (result.Cancelled)
@@ -659,26 +613,6 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
         // A subagent may have finished while this turn was running; deliver it now.
         _ = DeliverPendingSubagentResultsAsync();
     });
-
-    private void FlushStreaming()
-    {
-        _currentThinking?.Commit();
-        _currentAssistant?.Commit();
-    }
-
-    private void CloseThinking()
-    {
-        if (_currentThinking is null) return;
-        _currentThinking.Finish();
-        _currentThinking = null;
-    }
-
-    private void CloseAnswer()
-    {
-        if (_currentAssistant is null) return;
-        _currentAssistant.Finish();
-        _currentAssistant = null;
-    }
 
     // --------------------------------------------------------------- commands
 
@@ -866,8 +800,7 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
         var savedId = _service?.NewSession(saveCurrent: true);
         Items.Clear();
         ChangedFiles.Clear();
-        _currentThinking = null;
-        _currentAssistant = null;
+        _stream.Reset();
         ShowHero = true;
         Items.Add(new SystemMessageItem(savedId is null
             ? "Started a new session."
@@ -891,8 +824,7 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
 
         Items.Clear();
         ShowHero = false;
-        _currentThinking = null;
-        _currentAssistant = null;
+        _stream.Reset();
         LoadSession(_service.Runtime.Session);
 
         Items.Add(new SystemMessageItem(
