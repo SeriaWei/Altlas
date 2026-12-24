@@ -390,4 +390,20 @@ dotnet test
 The suite covers the engine, tools, configuration, session persistence, compaction,
 the renderer, Markdown streaming, the line editor, snapshots and CLI parsing.
 
+### Fake LLM endpoint for end-to-end tests
+
+`test/Altlas.LlmSimulator` is an OpenAI-compatible server that answers both
+`POST /v1/chat/completions` and `POST /v1/responses`, streamed or not. Each request
+picks a scripted case with a `[sim:<case>]` tag in its latest user message (for example
+`[sim:tool-call]`, `[sim:reasoning]`, `[sim:flaky-429]`); `GET /sim/cases` lists them all.
+Output is streamed as real o200k_base token pieces, and every incoming request is printed
+to the console in full (headers and body).
+
+```bash
+dotnet run --project test/Altlas.LlmSimulator -- --urls http://127.0.0.1:5187
+```
+
+`test/Altlas.LlmSimulator.Tests` runs the simulator in-process and also drives it through
+`ChatClientFactory`, so the E2E checks cover both API types.
+
 See `docs/ux-research-and-plan.md` for the UX audit that motivated these changes.

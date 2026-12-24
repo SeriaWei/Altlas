@@ -7,5 +7,7 @@
   <Project Path="src/Altlas.Tools/Altlas.Tools.csproj" />
   <Project Path="src/Altlas.Tui/Altlas.Tui.csproj" />
   <Project Path="src/Altlas.Ui/Altlas.Ui.csproj" />
+  <Project Path="test/Altlas.LlmSimulator/Altlas.LlmSimulator.csproj" />
+  <Project Path="test/Altlas.LlmSimulator.Tests/Altlas.LlmSimulator.Tests.csproj" />
   <Project Path="test/Altlas.Tests/Altlas.Tests.csproj" />
 </Solution>
