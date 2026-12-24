@@ -29,6 +29,9 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
 
     /// <summary>Owns the plan panel rows and the subscription to the session's todo list.</summary>
     private readonly TodoPanelController _todoPanel;
+
+    /// <summary>Owns the session sidebar data and session lifecycle helpers.</summary>
+    private readonly SessionSidebarController _sessions;
     private bool _disposed;
     private TaskCompletionSource<CommandApprovalResult>? _approvalTcs;
     private TaskCompletionSource<QuestionResult>? _questionTcs;
@@ -52,13 +55,15 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
     public ObservableCollection<QuestionPromptVm> PendingQuestions { get; } = new();
 
     public ChatItemCollection Items { get; } = new();
-    public ObservableCollection<SessionRow> Sessions { get; } = new();
+    public ObservableCollection<SessionRow> Sessions => _sessions.Sessions;
     public ObservableCollection<ModelRow> Models { get; } = new();
 
     /// <summary>The subagent sidebar rows, forwarded from the panel controller.</summary>
     public ObservableCollection<SubagentRow> Subagents => _subagentPanel.Rows;
     public ObservableCollection<CommandRow> Commands { get; } = new();
-    public ObservableCollection<string> ChangedFiles { get; } = new();
+
+    /// <summary>Files the last turn touched, forwarded from the session controller.</summary>
+    public ObservableCollection<string> ChangedFiles => _sessions.ChangedFiles;
 
     // The plan the agent is working through, forwarded from the panel controller. Rebuilt
     // from a snapshot on every change, so the view never sees the list mid-mutation.
@@ -183,7 +188,8 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
         _stream = new ChatStreamController(Items);
         _retryNotices = new RetryNoticeController(Items);
         _subagentPanel = new SubagentPanelController(Items, () => _service, () => IsBusy, RefreshStatus);
-        _todoPanel = new TodoPanelController(Items, () => _service, ApplyTodoSummary, TrySaveSessionQuietly);
+        _sessions = new SessionSidebarController(() => _service);
+        _todoPanel = new TodoPanelController(Items, () => _service, ApplyTodoSummary, _sessions.SaveQuietly);
     }
 
     /// <summary>Boots the runtime exactly like the CLI does, returning a ready VM.</summary>
@@ -573,9 +579,9 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
     private void NewSession()
     {
         // Persist first so the previous conversation stays resumable.
-        var savedId = _service?.NewSession(saveCurrent: true);
+        var savedId = _sessions.StartNew();
         Items.Clear();
-        ChangedFiles.Clear();
+        _sessions.ChangedFiles.Clear();
         _stream.Reset();
         ShowHero = true;
         Items.Add(new SystemMessageItem(savedId is null
@@ -592,7 +598,7 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
     private void ResumeSession(SessionRow? row)
     {
         if (_service is null || row is null) return;
-        if (!_service.ResumeSession(row.Id))
+        if (!_sessions.Resume(row.Id))
         {
             Items.Add(new SystemMessageItem($"Session '{row.Id}' not found.", SystemNoticeKind.Error));
             return;
@@ -1065,22 +1071,9 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
             row.IsActive = string.Equals(row.Text, ThinkingLabel, StringComparison.OrdinalIgnoreCase);
     }
 
-    private void RefreshSessionList()
-    {
-        if (_service is null) return;
-        var current = _service.Runtime.SessionId;
-        Sessions.Clear();
-        foreach (var info in _service.ListSessions())
-            Sessions.Add(new SessionRow(info.Id, info.Title, info.MessageCount, info.UpdatedUtc, info.Id == current));
-    }
+    private void RefreshSessionList() => _sessions.RefreshList();
 
-    private void RefreshChangedFiles()
-    {
-        if (_service is null) return;
-        ChangedFiles.Clear();
-        foreach (var f in _service.UndoableFiles)
-            ChangedFiles.Add(f);
-    }
+    private void RefreshChangedFiles() => _sessions.RefreshChangedFiles();
 
     private void RefreshStatus()
     {
@@ -1163,20 +1156,7 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
     /// Saves after a plan edit, so a user change is not lost if the app closes before the
     /// next turn. A failure here is only worth a log line: the change is already applied.
     /// </summary>
-    private void TrySaveSessionQuietly()
-    {
-        if (_service is null || _service.Runtime.Session.OriginalHistory.Count == 0)
-            return;
-
-        try
-        {
-            _service.SaveSession();
-        }
-        catch (Exception ex) when (ex is System.IO.IOException or System.UnauthorizedAccessException)
-        {
-            Log.Warning("gui", $"Could not save the session after a todo change: {ex.Message}");
-        }
-    }
+    private void TrySaveSessionQuietly() => _sessions.SaveQuietly();
 
     // --------------------------------------------------------------- theme
 
