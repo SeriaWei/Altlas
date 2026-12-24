@@ -615,115 +615,16 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
     /// </summary>
     private void LoadSession(SessionManager session)
     {
-        if (session.Transcript.Count > 0)
-            LoadTranscript(session.Transcript);
-        else
-            LoadHistory(session.OriginalHistory);
+        var rows = session.Transcript.Count > 0
+            ? TranscriptReplayer.FromTranscript(session.Transcript)
+            : TranscriptReplayer.FromHistory(session.OriginalHistory);
+
+        foreach (var row in rows)
+            Items.Add(row);
 
         // A resumed session brings its own plan, so the panel follows the new list.
         BindTodos();
     }
-
-    private void LoadTranscript(IReadOnlyList<TranscriptEvent> events)
-    {
-        var running = new List<ToolCallItem>();
-
-        foreach (var ev in events)
-        {
-            switch (ev.Kind)
-            {
-                case TranscriptEventKind.User:
-                    Items.Add(new UserMessageItem(ev.Text));
-                    break;
-
-                case TranscriptEventKind.Assistant:
-                {
-                    var assistant = new AssistantMessageItem();
-                    assistant.SetMarkdown(ev.Text);
-                    Items.Add(assistant);
-                    break;
-                }
-
-                case TranscriptEventKind.Thinking:
-                {
-                    var thinking = new ThinkingItem();
-                    thinking.SetMarkdown(ev.Text);
-                    Items.Add(thinking);
-                    break;
-                }
-
-                case TranscriptEventKind.ToolCall:
-                {
-                    var card = new ToolCallItem(ev.ToolName ?? "tool", ev.Text);
-                    Items.Add(card);
-                    running.Add(card);
-                    break;
-                }
-
-                case TranscriptEventKind.ToolResult:
-                {
-                    var match = running.FirstOrDefault(t => t.ToolName == ev.ToolName)
-                                ?? running.FirstOrDefault();
-                    if (match is not null)
-                    {
-                        running.Remove(match);
-                    }
-                    else
-                    {
-                        match = new ToolCallItem(ev.ToolName ?? "tool", string.Empty);
-                        Items.Add(match);
-                    }
-
-                    match.Complete(
-                        ev.Summary ?? string.Empty,
-                        ev.Text,
-                        TimeSpan.FromMilliseconds(ev.ElapsedMilliseconds),
-                        ev.Outcome);
-                    break;
-                }
-
-                case TranscriptEventKind.System:
-                    Items.Add(new SystemMessageItem(ev.Text, SystemNoticeKind.Info));
-                    break;
-            }
-        }
-    }
-
-    /// <summary>
-    /// Replays a persisted conversation that predates display transcripts. Each message is
-    /// rendered by role — user prompt, assistant answer, or a tool card — mirroring the CLI's
-    /// <c>HistoryRenderer.RenderHistory</c> fallback.
-    /// </summary>
-    private void LoadHistory(IReadOnlyList<ChatMessage> messages)
-    {
-        foreach (var msg in messages)
-        {
-            var role = msg.Role.Value;
-            var text = string.IsNullOrWhiteSpace(msg.Text) ? SessionManager.Describe(msg) : msg.Text;
-            if (string.IsNullOrWhiteSpace(text))
-                continue;
-
-            if (role.Equals("user", StringComparison.OrdinalIgnoreCase))
-                Items.Add(new UserMessageItem(text));
-            else if (role.Equals("assistant", StringComparison.OrdinalIgnoreCase))
-            {
-                var assistant = new AssistantMessageItem();
-                assistant.SetMarkdown(text);
-                Items.Add(assistant);
-            }
-            else if (role.Equals("tool", StringComparison.OrdinalIgnoreCase))
-            {
-                var card = new ToolCallItem("tool", string.Empty);
-                card.Complete(Preview(text), Preview(text, 6000), TimeSpan.Zero, ToolOutcome.Success);
-                Items.Add(card);
-            }
-            else
-                Items.Add(new SystemMessageItem($"[{role}] {text}", SystemNoticeKind.Info));
-        }
-    }
-
-    private static string Preview(string value, int max = 800) =>
-        value.Length > max ? value[..max] + $"\n… [truncated {value.Length - max} chars]" : value;
 
     [RelayCommand]
     private void SelectModel(ModelRow? row)
