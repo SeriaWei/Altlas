@@ -22,9 +22,7 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
     private DispatcherTimer? _statusTimer;
 
     /// <summary>Drives the live seconds on the newest rate-limit notice.</summary>
-    private DispatcherTimer? _retryCountdown;
-    private SystemMessageItem? _retryCountdownItem;
-    private RetryInfo? _retryCountdownInfo;
+    private readonly RetryNoticeController _retryNotices;
     private bool _disposed;
     private TaskCompletionSource<CommandApprovalResult>? _approvalTcs;
     private TaskCompletionSource<QuestionResult>? _questionTcs;
@@ -191,6 +189,7 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
     {
         _service = service;
         _stream = new ChatStreamController(Items);
+        _retryNotices = new RetryNoticeController(Items);
     }
 
     /// <summary>Boots the runtime exactly like the CLI does, returning a ready VM.</summary>
@@ -330,74 +329,11 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
     /// </summary>
     public void AddRetryNotice(RetryInfo info) => OnUi(() =>
     {
-        FinishRetryCountdown();
-
         if (_disposed)
             return;
 
-        var item = new SystemMessageItem(info.ToNotice(), SystemNoticeKind.Warning);
-        Items.Add(item);
-
-        var now = DateTimeOffset.UtcNow;
-        var deadline = now + info.Delay;
-
-        var timer = new DispatcherTimer();
-        _retryCountdown = timer;
-        _retryCountdownItem = item;
-        _retryCountdownInfo = info;
-
-        void ScheduleNext(DateTimeOffset at)
-        {
-            var delay = RetryCountdown.DelayUntilNextTick(deadline, at);
-            if (delay <= TimeSpan.Zero)
-            {
-                FinishRetryCountdown();
-                return;
-            }
-
-            // A few milliseconds past the boundary so the tick lands on the new whole
-            // second instead of firing just before it and seeing the same reading.
-            timer.Interval = delay + TimeSpan.FromMilliseconds(20);
-        }
-
-        timer.Tick += (_, _) =>
-        {
-            if (!ReferenceEquals(_retryCountdown, timer))
-            {
-                timer.Stop();
-                return;
-            }
-
-            var at = DateTimeOffset.UtcNow;
-            if (RetryCountdown.Remaining(deadline, at) <= TimeSpan.Zero)
-            {
-                FinishRetryCountdown();
-                return;
-            }
-
-            item.Text = RetryCountdown.Text(info, deadline, at);
-            ScheduleNext(at);
-        };
-
-        ScheduleNext(now);
-        timer.Start();
+        _retryNotices.Show(info);
     });
-
-    /// <summary>
-    /// Stops the current countdown, if any, and settles its notice on the full-delay wording.
-    /// Runs when the wait ends, when a newer retry supersedes the notice, and on dispose.
-    /// </summary>
-    private void FinishRetryCountdown()
-    {
-        _retryCountdown?.Stop();
-        _retryCountdown = null;
-
-        if (_retryCountdownItem is { } item && _retryCountdownInfo is { } info)
-            item.Text = info.ToNotice();
-
-        _retryCountdownItem = null;
-        _retryCountdownInfo = null;
-    }
 
     private void OnTurnStarted() => OnUi(() =>
     {
@@ -1755,7 +1691,7 @@ public partial class MainViewModel : ObservableObject, ICommandApproval, IQuesti
         _flushTimer?.Stop();
         _statusTimer?.Stop();
         _busySpinner?.Stop();
-        FinishRetryCountdown();
+        _retryNotices.Finish();
 
         foreach (var id in _subagentLiveHandlers.Keys.ToList())
             UnsubscribeSubagentLive(id);
