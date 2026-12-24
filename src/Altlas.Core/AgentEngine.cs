@@ -144,36 +144,23 @@ public class AgentEngine
         Action<RetryInfo>? onRetry = null,
         Func<IReadOnlyList<ITool>>? additionalTools = null)
     {
-        // Compaction may be configured to use a cheaper model; fall back to the active one.
-        _rawChatClient = compactionChatClient ?? chatClient;
         _session = session;
 
-        // Some endpoints answer with the model's raw tool-call markup in the content
-        // field instead of a structured tool_calls block (seen with SenseNova: the
-        // special tokens arrive detokenized as "<｜DSML｜invoke name=\"...\">"). That text
-        // reaches the function-invoking layer as a plain answer, so the loop would end
-        // without running the tool. This client recovers those calls below the agent, so
-        // they are invoked like any other call and the loop keeps going.
-        var textToolCalls = new TextToolCallChatClient(chatClient);
+        // The decorator stack is built in one place so its order and intent are visible.
+        // Compaction may be configured to use a cheaper model; the factory falls back to
+        // the active client when none is supplied.
+        var pipeline = ChatClientPipelineFactory.Create(
+            chatClient,
+            session,
+            summarizer: compactionChatClient,
+            onThinking: onThinking,
+            extraReasoningFields: extraReasoningFields);
 
-        // Calibration sits directly above the provider-facing text-tool layer, so it
-        // measures the exact message list that is sent (after request compaction and
-        // deterministic elision) and pairs it with the provider's reported usage.
-        _calibration = new CalibrationChatClient(textToolCalls, session);
-
-        // Deterministic hard guard: keeps every individual request inside the window even
-        // when summarization fails or a single tool result is oversized.
-        var sizeGuard = new ToolResultElisionChatClient(_calibration, session);
-
-        // Request-time compaction: a single turn can contain an unbounded tool-calling
-        // loop whose in-flight messages never reach the session's between-turn compaction
-        // check. This layer summarizes older in-flight messages before each model call.
-        _requestCompaction = new RequestCompactionChatClient(sizeGuard, session, _rawChatClient);
-
-        _turnTracker = new TurnTrackingChatClient(_requestCompaction);
-        _chatClient = onThinking is null
-            ? _turnTracker
-            : new ThinkingRevealChatClient(_turnTracker, onThinking, extraReasoningFields);
+        _rawChatClient = pipeline.Summarizer;
+        _chatClient = pipeline.Chat;
+        _turnTracker = pipeline.TurnTracker;
+        _calibration = pipeline.Calibration;
+        _requestCompaction = pipeline.RequestCompaction;
         _onText = onText;
         _onCompression = onCompression;
         _onCheckpoint = onCheckpoint;
